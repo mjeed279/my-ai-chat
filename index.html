@@ -282,9 +282,13 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
         role: "system",
         content: "معلومة زمنية موثوقة لهذه المحادثة: التاريخ الحالي في السعودية هو " + currentDate + "، والوقت المحلي هو " + currentTime + " (Asia/Riyadh). عند السؤال عن تاريخ اليوم أو الوقت أجب بهذه المعلومة مباشرة، ولا تستخدم تاريخًا قديمًا من بيانات التدريب أو تخمّن. إذا لم يُسأل عن التاريخ فلا حاجة لذكره."
       });
+      const temporalContext = "تنبيه موثوق: تاريخ اليوم في السعودية هو " + currentDate + "، والوقت " + currentTime + " بتوقيت Asia/Riyadh. إذا سأل المستخدم عن تاريخ اليوم فأجب بهذا التاريخ تحديدًا، ولا تستبدله بتاريخ من ذاكرتك.";
       if(hasImages){
         const last=messages[messages.length-1];
-        last.content=[{type:"text",text:userText},...images.map(img=>({type:"image_url",image_url:{url:img.data}}))];
+        last.content=[{type:"text",text:temporalContext+"\\n"+userText},...images.map(img=>({type:"image_url",image_url:{url:img.data}}))];
+      } else {
+        const last=messages[messages.length-1];
+        last.content=temporalContext+"\\n\\n"+last.content;
       }
       const response=await fetch(API_URL,{
         method:"POST",

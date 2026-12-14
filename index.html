@@ -151,7 +151,9 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
       <select id="textModelSelect" style="width:100%;border:1px solid var(--line);border-radius:12px;background:#101218;color:var(--text);padding:12px;font:inherit" disabled><option>جارٍ تحميل النماذج...</option></select>
       <p id="modelCatalogStatus" style="margin-top:8px">يتم التحقق من النماذج المجانية.</p>
     </div>
-    <div class="option-card"><strong>فهم الصور</strong><p>Qwen عبر Groq API. يتم استخدامه تلقائيًا عند إرفاق صورة، ويمكنك إرفاق حتى 3 صور.</p></div>\n    <div class="option-card"><strong>Inferway</strong><p>تمت إضافة نماذج Qwen Uncensored بحصص مجانية يومية. يعمل الاتصال حاليًا بوضع الضيف؛ إضافة مفتاح حساب مجاني قد ترفع الحصة.</p></div>\n    <div class="option-card"><strong>Token Harbor</strong><p>جاهز للربط بعد إنشاء حساب مجاني وإضافة مفتاح API إلى أسرار Worker باسم TOKEN_HARBOR_API_KEY. يوفر رصيدًا تجريبيًا قدره 5 دولارات لمدة 7 أيام، والنماذج المجانية تظهر بحصة أسبوعية.</p><p><a href="https://tokenharbor.ai" target="_blank" rel="noopener" style="color:var(--accent)">فتح Token Harbor وإنشاء حساب</a></p></div>
+    <div class="option-card"><strong>فهم الصور</strong><p>Qwen عبر Groq API. يتم استخدامه تلقائيًا عند إرفاق صورة، ويمكنك إرفاق حتى 3 صور.</p></div>
+    <div class="option-card"><strong>Inferway</strong><p>تمت إضافة نماذج Qwen Uncensored بحصص مجانية يومية. يعمل الاتصال حاليًا بوضع الضيف؛ إضافة مفتاح حساب مجاني قد ترفع الحصة.</p></div>
+    <div class="option-card"><strong>Token Harbor</strong><p>جاهز للربط بعد إنشاء حساب مجاني وإضافة مفتاح API إلى أسرار Worker باسم TOKEN_HARBOR_API_KEY. يوفر رصيدًا تجريبيًا قدره 5 دولارات لمدة 7 أيام، والنماذج المجانية تظهر بحصة أسبوعية.</p><p><a href="https://tokenharbor.ai" target="_blank" rel="noopener" style="color:var(--accent)">فتح Token Harbor وإنشاء حساب</a></p></div>
     <div class="option-card"><strong>التكلفة والقيود</strong><p>تعرض القائمة النماذج المجانية فقط. تظهر علامة Uncensored عند توفر هذا التصنيف من المزود؛ وقد تتغير الحصص والتوفر، ولا يعني التصنيف انعدام الرفض أو القيود بالكامل.</p></div>
   </section>
 </dialog>
@@ -316,7 +318,8 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
     if(!current())makeChat();
     const images=hasImages?pendingImages.slice():[];
     const userText=text||(hasImages?"صف الصور المرفقة.":"");
-    addMessage("user",userText+(hasImages?"\n[صور مرفقة]":""));
+    addMessage("user",userText+(hasImages?"
+[صور مرفقة]":""));
     $("prompt").value="";$("prompt").style.height="auto";pendingImages=[];renderImagePreview();
     const chat=current();busy=true;$("send").disabled=true;$("attach").disabled=true;setStatus(hasImages?"يراجع الصور عبر Groq...":"يفكر النموذج...");
     try{
@@ -338,10 +341,13 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
       const temporalContext = "التاريخ والوقت الحاليان في السعودية: " + currentDate + "، الساعة " + currentTime + " (Asia/Riyadh). إذا سأل المستخدم عن التاريخ أو الوقت فأجب بهذه المعلومة.";
       if(hasImages){
         const last=messages[messages.length-1];
-        last.content=[{type:"text",text:temporalContext+"\\n"+userText},...images.map(img=>({type:"image_url",image_url:{url:img.data}}))];
+        last.content=[{type:"text",text:temporalContext+"\
+"+userText},...images.map(img=>({type:"image_url",image_url:{url:img.data}}))];
       } else {
         const last=messages[messages.length-1];
-        last.content=temporalContext+"\\n\\n"+last.content;
+        last.content=temporalContext+"\
+\
+"+last.content;
       }
       const response=await fetch(API_URL,{
         method:"POST",

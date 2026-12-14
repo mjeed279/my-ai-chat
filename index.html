@@ -226,12 +226,12 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
       }
       const passphrase=prompt("أدخل كلمة مرور قوية للذاكرة (12 حرفًا أو أكثر). لا ترسلها لأي شخص:");
       if(passphrase===null)return;
-      if(passphrase.length<12)throw new Error("استخدم كلمة مرور من 12 حرفًا على الأقل.");
       memoryKey=await deriveMemoryKey(passphrase,vaultId);
       memoryVaultId=vaultId;
       const response=await fetch(API_URL.replace("/api/chat","/api/memory")+"?vaultId="+vaultId,{headers:{"Accept":"application/json"}});
       const remote=await response.json();
       if(!response.ok)throw new Error(remote.error||("HTTP "+response.status));
+      if(!remote.exists && passphrase.length<12)throw new Error("لإنشاء ذاكرة جديدة، استخدم كلمة مرور من 12 حرفًا على الأقل. إذا كانت لديك ذاكرة سابقة، تحقق من رمز الاستعادة.");
       if(remote.exists){
         const restored=await decryptMemory(remote.ciphertext);
         const merged=new Map();

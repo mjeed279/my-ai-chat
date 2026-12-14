@@ -318,8 +318,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
     if(!current())makeChat();
     const images=hasImages?pendingImages.slice():[];
     const userText=text||(hasImages?"صف الصور المرفقة.":"");
-    addMessage("user",userText+(hasImages?"
-[صور مرفقة]":""));
+    addMessage("user",userText+(hasImages?"\n[صور مرفقة]":""));
     $("prompt").value="";$("prompt").style.height="auto";pendingImages=[];renderImagePreview();
     const chat=current();busy=true;$("send").disabled=true;$("attach").disabled=true;setStatus(hasImages?"يراجع الصور عبر Groq...":"يفكر النموذج...");
     try{

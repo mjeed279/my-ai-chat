@@ -263,7 +263,25 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
     $("prompt").value="";$("prompt").style.height="auto";pendingImages=[];renderImagePreview();
     const chat=current();busy=true;$("send").disabled=true;$("attach").disabled=true;setStatus(hasImages?"يراجع الصور عبر Groq...":"يفكر النموذج...");
     try{
+      const now = new Date();
+      const currentDate = new Intl.DateTimeFormat("ar-SA-u-ca-gregory", {
+        timeZone: "Asia/Riyadh",
+        weekday: "long",
+        year: "numeric",
+        month: "long",
+        day: "numeric"
+      }).format(now);
+      const currentTime = new Intl.DateTimeFormat("ar-SA", {
+        timeZone: "Asia/Riyadh",
+        hour: "2-digit",
+        minute: "2-digit",
+        hour12: true
+      }).format(now);
       const messages=chat.messages.map(m=>({role:m.role,content:m.content}));
+      messages.unshift({
+        role: "system",
+        content: "معلومة زمنية موثوقة لهذه المحادثة: التاريخ الحالي في السعودية هو " + currentDate + "، والوقت المحلي هو " + currentTime + " (Asia/Riyadh). عند السؤال عن تاريخ اليوم أو الوقت أجب بهذه المعلومة مباشرة، ولا تستخدم تاريخًا قديمًا من بيانات التدريب أو تخمّن. إذا لم يُسأل عن التاريخ فلا حاجة لذكره."
+      });
       if(hasImages){
         const last=messages[messages.length-1];
         last.content=[{type:"text",text:userText},...images.map(img=>({type:"image_url",image_url:{url:img.data}}))];

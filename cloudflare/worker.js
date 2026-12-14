@@ -167,6 +167,29 @@ export default {
 
     const url = new URL(request.url);
 
+    if (url.pathname === "/api/memory") {
+      if (!env.MY_AI_MEMORY) return jsonResponse({ error: "التخزين السحابي غير مربوط." }, 503, origin);
+      if (request.method === "GET") {
+        const vaultId = url.searchParams.get("vaultId") || "";
+        if (!/^[a-f0-9]{64}$/.test(vaultId)) return jsonResponse({ error: "معرّف الذاكرة غير صالح." }, 400, origin);
+        const row = await env.MY_AI_MEMORY.prepare("SELECT ciphertext, updated_at FROM encrypted_memory WHERE vault_id = ?1").bind(vaultId).first();
+        return jsonResponse({ exists: Boolean(row), ciphertext: row?.ciphertext || null, updatedAt: row?.updated_at || null }, 200, origin);
+      }
+      if (request.method === "POST") {
+        const declaredLength = Number(request.headers.get("Content-Length") || 0);
+        if (declaredLength > 2500000) return jsonResponse({ error: "حجم الذاكرة أكبر من المسموح." }, 413, origin);
+        const body = await request.json();
+        if (typeof body.vaultId !== "string" || !/^[a-f0-9]{64}$/.test(body.vaultId) ||
+            typeof body.ciphertext !== "string" || body.ciphertext.length < 30 || body.ciphertext.length > 2200000) {
+          return jsonResponse({ error: "بيانات الذاكرة غير صالحة." }, 400, origin);
+        }
+        await env.MY_AI_MEMORY.prepare("INSERT INTO encrypted_memory (vault_id, ciphertext, updated_at) VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now')) ON CONFLICT(vault_id) DO UPDATE SET ciphertext = excluded.ciphertext, updated_at = excluded.updated_at")
+          .bind(body.vaultId, body.ciphertext).run();
+        return jsonResponse({ saved: true }, 200, origin);
+      }
+      return jsonResponse({ error: "Method not allowed" }, 405, origin);
+    }
+
     if (request.method === "GET" && url.pathname === "/api/models") {
       try {
         const models = await getModels(env);

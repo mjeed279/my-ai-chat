@@ -58,7 +58,7 @@ function validMessages(messages) {
   });
 }
 
-async function getFreeUncensoredModels(env) {
+async function getFreeModels(env) {
   const now = Date.now();
   if (modelCache && now - modelCacheAt < 60000) return modelCache;
   if (!env.UNLID_API_KEY) throw new Error("Text provider is not configured");
@@ -74,13 +74,13 @@ async function getFreeUncensoredModels(env) {
     .filter(model => {
       const pricing = model.unlid?.pricing || {};
       return model.unlid?.available === true &&
-        model.unlid?.uncensored === true &&
         Number(pricing.input_usd_per_m) === 0 &&
         Number(pricing.output_usd_per_m) === 0;
     })
     .map(model => ({
       id: model.id,
-      label: model.id + " · مجاني · Uncensored",
+      uncensored: model.unlid?.uncensored === true,
+      label: model.id + (model.unlid?.uncensored === true ? " · مجاني · Uncensored" : " · مجاني"),
       contextLength: Number(model.unlid?.context_length) || null,
       maxOutput: Number(model.unlid?.max_output) || 1024
     }));
@@ -103,12 +103,17 @@ export default {
 
     if (request.method === "GET" && url.pathname === "/api/models") {
       try {
-        const models = await getFreeUncensoredModels(env);
+        const models = await getFreeModels(env);
         const preferred = "deepseek-v4.1-flash-abliterated:free";
         const defaultModel = models.some(model => model.id === preferred)
           ? preferred
           : (models[0]?.id || "");
-        return jsonResponse({ models, defaultModel, policy: "free_uncensored_only" }, 200, origin);
+        return jsonResponse({
+          models,
+          defaultModel,
+          policy: "all_available_free_models",
+          uncensoredCount: models.filter(model => model.uncensored).length
+        }, 200, origin);
       } catch {
         return jsonResponse({ error: "تعذر تحميل قائمة النماذج المجانية حاليًا." }, 502, origin);
       }
@@ -137,7 +142,7 @@ export default {
         modelId = provider.model;
         maxTokens = provider.maxTokens;
       } else {
-        const models = await getFreeUncensoredModels(env);
+        const models = await getFreeModels(env);
         if (!models.length) return jsonResponse({ error: "لا توجد نماذج مجانية متاحة حاليًا." }, 503, origin);
         modelId = typeof body.model === "string" ? body.model : "deepseek-v4.1-flash-abliterated:free";
         const selected = models.find(model => model.id === modelId);

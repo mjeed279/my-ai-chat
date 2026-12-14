@@ -146,9 +146,13 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
     <button id="clearHistory" style="width:100%;margin-top:12px">حذف جميع المحادثات من هذا الجهاز</button>
   </section>
   <section class="settings-panel" id="panel-models">
-    <div class="option-card"><strong>المحادثات النصية</strong><p>DeepSeek V4.1 Flash Abliterated عبر Unlid API.</p></div>
-    <div class="option-card"><strong>فهم الصور</strong><p>Qwen عبر Groq API. يمكنك إرفاق حتى 3 صور في الرسالة.</p></div>
-    <div class="option-card"><strong>تبديل النماذج</strong><p>اختيار النماذج يدويًا غير مفعّل حاليًا؛ هذه هي النماذج المستخدمة تلقائيًا.</p></div>
+    <div class="option-card"><strong>نموذج المحادثات النصية</strong><p>تظهر هنا النماذج المجانية والمتاحة والمصنفة Uncensored من Unlid فقط.</p>
+      <label for="textModelSelect">اختر النموذج النصي</label>
+      <select id="textModelSelect" style="width:100%;border:1px solid var(--line);border-radius:12px;background:#101218;color:var(--text);padding:12px;font:inherit" disabled><option>جارٍ تحميل النماذج...</option></select>
+      <p id="modelCatalogStatus" style="margin-top:8px">يتم التحقق من النماذج المجانية.</p>
+    </div>
+    <div class="option-card"><strong>فهم الصور</strong><p>Qwen عبر Groq API. يتم استخدامه تلقائيًا عند إرفاق صورة، ويمكنك إرفاق حتى 3 صور.</p></div>
+    <div class="option-card"><strong>التكلفة والقيود</strong><p>النماذج المدفوعة لا تظهر في القائمة. قد تتوقف النماذج المجانية أو تفرض حدود استخدام. وصف Uncensored لا يعني انعدام الرفض أو القيود بالكامل.</p></div>
   </section>
 </dialog>
 <script>
@@ -161,6 +165,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
   let activeId = localStorage.getItem(ACTIVE_STORAGE) || "";
   let busy = false;
   let pendingImages = [];
+  let selectedModel = localStorage.getItem("myai_selected_text_model_v1") || "deepseek-v4.1-flash-abliterated:free";
 
   function load(key, fallback){try{return JSON.parse(localStorage.getItem(key)) ?? fallback}catch{return fallback}}
   function save(){localStorage.setItem(CHATS_STORAGE,JSON.stringify(chats));localStorage.setItem(ACTIVE_STORAGE,activeId);renderHistory();renderSettingsChats()}
@@ -212,6 +217,36 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
   }
   function addMessage(role,content){const c=current()||makeChat();c.messages.push({role,content});if(c.title==="محادثة جديدة"&&role==="user")c.title=content.slice(0,36);save();render()}
   function setStatus(t){$("status").textContent=t}
+  async function loadModels(){
+    const select=$("textModelSelect"),status=$("modelCatalogStatus");
+    if(!select)return;
+    try{
+      const response=await fetch(API_URL.replace("/api/chat","/api/models"),{headers:{"Accept":"application/json"}});
+      const data=await response.json();
+      if(!response.ok||!Array.isArray(data.models)||!data.models.length)throw new Error(data.error||"لا توجد نماذج مجانية متاحة.");
+      select.innerHTML="";
+      data.models.forEach(model=>{
+        const option=document.createElement("option");
+        option.value=model.id;
+        option.textContent=model.label||model.id;
+        select.appendChild(option);
+      });
+      if(!data.models.some(model=>model.id===selectedModel))selectedModel=data.defaultModel||data.models[0].id;
+      select.value=selectedModel;
+      localStorage.setItem("myai_selected_text_model_v1",selectedModel);
+      select.disabled=false;
+      status.textContent="تم تحميل "+data.models.length+" نموذج مجاني ومتاح ومصنف Uncensored.";
+      select.addEventListener("change",()=>{
+        selectedModel=select.value;
+        localStorage.setItem("myai_selected_text_model_v1",selectedModel);
+        setStatus("تم اختيار النموذج النصي: "+selectedModel);
+      });
+    }catch(error){
+      select.innerHTML='<option value="">تعذر تحميل القائمة</option>';
+      select.disabled=true;
+      status.textContent=error.message||"تعذر تحميل قائمة النماذج.";
+    }
+  }
   function renderImagePreview(){
     const box=$("imagePreview");box.innerHTML="";
     pendingImages.forEach((img,index)=>{
@@ -273,6 +308,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
   $("newChat").addEventListener("click",()=>{makeChat();setStatus("")});
   renderHistory();
   renderSettingsChats();
+  loadModels();
   async function send(){
     const text=$("prompt").value.trim();
     if((!text&&!pendingImages.length)||busy)return;
@@ -310,7 +346,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
       const response=await fetch(API_URL,{
         method:"POST",
         headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({messages})
+        body:JSON.stringify({messages,model:selectedModel})
       });
       const data=await response.json().catch(()=>({}));
       if(!response.ok){
@@ -320,7 +356,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
       let answer=data?.choices?.[0]?.message?.content;
       if(Array.isArray(answer))answer=answer.map(part=>part.text||"").join("");
       if(typeof answer!=="string"||!answer.trim())throw new Error("وصل رد فارغ من المزوّد.");
-      addMessage("assistant",answer.trim());setStatus("تم الرد · "+(hasImages?"Groq Qwen":"DeepSeek عبر Unlid"));
+      addMessage("assistant",answer.trim());setStatus("تم الرد · "+(hasImages?"Groq Qwen":selectedModel));
     }catch(err){
       const message="تعذر الاتصال: "+(err?.message||"خطأ غير معروف");
       addMessage("assistant",message);setStatus("تحقق من المفتاح والاتصال وحدود الاستخدام.");

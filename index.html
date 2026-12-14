@@ -206,7 +206,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
       const response=await fetch(url,{
         method:"POST",
         headers:{"Authorization":"Bearer "+key,"Content-Type":"application/json"},
-        body:JSON.stringify({model,messages,max_tokens:1024,stream:false})
+        body:JSON.stringify({model,messages,max_tokens:hasImages?768:1024,stream:false})
       });
       const data=await response.json().catch(()=>({}));
       if(!response.ok){

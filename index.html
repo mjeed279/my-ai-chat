@@ -132,7 +132,6 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
   <div class="settings-tabs">
     <button class="active" data-tab="general">عام</button>
     <button data-tab="models">النماذج</button>
-    <button data-tab="keys">مفاتيح API</button>
   </div>
   <section class="settings-panel active" id="panel-general">
     <div class="option-card"><strong>تجربة MY AI</strong><p>واجهة عربية، محادثات محفوظة على هذا الجهاز، وإمكانية إرفاق الصور.</p></div>
@@ -145,22 +144,10 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
     <div class="option-card"><strong>فهم الصور</strong><p>Qwen عبر Groq API. يمكنك إرفاق حتى 3 صور في الرسالة.</p></div>
     <div class="option-card"><strong>تبديل النماذج</strong><p>اختيار النماذج يدويًا غير مفعّل حاليًا؛ هذه هي النماذج المستخدمة تلقائيًا.</p></div>
   </section>
-  <section class="settings-panel" id="panel-keys">
-    <p>المفاتيح مطلوبة لتشغيل الخدمة، وتُحفظ محليًا في Safari على هذا الجهاز.</p>
-    <label for="apiKey">مفتاح Unlid — للمحادثات النصية</label>
-    <input id="apiKey" type="password" autocomplete="off" placeholder="أدخل مفتاح Unlid" dir="ltr">
-    <label for="groqKey">مفتاح Groq — لفهم الصور</label>
-    <input id="groqKey" type="password" autocomplete="off" placeholder="أدخل مفتاح Groq" dir="ltr">
-    <p class="small">تنبيه: التخزين المحلي في المتصفح ليس خزنة آمنة. لا تشارك جهازك أو بيانات المتصفح مع الآخرين.</p>
-    <button class="primary" id="saveSettings" style="width:100%;margin-top:12px">حفظ المفاتيح</button>
-  </section>
 </dialog>
 <script>
 (() => {
-  const API_URL = "https://api.unlid.ai/v1/chat/completions";
-  const MODEL = "deepseek-v4.1-flash-abliterated:free";
-  const KEY_STORAGE = "myai_unlid_api_key";
-  const GROQ_KEY_STORAGE = "myai_groq_api_key";
+  const API_URL = "https://my-ai-secure.m-j-d-22002233.workers.dev/api/chat";
   const CHATS_STORAGE = "myai_unlid_chats_v1";
   const ACTIVE_STORAGE = "myai_unlid_active_v1";
   const $ = id => document.getElementById(id);
@@ -189,7 +176,6 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
   function showSettingsTab(name){
     document.querySelectorAll("[data-tab]").forEach(b=>b.classList.toggle("active",b.dataset.tab===name));
     document.querySelectorAll(".settings-panel").forEach(p=>p.classList.toggle("active",p.id==="panel-"+name));
-    if(name==="keys"){$("apiKey").value=localStorage.getItem(KEY_STORAGE)||"";$("groqKey").value=localStorage.getItem(GROQ_KEY_STORAGE)||""}
   }
   function current(){return chats.find(c=>c.id===activeId)}
   function makeChat(){const c={id:crypto.randomUUID?crypto.randomUUID():String(Date.now()),title:"محادثة جديدة",messages:[]};chats.unshift(c);activeId=c.id;save();render();return c}
@@ -264,20 +250,12 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
     if(!confirm("سيتم حذف جميع المحادثات المحفوظة على هذا الجهاز. هل تريد المتابعة؟"))return;
     chats=[];activeId="";makeChat();setStatus("تم حذف سجل المحادثات من هذا الجهاز.");$("settingsDialog").close();
   });
-  $("saveSettings").addEventListener("click",()=>{
-    const key=$("apiKey").value.trim(),groqKey=$("groqKey").value.trim();
-    if(!key)localStorage.removeItem(KEY_STORAGE);else localStorage.setItem(KEY_STORAGE,key);
-    if(!groqKey)localStorage.removeItem(GROQ_KEY_STORAGE);else localStorage.setItem(GROQ_KEY_STORAGE,groqKey);
-    $("settingsDialog").close();setStatus("تم حفظ المفاتيح على هذا الجهاز.");
-  });
   $("newChat").addEventListener("click",()=>{makeChat();setStatus("")});
   renderHistory();
   async function send(){
     const text=$("prompt").value.trim();
     if((!text&&!pendingImages.length)||busy)return;
     const hasImages=pendingImages.length>0;
-    const key=localStorage.getItem(hasImages?GROQ_KEY_STORAGE:KEY_STORAGE);
-    if(!key){openSettings();setStatus(hasImages?"أدخل مفتاح Groq في الإعدادات لفهم الصور.":"أدخل مفتاح Unlid أولًا.");return}
     if(!current())makeChat();
     const images=hasImages?pendingImages.slice():[];
     const userText=text||(hasImages?"صف الصور المرفقة.":"");
@@ -285,17 +263,15 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
     $("prompt").value="";$("prompt").style.height="auto";pendingImages=[];renderImagePreview();
     const chat=current();busy=true;$("send").disabled=true;$("attach").disabled=true;setStatus(hasImages?"يراجع الصور عبر Groq...":"يفكر النموذج...");
     try{
-      let url=API_URL,model=MODEL,messages=chat.messages.map(m=>({role:m.role,content:m.content}));
+      const messages=chat.messages.map(m=>({role:m.role,content:m.content}));
       if(hasImages){
-        url="https://api.groq.com/openai/v1/chat/completions";
-        model="qwen/qwen3.8-27b";
         const last=messages[messages.length-1];
         last.content=[{type:"text",text:userText},...images.map(img=>({type:"image_url",image_url:{url:img.data}}))];
       }
-      const response=await fetch(url,{
+      const response=await fetch(API_URL,{
         method:"POST",
-        headers:{"Authorization":"Bearer "+key,"Content-Type":"application/json"},
-        body:JSON.stringify({model,messages,max_tokens:hasImages?512:1024,stream:false})
+        headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({messages})
       });
       const data=await response.json().catch(()=>({}));
       if(!response.ok){
@@ -305,7 +281,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
       let answer=data?.choices?.[0]?.message?.content;
       if(Array.isArray(answer))answer=answer.map(part=>part.text||"").join("");
       if(typeof answer!=="string"||!answer.trim())throw new Error("وصل رد فارغ من المزوّد.");
-      addMessage("assistant",answer.trim());setStatus("تم الرد · "+model);
+      addMessage("assistant",answer.trim());setStatus("تم الرد · "+(hasImages?"Groq Qwen":"DeepSeek عبر Unlid"));
     }catch(err){
       const message="تعذر الاتصال: "+(err?.message||"خطأ غير معروف");
       addMessage("assistant",message);setStatus("تحقق من المفتاح والاتصال وحدود الاستخدام.");
@@ -315,7 +291,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
   $("prompt").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send()}});
   $("prompt").addEventListener("input",()=>{$("prompt").style.height="auto";$("prompt").style.height=Math.min($("prompt").scrollHeight,150)+"px"});
   if(!current())makeChat();else render();
-  if(!localStorage.getItem(KEY_STORAGE))setStatus("افتح الإعدادات ⚙ لإضافة مفتاح Unlid.");
+  setStatus("اتصال MY AI الآمن جاهز.");
 })();
 </script>
 </body>

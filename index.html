@@ -73,9 +73,11 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
 <dialog id="settingsDialog">
   <h2>إعدادات الاتصال</h2>
   <p>أدخل مفتاح Unlid الخاص بك. سيُحفظ على هذا الجهاز فقط في متصفح Safari، ولن يُرفع إلى مستودع GitHub.</p>
-  <label for="apiKey">API Key</label>
+  <label for="apiKey">مفتاح Unlid (للمحادثات النصية)</label>
   <input id="apiKey" type="password" autocomplete="off" placeholder="ul-..." dir="ltr">
-  <p class="small">تنبيه: التخزين في المتصفح ليس خزنة آمنة؛ لا تشارك جهازك أو بيانات المتصفح مع الآخرين.</p>
+  <label for="groqKey">مفتاح Groq (لفهم الصور)</label>
+  <input id="groqKey" type="password" autocomplete="off" placeholder="gsk_..." dir="ltr">
+  <p class="small">سيُحفظ المفتاحان على هذا الجهاز فقط داخل Safari. التخزين المحلي ليس خزنة آمنة؛ لا تشارك جهازك أو بيانات المتصفح مع الآخرين.</p>
   <div class="dialog-actions">
     <button id="closeSettings">إلغاء</button>
     <button class="primary" id="saveSettings">حفظ المفتاح</button>
@@ -86,6 +88,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
   const API_URL = "https://api.unlid.ai/v1/chat/completions";
   const MODEL = "deepseek-v4.1-flash-abliterated:free";
   const KEY_STORAGE = "myai_unlid_api_key";
+  const GROQ_KEY_STORAGE = "myai_groq_api_key";
   const CHATS_STORAGE = "myai_unlid_chats_v1";
   const ACTIVE_STORAGE = "myai_unlid_active_v1";
   const $ = id => document.getElementById(id);
@@ -111,13 +114,19 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
   }
   function addMessage(role,content){const c=current()||makeChat();c.messages.push({role,content});if(c.title==="محادثة جديدة"&&role==="user")c.title=content.slice(0,36);save();render()}
   function setStatus(t){$("status").textContent=t}
-  function openSettings(){$("apiKey").value=localStorage.getItem(KEY_STORAGE)||"";$("settingsDialog").showModal()}
+  function openSettings(){
+    $("apiKey").value=localStorage.getItem(KEY_STORAGE)||"";
+    $("groqKey").value=localStorage.getItem(GROQ_KEY_STORAGE)||"";
+    $("settingsDialog").showModal();
+  }
   $("settings").addEventListener("click",openSettings);
   $("closeSettings").addEventListener("click",()=>$("settingsDialog").close());
   $("saveSettings").addEventListener("click",()=>{
     const key=$("apiKey").value.trim();
+    const groqKey=$("groqKey").value.trim();
     if(!key){localStorage.removeItem(KEY_STORAGE)}else{localStorage.setItem(KEY_STORAGE,key)}
-    $("settingsDialog").close();setStatus(key?"تم حفظ المفتاح على هذا الجهاز.":"تم مسح المفتاح.");
+    if(!groqKey){localStorage.removeItem(GROQ_KEY_STORAGE)}else{localStorage.setItem(GROQ_KEY_STORAGE,groqKey)}
+    $("settingsDialog").close();setStatus("تم حفظ الإعدادات على هذا الجهاز.");
   });
   $("newChat").addEventListener("click",()=>{makeChat();setStatus("")});
   async function send(){

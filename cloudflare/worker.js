@@ -1,5 +1,29 @@
 const ALLOWED_ORIGIN = "https://mjeed279.github.io";
 const UNLID_MODELS_URL = "https://api.unlid.ai/v1/models";
+const INFERWAY_CHAT_URL = "https://api.inferway.ai/v1/chat/completions";
+const TOKEN_HARBOR_MODELS_URL = "https://tokenharbor.ai/v1/models";
+const TOKEN_HARBOR_CHAT_URL = "https://tokenharbor.ai/v1/chat/completions";
+
+const INFERWAY_MODELS = [
+  {
+    id: "qwen/qwen4-35b-a3b-uncensored",
+    provider: "inferway",
+    uncensored: true,
+    label: "Qwen4 35B-A3B Uncensored · Inferway · مجاني حتى 2M رمز/يوم",
+    contextLength: 1048576,
+    maxOutput: 262144,
+    dailyQuota: 2000000
+  },
+  {
+    id: "inferway/qwen3.8-27b-uncensored",
+    provider: "inferway",
+    uncensored: true,
+    label: "Qwen3.8 27B Uncensored · Inferway · مجاني حتى 600K رمز/يوم",
+    contextLength: 262144,
+    maxOutput: 131072,
+    dailyQuota: 600000
+  }
+];
 
 const PROVIDERS = {
   vision: {
@@ -12,6 +36,8 @@ const PROVIDERS = {
 
 let modelCache = null;
 let modelCacheAt = 0;
+let unlidCache = null;
+let unlidCacheAt = 0;
 
 function corsHeaders(origin) {
   return {
@@ -38,7 +64,6 @@ function validMessages(messages) {
 
   return messages.every(message => {
     if (!message || !["user", "assistant"].includes(message.role)) return false;
-
     if (typeof message.content === "string") return message.content.length <= 20000;
 
     if (Array.isArray(message.content)) {
@@ -58,16 +83,16 @@ function validMessages(messages) {
   });
 }
 
-async function getFreeModels(env) {
+async function getUnlidFreeModels(env) {
   const now = Date.now();
-  if (modelCache && now - modelCacheAt < 60000) return modelCache;
-  if (!env.UNLID_API_KEY) throw new Error("Text provider is not configured");
+  if (unlidCache && now - unlidCacheAt < 60000) return unlidCache;
+  if (!env.UNLID_API_KEY) return [];
 
   const response = await fetch(UNLID_MODELS_URL, {
     headers: { "Authorization": `Bearer ${env.UNLID_API_KEY}` },
     signal: AbortSignal.timeout(15000)
   });
-  if (!response.ok) throw new Error("Unable to load model catalog");
+  if (!response.ok) throw new Error("Unable to load Unlid model catalog");
 
   const payload = await response.json();
   const models = (Array.isArray(payload.data) ? payload.data : [])
@@ -79,12 +104,53 @@ async function getFreeModels(env) {
     })
     .map(model => ({
       id: model.id,
+      provider: "unlid",
       uncensored: model.unlid?.uncensored === true,
-      label: model.id + (model.unlid?.uncensored === true ? " · مجاني · Uncensored" : " · مجاني"),
+      label: model.id + (model.unlid?.uncensored === true ? " · Unlid · مجاني · Uncensored" : " · Unlid · مجاني"),
       contextLength: Number(model.unlid?.context_length) || null,
       maxOutput: Number(model.unlid?.max_output) || 1024
     }));
 
+  unlidCache = models;
+  unlidCacheAt = now;
+  return models;
+}
+
+async function getTokenHarborFreeModels(env) {
+  if (!env.TOKEN_HARBOR_API_KEY) return [];
+  try {
+    const response = await fetch(TOKEN_HARBOR_MODELS_URL, {
+      headers: { "Authorization": `Bearer ${env.TOKEN_HARBOR_API_KEY}` },
+      signal: AbortSignal.timeout(15000)
+    });
+    if (!response.ok) return [];
+    const payload = await response.json();
+    return (Array.isArray(payload.data) ? payload.data : [])
+      .filter(model => typeof model.id === "string" && model.id.endsWith(":free"))
+      .map(model => ({
+        id: model.id,
+        provider: "tokenharbor",
+        uncensored: model.uncensored === true,
+        label: model.id + " · Token Harbor · مجاني بحصة أسبوعية",
+        contextLength: Number(model.context_length) || null,
+        maxOutput: Number(model.max_output) || 2048
+      }));
+  } catch {
+    return [];
+  }
+}
+
+async function getModels(env) {
+  const now = Date.now();
+  if (modelCache && now - modelCacheAt < 60000) return modelCache;
+
+  let unlid = [];
+  try { unlid = await getUnlidFreeModels(env); } catch {}
+  const models = [
+    ...unlid,
+    ...INFERWAY_MODELS,
+    ...await getTokenHarborFreeModels(env)
+  ];
   modelCache = models;
   modelCacheAt = now;
   return models;
@@ -103,19 +169,25 @@ export default {
 
     if (request.method === "GET" && url.pathname === "/api/models") {
       try {
-        const models = await getFreeModels(env);
+        const models = await getModels(env);
         const preferred = "deepseek-v4.1-flash-abliterated:free";
         const defaultModel = models.some(model => model.id === preferred)
           ? preferred
-          : (models[0]?.id || "");
+          : (models[0]?.id || INFERWAY_MODELS[0].id);
         return jsonResponse({
           models,
           defaultModel,
-          policy: "all_available_free_models",
-          uncensoredCount: models.filter(model => model.uncensored).length
+          policy: "multi_provider_free_models",
+          uncensoredCount: models.filter(model => model.uncensored).length,
+          providerCounts: {
+            unlid: models.filter(model => model.provider === "unlid").length,
+            inferway: models.filter(model => model.provider === "inferway").length,
+            tokenharbor: models.filter(model => model.provider === "tokenharbor").length
+          },
+          tokenHarborConnected: Boolean(env.TOKEN_HARBOR_API_KEY)
         }, 200, origin);
       } catch {
-        return jsonResponse({ error: "تعذر تحميل قائمة النماذج المجانية حاليًا." }, 502, origin);
+        return jsonResponse({ error: "تعذر تحميل قائمة النماذج حاليًا." }, 502, origin);
       }
     }
 
@@ -142,34 +214,52 @@ export default {
         modelId = provider.model;
         maxTokens = provider.maxTokens;
       } else {
-        const models = await getFreeModels(env);
-        if (!models.length) return jsonResponse({ error: "لا توجد نماذج مجانية متاحة حاليًا." }, 503, origin);
+        const models = await getModels(env);
+        if (!models.length) return jsonResponse({ error: "لا توجد نماذج متاحة حاليًا." }, 503, origin);
         modelId = typeof body.model === "string" ? body.model : "deepseek-v4.1-flash-abliterated:free";
         const selected = models.find(model => model.id === modelId);
         if (!selected) return jsonResponse({ error: "النموذج غير متاح ضمن قائمة النماذج المجانية." }, 400, origin);
-        provider = {
-          url: "https://api.unlid.ai/v1/chat/completions",
-          secret: "UNLID_API_KEY"
-        };
-        maxTokens = Math.min(selected.maxOutput || 1024, 1024);
+
+        if (selected.provider === "inferway") {
+          provider = {
+            url: INFERWAY_CHAT_URL,
+            secret: "INFERWAY_API_KEY",
+            optionalSecret: true
+          };
+          maxTokens = Math.min(selected.maxOutput || 2048, 4096);
+        } else if (selected.provider === "tokenharbor") {
+          provider = {
+            url: TOKEN_HARBOR_CHAT_URL,
+            secret: "TOKEN_HARBOR_API_KEY"
+          };
+          maxTokens = Math.min(selected.maxOutput || 2048, 4096);
+        } else {
+          provider = {
+            url: "https://api.unlid.ai/v1/chat/completions",
+            secret: "UNLID_API_KEY"
+          };
+          maxTokens = Math.min(selected.maxOutput || 1024, 1024);
+        }
       }
 
       const apiKey = env[provider.secret];
-      if (!apiKey) return jsonResponse({ error: "Provider secret is not configured" }, 500, origin);
+      if (!apiKey && !provider.optionalSecret) {
+        return jsonResponse({ error: "مفتاح المزوّد غير مضاف إلى الخادم بعد." }, 503, origin);
+      }
+
+      const headers = { "Content-Type": "application/json" };
+      if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
 
       const upstream = await fetch(provider.url, {
         method: "POST",
-        headers: {
-          "Authorization": `Bearer ${apiKey}`,
-          "Content-Type": "application/json"
-        },
+        headers,
         body: JSON.stringify({
           model: modelId,
           messages: body.messages,
           max_tokens: maxTokens,
           stream: false
         }),
-        signal: AbortSignal.timeout(60000)
+        signal: AbortSignal.timeout(90000)
       });
 
       const result = await upstream.text();

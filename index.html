@@ -50,11 +50,59 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
 .primary{background:var(--accent);color:#10131b;border:0;font-weight:700}
 .small{font-size:12px;color:var(--muted)}
 @media(min-width:700px){main{padding-top:28px}.msg{max-width:78%}}
+
+/* Organized navigation and history */
+#sidebar{position:fixed;z-index:30;top:0;right:0;bottom:0;width:285px;background:#171a21;border-left:1px solid var(--line);display:flex;flex-direction:column;padding:16px 12px;transform:translateX(105%);transition:transform .22s ease;box-shadow:-18px 0 45px #0005}
+#sidebar.open{transform:translateX(0)}
+#sideBackdrop{position:fixed;inset:0;background:#0009;z-index:29;display:none}
+#sideBackdrop.show{display:block}
+.side-head{display:flex;align-items:center;justify-content:space-between;padding:3px 4px 16px}
+.side-brand{font-size:19px;font-weight:800}.side-brand span{color:var(--accent)}
+#historyList{overflow:auto;flex:1;display:flex;flex-direction:column;gap:6px;padding-top:12px}
+.history-label{font-size:12px;color:var(--muted);padding:8px 7px 2px}
+.history-item{display:flex;align-items:center;gap:5px;border:1px solid transparent;background:transparent;padding:8px;border-radius:11px;text-align:right;min-width:0}
+.history-item.active{background:#252b38;border-color:#39445a}
+.history-title{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+.delete-chat{padding:3px 7px;border:0;background:transparent;color:#a8aeba;font-size:16px}
+.empty-history{font-size:12px;color:var(--muted);padding:12px 8px}
+#sidebarToggle{font-size:19px}
+#settingsDialog{max-height:86dvh;overflow:auto}
+.settings-head{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.settings-tabs{display:flex;gap:7px;overflow:auto;padding:8px 0 14px}
+.settings-tabs button{white-space:nowrap;font-size:13px;padding:8px 12px}
+.settings-tabs button.active{background:#303951;border-color:#6475ae;color:#fff}
+.settings-panel{display:none}.settings-panel.active{display:block}
+.option-card{background:#20242d;border:1px solid var(--line);border-radius:13px;padding:13px;margin:10px 0}
+.option-card strong{display:block;font-size:14px;margin-bottom:3px}
+.option-card p{margin:0;font-size:12px;color:var(--muted)}
+.settings-panel label{margin-top:13px}
+.settings-footer{display:flex;gap:8px;margin-top:18px}
+.settings-footer button{flex:1}
+@media(min-width:850px){
+ body{padding-right:calc(285px + env(safe-area-inset-right))}
+ #sidebar{transform:none;box-shadow:none}
+ #sideBackdrop{display:none!important}
+ #sidebarToggle{display:none}
+}
+@media(max-width:849px){#sidebar{width:min(86vw,320px)}}
+
 </style>
 </head>
 <body>
+<div id="sideBackdrop"></div>
+<aside id="sidebar" aria-label="قائمة المحادثات">
+  <div class="side-head"><div class="side-brand"><span>MY</span> AI</div><button id="sideClose" class="iconbtn" aria-label="إغلاق القائمة">×</button></div>
+  <button id="sideNewChat" class="primary">＋ محادثة جديدة</button>
+  <div class="history-label">المحادثات السابقة</div>
+  <div id="historyList"></div>
+  <button id="sideSettings">⚙ الإعدادات</button>
+  <div class="small" style="text-align:center;margin-top:10px">MY AI · مساحة محادثاتك</div>
+</aside>
 <header>
-  <div class="brand"><span>MY</span> AI</div>
+  <div class="actions">
+    <button class="iconbtn" id="sidebarToggle" title="المحادثات" aria-label="المحادثات">☰</button>
+    <div class="brand"><span>MY</span> AI</div>
+  </div>
   <div class="actions">
     <button class="iconbtn" id="newChat" title="محادثة جديدة" aria-label="محادثة جديدة">＋</button>
     <button class="iconbtn" id="settings" title="الإعدادات" aria-label="الإعدادات">⚙</button>
@@ -80,17 +128,32 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
   <div class="hint">DeepSeek V4.1 Flash Abliterated · Unlid API</div>
 </div>
 <dialog id="settingsDialog">
-  <h2>إعدادات الاتصال</h2>
-  <p>أدخل مفتاح Unlid الخاص بك. سيُحفظ على هذا الجهاز فقط في متصفح Safari، ولن يُرفع إلى مستودع GitHub.</p>
-  <label for="apiKey">مفتاح Unlid (للمحادثات النصية)</label>
-  <input id="apiKey" type="password" autocomplete="off" placeholder="ul-..." dir="ltr">
-  <label for="groqKey">مفتاح Groq (لفهم الصور)</label>
-  <input id="groqKey" type="password" autocomplete="off" placeholder="gsk_..." dir="ltr">
-  <p class="small">سيُحفظ المفتاحان على هذا الجهاز فقط داخل Safari. التخزين المحلي ليس خزنة آمنة؛ لا تشارك جهازك أو بيانات المتصفح مع الآخرين.</p>
-  <div class="dialog-actions">
-    <button id="closeSettings">إلغاء</button>
-    <button class="primary" id="saveSettings">حفظ المفتاح</button>
+  <div class="settings-head"><h2>الإعدادات</h2><button id="closeSettings" class="iconbtn" aria-label="إغلاق">×</button></div>
+  <div class="settings-tabs">
+    <button class="active" data-tab="general">عام</button>
+    <button data-tab="models">النماذج</button>
+    <button data-tab="keys">مفاتيح API</button>
   </div>
+  <section class="settings-panel active" id="panel-general">
+    <div class="option-card"><strong>تجربة MY AI</strong><p>واجهة عربية، محادثات محفوظة على هذا الجهاز، وإمكانية إرفاق الصور.</p></div>
+    <div class="option-card"><strong>حفظ المحادثات</strong><p>تُحفظ محادثاتك في متصفح Safari على هذا الجهاز. لن تظهر تلقائيًا على جهاز آخر.</p></div>
+    <div class="option-card"><strong>إدارة المحادثات</strong><p>افتح القائمة الجانبية لعرض محادثاتك السابقة أو بدء محادثة جديدة.</p></div>
+    <button id="clearHistory" style="width:100%;margin-top:8px">حذف جميع المحادثات من هذا الجهاز</button>
+  </section>
+  <section class="settings-panel" id="panel-models">
+    <div class="option-card"><strong>المحادثات النصية</strong><p>DeepSeek V4.1 Flash Abliterated عبر Unlid API.</p></div>
+    <div class="option-card"><strong>فهم الصور</strong><p>Qwen عبر Groq API. يمكنك إرفاق حتى 3 صور في الرسالة.</p></div>
+    <div class="option-card"><strong>تبديل النماذج</strong><p>اختيار النماذج يدويًا غير مفعّل حاليًا؛ هذه هي النماذج المستخدمة تلقائيًا.</p></div>
+  </section>
+  <section class="settings-panel" id="panel-keys">
+    <p>المفاتيح مطلوبة لتشغيل الخدمة، وتُحفظ محليًا في Safari على هذا الجهاز.</p>
+    <label for="apiKey">مفتاح Unlid — للمحادثات النصية</label>
+    <input id="apiKey" type="password" autocomplete="off" placeholder="أدخل مفتاح Unlid" dir="ltr">
+    <label for="groqKey">مفتاح Groq — لفهم الصور</label>
+    <input id="groqKey" type="password" autocomplete="off" placeholder="أدخل مفتاح Groq" dir="ltr">
+    <p class="small">تنبيه: التخزين المحلي في المتصفح ليس خزنة آمنة. لا تشارك جهازك أو بيانات المتصفح مع الآخرين.</p>
+    <button class="primary" id="saveSettings" style="width:100%;margin-top:12px">حفظ المفاتيح</button>
+  </section>
 </dialog>
 <script>
 (() => {
@@ -107,7 +170,27 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
   let pendingImages = [];
 
   function load(key, fallback){try{return JSON.parse(localStorage.getItem(key)) ?? fallback}catch{return fallback}}
-  function save(){localStorage.setItem(CHATS_STORAGE,JSON.stringify(chats));localStorage.setItem(ACTIVE_STORAGE,activeId)}
+  function save(){localStorage.setItem(CHATS_STORAGE,JSON.stringify(chats));localStorage.setItem(ACTIVE_STORAGE,activeId);renderHistory()}
+  function renderHistory(){
+    const box=$("historyList");if(!box)return;box.innerHTML="";
+    const saved=chats.filter(c=>c.messages&&c.messages.length);
+    if(!saved.length){box.innerHTML='<div class="empty-history">لا توجد محادثات سابقة حتى الآن.</div>';return}
+    saved.forEach(chat=>{
+      const row=document.createElement("div");row.className="history-item"+(chat.id===activeId?" active":"");
+      const open=document.createElement("button");open.className="history-title";open.textContent=chat.title||"محادثة جديدة";open.title=chat.title||"محادثة جديدة";
+      open.addEventListener("click",()=>{activeId=chat.id;save();render();closeSidebar();setStatus("تم فتح المحادثة السابقة.")});
+      const del=document.createElement("button");del.className="delete-chat";del.textContent="⋯";del.title="حذف المحادثة";
+      del.addEventListener("click",()=>{if(!confirm("هل تريد حذف هذه المحادثة؟"))return;chats=chats.filter(x=>x.id!==chat.id);if(activeId===chat.id)activeId=chats[0]?.id||"";if(!current()&&!activeId)makeChat();else{save();render()}});
+      row.append(open,del);box.appendChild(row);
+    });
+  }
+  function openSidebar(){$("sidebar").classList.add("open");$("sideBackdrop").classList.add("show")}
+  function closeSidebar(){$("sidebar").classList.remove("open");$("sideBackdrop").classList.remove("show")}
+  function showSettingsTab(name){
+    document.querySelectorAll("[data-tab]").forEach(b=>b.classList.toggle("active",b.dataset.tab===name));
+    document.querySelectorAll(".settings-panel").forEach(p=>p.classList.toggle("active",p.id==="panel-"+name));
+    if(name==="keys"){$("apiKey").value=localStorage.getItem(KEY_STORAGE)||"";$("groqKey").value=localStorage.getItem(GROQ_KEY_STORAGE)||""}
+  }
   function current(){return chats.find(c=>c.id===activeId)}
   function makeChat(){const c={id:crypto.randomUUID?crypto.randomUUID():String(Date.now()),title:"محادثة جديدة",messages:[]};chats.unshift(c);activeId=c.id;save();render();return c}
   function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
@@ -168,21 +251,27 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
     renderImagePreview();
     if(pendingImages.length)setStatus("تم تجهيز "+pendingImages.length+" صورة. اكتب سؤالك ثم اضغط إرسال.");
   } );
-  function openSettings(){
-    $("apiKey").value=localStorage.getItem(KEY_STORAGE)||"";
-    $("groqKey").value=localStorage.getItem(GROQ_KEY_STORAGE)||"";
-    $("settingsDialog").showModal();
-  }
+  function openSettings(){showSettingsTab("general");$("settingsDialog").showModal()}
   $("settings").addEventListener("click",openSettings);
+  $("sideSettings").addEventListener("click",()=>{closeSidebar();openSettings()});
   $("closeSettings").addEventListener("click",()=>$("settingsDialog").close());
+  $("sideClose").addEventListener("click",closeSidebar);
+  $("sidebarToggle").addEventListener("click",openSidebar);
+  $("sideBackdrop").addEventListener("click",closeSidebar);
+  $("sideNewChat").addEventListener("click",()=>{makeChat();closeSidebar();setStatus("")});
+  document.querySelectorAll("[data-tab]").forEach(b=>b.addEventListener("click",()=>showSettingsTab(b.dataset.tab)));
+  $("clearHistory").addEventListener("click",()=>{
+    if(!confirm("سيتم حذف جميع المحادثات المحفوظة على هذا الجهاز. هل تريد المتابعة؟"))return;
+    chats=[];activeId="";makeChat();setStatus("تم حذف سجل المحادثات من هذا الجهاز.");$("settingsDialog").close();
+  });
   $("saveSettings").addEventListener("click",()=>{
-    const key=$("apiKey").value.trim();
-    const groqKey=$("groqKey").value.trim();
-    if(!key){localStorage.removeItem(KEY_STORAGE)}else{localStorage.setItem(KEY_STORAGE,key)}
-    if(!groqKey){localStorage.removeItem(GROQ_KEY_STORAGE)}else{localStorage.setItem(GROQ_KEY_STORAGE,groqKey)}
-    $("settingsDialog").close();setStatus("تم حفظ الإعدادات على هذا الجهاز.");
+    const key=$("apiKey").value.trim(),groqKey=$("groqKey").value.trim();
+    if(!key)localStorage.removeItem(KEY_STORAGE);else localStorage.setItem(KEY_STORAGE,key);
+    if(!groqKey)localStorage.removeItem(GROQ_KEY_STORAGE);else localStorage.setItem(GROQ_KEY_STORAGE,groqKey);
+    $("settingsDialog").close();setStatus("تم حفظ المفاتيح على هذا الجهاز.");
   });
   $("newChat").addEventListener("click",()=>{makeChat();setStatus("")});
+  renderHistory();
   async function send(){
     const text=$("prompt").value.trim();
     if((!text&&!pendingImages.length)||busy)return;

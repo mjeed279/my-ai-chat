@@ -272,6 +272,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
   });
   $("newChat").addEventListener("click",()=>{makeChat();setStatus("")});
   renderHistory();
+  renderSettingsChats();
   async function send(){
     const text=$("prompt").value.trim();
     if((!text&&!pendingImages.length)||busy)return;

@@ -146,13 +146,13 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
     <button id="clearHistory" style="width:100%;margin-top:12px">حذف جميع المحادثات من هذا الجهاز</button>
   </section>
   <section class="settings-panel" id="panel-models">
-    <div class="option-card"><strong>نموذج المحادثات النصية</strong><p>تظهر هنا النماذج المجانية والمتاحة والمصنفة Uncensored من Unlid فقط.</p>
+    <div class="option-card"><strong>نموذج المحادثات النصية</strong><p>تظهر هنا جميع النماذج المجانية والمتاحة من Unlid، مع توضيح النماذج المصنفة Uncensored.</p>
       <label for="textModelSelect">اختر النموذج النصي</label>
       <select id="textModelSelect" style="width:100%;border:1px solid var(--line);border-radius:12px;background:#101218;color:var(--text);padding:12px;font:inherit" disabled><option>جارٍ تحميل النماذج...</option></select>
       <p id="modelCatalogStatus" style="margin-top:8px">يتم التحقق من النماذج المجانية.</p>
     </div>
     <div class="option-card"><strong>فهم الصور</strong><p>Qwen عبر Groq API. يتم استخدامه تلقائيًا عند إرفاق صورة، ويمكنك إرفاق حتى 3 صور.</p></div>
-    <div class="option-card"><strong>التكلفة والقيود</strong><p>النماذج المدفوعة لا تظهر في القائمة. قد تتوقف النماذج المجانية أو تفرض حدود استخدام. وصف Uncensored لا يعني انعدام الرفض أو القيود بالكامل.</p></div>
+    <div class="option-card"><strong>التكلفة والقيود</strong><p>تعرض القائمة النماذج المجانية فقط. تظهر علامة Uncensored عند توفر هذا التصنيف من المزود؛ وقد تتغير الحصص والتوفر، ولا يعني التصنيف انعدام الرفض أو القيود بالكامل.</p></div>
   </section>
 </dialog>
 <script>
@@ -235,7 +235,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
       select.value=selectedModel;
       localStorage.setItem("myai_selected_text_model_v1",selectedModel);
       select.disabled=false;
-      status.textContent="تم تحميل "+data.models.length+" نموذج مجاني ومتاح ومصنف Uncensored.";
+      status.textContent="تم تحميل "+data.models.length+" نموذج مجاني؛ منها "+(data.uncensoredCount||0)+" مصنف Uncensored.";
       select.addEventListener("change",()=>{
         selectedModel=select.value;
         localStorage.setItem("myai_selected_text_model_v1",selectedModel);

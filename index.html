@@ -49,6 +49,14 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
 .dialog-actions{display:flex;gap:8px;margin-top:18px}.dialog-actions button{flex:1}
 .primary{background:var(--accent);color:#10131b;border:0;font-weight:700}
 .small{font-size:12px;color:var(--muted)}
+#imageStudioDialog{width:min(94vw,560px);max-height:90dvh;overflow:auto}
+#imageStudioDialog textarea{display:block;width:100%;min-height:120px;max-height:240px;margin-top:6px;direction:rtl;text-align:right}
+#imageStudioDialog select{width:100%;border:1px solid var(--line);border-radius:12px;background:#101218;color:var(--text);padding:12px;font:inherit}
+#imageStudioDialog .studio-field{margin:12px 0}
+#imageStudioDialog #generatedImage{display:block;width:100%;max-height:58dvh;object-fit:contain;border-radius:14px;border:1px solid var(--line);background:#101218;margin-top:12px}
+#imageStudioDialog .studio-buttons{display:flex;gap:8px;margin-top:12px}
+#imageStudioDialog .studio-buttons button{flex:1}
+#imageStudioDialog #imageStudioStatus{min-height:22px;color:var(--muted);font-size:12px}
 @media(min-width:700px){main{padding-top:28px}.msg{max-width:78%}}
 
 /* Organized navigation and history */
@@ -109,6 +117,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
   </div>
   <div class="actions">
     <button class="iconbtn" id="newChat" title="محادثة جديدة" aria-label="محادثة جديدة">＋</button>
+    <button class="iconbtn" id="imageStudioOpen" title="مولد الصور" aria-label="مولد الصور">🎨</button>
     <button class="iconbtn" id="settings" title="الإعدادات" aria-label="الإعدادات">⚙</button>
   </div>
 </header>
@@ -166,6 +175,37 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
     </div>
     <div class="option-card"><strong>مهم عند استخدام جهاز آخر</strong><p>احتفظ برمز الاستعادة في مكان آمن. ستحتاج إليه مع كلمة المرور لفتح الذاكرة على جهاز آخر. فقدان كلمة المرور يعني تعذّر فك تشفير النسخة السحابية.</p></div>
   </section>
+</dialog>
+<dialog id="imageStudioDialog">
+  <div class="settings-head"><h2>استوديو الصور</h2><button id="closeImageStudio" class="iconbtn" aria-label="إغلاق">×</button></div>
+  <div class="option-card">
+    <div class="studio-field">
+      <label for="imageModelSelect">اختر مولّد الصور</label>
+      <select id="imageModelSelect" disabled><option>جارٍ تحميل النماذج...</option></select>
+    </div>
+    <div class="studio-field">
+      <label for="imagePrompt">وصف الصورة</label>
+      <textarea id="imagePrompt" placeholder="اكتب وصف الصورة التي تريد إنشاءها..."></textarea>
+    </div>
+    <div class="studio-field">
+      <label for="imageSizeSelect">أبعاد الصورة</label>
+      <select id="imageSizeSelect">
+        <option value="square">مربعة · 1:1</option>
+        <option value="portrait">عمودية · 3:4</option>
+        <option value="landscape">أفقية · 4:3</option>
+        <option value="story">طولية · 9:16</option>
+      </select>
+    </div>
+    <button id="generateImage" class="primary" style="width:100%">إنشاء الصورة</button>
+    <p id="imageStudioStatus">اختر النموذج واكتب وصف الصورة.</p>
+    <img id="generatedImage" alt="الصورة التي أنشأها MY AI" hidden>
+    <div class="studio-buttons">
+      <button id="downloadGeneratedImage" disabled>تنزيل الصورة</button>
+      <button id="clearGeneratedImage">مسح النتيجة</button>
+    </div>
+  </div>
+  <div class="option-card"><strong>حول النماذج والتكلفة</strong><p>FLUX.2 Klein 4B هو الخيار الاقتصادي الافتراضي. FLUX.2 Dev يستهلك أكثر للحصول على تفاصيل أعلى. Z-Image Turbo يعمل عبر رصيد Cloudflare AI Gateway وقد تكون له تكلفة لكل صورة. حصة Workers AI المجانية محدودة يوميًا.</p></div>
+  <div class="option-card"><strong>Qwen Image 2.1 Turbo</strong><p>أُضيف إلى قائمة الخيارات، لكن تشغيله يحتاج مفتاح API خارجيًا؛ لذلك سيبقى غير متاح حتى ربط مزود الخدمة.</p></div>
 </dialog>
 <script>
 (() => {
@@ -370,6 +410,68 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
     renderImagePreview();
     if(pendingImages.length)setStatus("تم تجهيز "+pendingImages.length+" صورة. اكتب سؤالك ثم اضغط إرسال.");
   } );
+  let generatedImageData = "";
+  async function loadImageModels(){
+    const select=$("imageModelSelect");
+    try{
+      const response=await fetch(API_URL.replace("/api/chat","/api/image/models"),{headers:{"Accept":"application/json"}});
+      const data=await response.json();
+      if(!response.ok||!Array.isArray(data.models))throw new Error(data.error||"تعذر تحميل مولدات الصور.");
+      select.innerHTML="";
+      data.models.forEach(model=>{
+        const option=document.createElement("option");
+        option.value=model.id;
+        option.textContent=model.label+(model.enabled?"":" · غير مربوط");
+        option.disabled=!model.enabled;
+        select.appendChild(option);
+      });
+      const preferred=localStorage.getItem("myai_selected_image_model_v1")||data.defaultModel||"flux-klein-4b";
+      select.value=data.models.some(m=>m.id===preferred&&m.enabled)?preferred:(data.defaultModel||"flux-klein-4b");
+      select.disabled=false;
+      select.addEventListener("change",()=>localStorage.setItem("myai_selected_image_model_v1",select.value));
+    }catch(error){
+      select.innerHTML='<option value="">تعذر تحميل مولدات الصور</option>';
+      select.disabled=true;
+      $("imageStudioStatus").textContent=error.message||"تعذر تحميل مولدات الصور.";
+    }
+  }
+  async function createImage(){
+    const prompt=$("imagePrompt").value.trim();
+    const model=$("imageModelSelect").value;
+    if(!prompt){$("imageStudioStatus").textContent="اكتب وصف الصورة أولًا.";return}
+    if(!model){$("imageStudioStatus").textContent="اختر مولّد صور متاحًا.";return}
+    const button=$("generateImage");
+    button.disabled=true;
+    $("downloadGeneratedImage").disabled=true;
+    $("imageStudioStatus").textContent="يجري إنشاء الصورة؛ قد يستغرق ذلك بعض الوقت...";
+    try{
+      const response=await fetch(API_URL.replace("/api/chat","/api/image"),{
+        method:"POST",
+        headers:{"Content-Type":"application/json"},
+        body:JSON.stringify({prompt,model,size:$("imageSizeSelect").value})
+      });
+      const data=await response.json().catch(()=>({}));
+      if(!response.ok)throw new Error(data.error||("HTTP "+response.status));
+      if(typeof data.imageData!=="string"||!data.imageData.startsWith("data:image/"))throw new Error("لم تصل صورة صالحة من المزوّد.");
+      generatedImageData=data.imageData;
+      $("generatedImage").src=generatedImageData;
+      $("generatedImage").hidden=false;
+      $("downloadGeneratedImage").disabled=false;
+      $("imageStudioStatus").textContent="تم إنشاء الصورة بنجاح · "+model;
+    }catch(error){
+      $("imageStudioStatus").textContent="تعذر إنشاء الصورة: "+(error.message||"خطأ غير معروف");
+    }finally{button.disabled=false}
+  }
+  $("imageStudioOpen").addEventListener("click",()=>{$("imageStudioDialog").showModal()});
+  $("closeImageStudio").addEventListener("click",()=>$("imageStudioDialog").close());
+  $("generateImage").addEventListener("click",createImage);
+  $("downloadGeneratedImage").addEventListener("click",()=>{
+    if(!generatedImageData)return;
+    const link=document.createElement("a");link.href=generatedImageData;link.download="my-ai-image.png";document.body.appendChild(link);link.click();link.remove();
+  });
+  $("clearGeneratedImage").addEventListener("click",()=>{
+    generatedImageData="";$("generatedImage").removeAttribute("src");$("generatedImage").hidden=true;$("downloadGeneratedImage").disabled=true;$("imageStudioStatus").textContent="تم مسح نتيجة التوليد.";
+  });
   function openSettings(){showSettingsTab("general");$("settingsDialog").showModal()}
   $("memoryUnlock").addEventListener("click",unlockMemory);
   $("memoryCopyCode").addEventListener("click",async()=>{
@@ -395,6 +497,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
   renderHistory();
   renderSettingsChats();
   loadModels();
+  loadImageModels();
   async function send(){
     const text=$("prompt").value.trim();
     if((!text&&!pendingImages.length)||busy)return;

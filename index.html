@@ -75,6 +75,10 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
 .option-card{background:#20242d;border:1px solid var(--line);border-radius:13px;padding:13px;margin:10px 0}
 .option-card strong{display:block;font-size:14px;margin-bottom:3px}
 .option-card p{margin:0;font-size:12px;color:var(--muted)}
+#settingsChatList{display:flex;flex-direction:column;gap:7px;max-height:34vh;overflow:auto}
+.settings-chat{display:flex;align-items:center;gap:6px;padding:8px;border:1px solid var(--line);border-radius:11px;background:#191d25}
+.settings-chat-title{flex:1;min-width:0;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+.settings-chat-delete{flex:none;padding:6px 9px;color:#ffb3b3;font-size:12px}
 .settings-panel label{margin-top:13px}
 .settings-footer{display:flex;gap:8px;margin-top:18px}
 .settings-footer button{flex:1}
@@ -136,8 +140,10 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
   <section class="settings-panel active" id="panel-general">
     <div class="option-card"><strong>تجربة MY AI</strong><p>واجهة عربية، محادثات محفوظة على هذا الجهاز، وإمكانية إرفاق الصور.</p></div>
     <div class="option-card"><strong>حفظ المحادثات</strong><p>تُحفظ محادثاتك في متصفح Safari على هذا الجهاز. لن تظهر تلقائيًا على جهاز آخر.</p></div>
-    <div class="option-card"><strong>إدارة المحادثات</strong><p>افتح القائمة الجانبية لعرض محادثاتك السابقة أو بدء محادثة جديدة.</p></div>
-    <button id="clearHistory" style="width:100%;margin-top:8px">حذف جميع المحادثات من هذا الجهاز</button>
+    <div class="option-card"><strong>إدارة المحادثات</strong><p>افتح محادثاتك السابقة أو أنشئ محادثة جديدة أو احذف محادثة محددة.</p></div>
+    <button id="settingsNewChat" class="primary" style="width:100%;margin:5px 0 10px">＋ بدء محادثة جديدة</button>
+    <div id="settingsChatList" aria-live="polite"></div>
+    <button id="clearHistory" style="width:100%;margin-top:12px">حذف جميع المحادثات من هذا الجهاز</button>
   </section>
   <section class="settings-panel" id="panel-models">
     <div class="option-card"><strong>المحادثات النصية</strong><p>DeepSeek V4.1 Flash Abliterated عبر Unlid API.</p></div>
@@ -157,7 +163,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
   let pendingImages = [];
 
   function load(key, fallback){try{return JSON.parse(localStorage.getItem(key)) ?? fallback}catch{return fallback}}
-  function save(){localStorage.setItem(CHATS_STORAGE,JSON.stringify(chats));localStorage.setItem(ACTIVE_STORAGE,activeId);renderHistory()}
+  function save(){localStorage.setItem(CHATS_STORAGE,JSON.stringify(chats));localStorage.setItem(ACTIVE_STORAGE,activeId);renderHistory();renderSettingsChats()}
   function renderHistory(){
     const box=$("historyList");if(!box)return;box.innerHTML="";
     const saved=chats.filter(c=>c.messages&&c.messages.length);
@@ -168,6 +174,19 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
       open.addEventListener("click",()=>{activeId=chat.id;save();render();closeSidebar();setStatus("تم فتح المحادثة السابقة.")});
       const del=document.createElement("button");del.className="delete-chat";del.textContent="⋯";del.title="حذف المحادثة";
       del.addEventListener("click",()=>{if(!confirm("هل تريد حذف هذه المحادثة؟"))return;chats=chats.filter(x=>x.id!==chat.id);if(activeId===chat.id)activeId=chats[0]?.id||"";if(!current()&&!activeId)makeChat();else{save();render()}});
+      row.append(open,del);box.appendChild(row);
+    });
+  }
+  function renderSettingsChats(){
+    const box=$("settingsChatList");if(!box)return;box.innerHTML="";
+    const saved=chats.filter(c=>c.messages&&c.messages.length);
+    if(!saved.length){box.innerHTML='<div class="empty-history">لا توجد محادثات محفوظة بعد.</div>';return}
+    saved.forEach(chat=>{
+      const row=document.createElement("div");row.className="settings-chat";
+      const open=document.createElement("button");open.className="settings-chat-title";open.textContent=chat.title||"محادثة جديدة";open.title="فتح المحادثة";
+      open.addEventListener("click",()=>{activeId=chat.id;save();render();$("settingsDialog").close();setStatus("تم فتح المحادثة.")});
+      const del=document.createElement("button");del.className="settings-chat-delete";del.textContent="حذف";del.title="حذف هذه المحادثة";
+      del.addEventListener("click",()=>{if(!confirm("هل تريد حذف هذه المحادثة؟"))return;chats=chats.filter(x=>x.id!==chat.id);if(activeId===chat.id)activeId="";if(!current())makeChat();else save();render();setStatus("تم حذف المحادثة.")});
       row.append(open,del);box.appendChild(row);
     });
   }
@@ -246,6 +265,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
   $("sideBackdrop").addEventListener("click",closeSidebar);
   $("sideNewChat").addEventListener("click",()=>{makeChat();closeSidebar();setStatus("")});
   document.querySelectorAll("[data-tab]").forEach(b=>b.addEventListener("click",()=>showSettingsTab(b.dataset.tab)));
+  $("settingsNewChat").addEventListener("click",()=>{makeChat();$("settingsDialog").close();setStatus("بدأت محادثة جديدة.")});
   $("clearHistory").addEventListener("click",()=>{
     if(!confirm("سيتم حذف جميع المحادثات المحفوظة على هذا الجهاز. هل تريد المتابعة؟"))return;
     chats=[];activeId="";makeChat();setStatus("تم حذف سجل المحادثات من هذا الجهاز.");$("settingsDialog").close();

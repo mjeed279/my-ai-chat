@@ -237,7 +237,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
       select.value=selectedModel;
       localStorage.setItem("myai_selected_text_model_v1",selectedModel);
       select.disabled=false;
-      status.textContent="تم تحميل "+data.models.length+" نموذج مجاني؛ منها "+(data.uncensoredCount||0)+" مصنف Uncensored.";
+      status.textContent="تم تحميل "+data.models.length+" نموذج مجاني؛ Unlid: "+(data.providerCounts?.unlid||0)+"، Inferway: "+(data.providerCounts?.inferway||0)+"، Token Harbor: "+(data.providerCounts?.tokenharbor||0)+". منها "+(data.uncensoredCount||0)+" مصنف Uncensored.";
       select.addEventListener("change",()=>{
         selectedModel=select.value;
         localStorage.setItem("myai_selected_text_model_v1",selectedModel);

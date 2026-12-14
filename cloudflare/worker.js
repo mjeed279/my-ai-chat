@@ -156,6 +156,85 @@ async function getModels(env) {
   return models;
 }
 
+function bytesToBase64(bytes) {
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, Math.min(i + chunkSize, bytes.length)));
+  }
+  return btoa(binary);
+}
+
+const IMAGE_MODELS = [
+  { id: "flux-klein-4b", label: "FLUX.2 Klein 4B · سريع واقتصادي", provider: "Cloudflare Workers AI", enabled: true, price: "يعتمد على حصة Neurons المجانية ثم الاستخدام" },
+  { id: "flux-2-dev", label: "FLUX.2 Dev · تفاصيل وجودة أعلى", provider: "Cloudflare Workers AI", enabled: true, price: "استهلاك أعلى من Klein" },
+  { id: "z-image-turbo", label: "Z-Image Turbo · سريع", provider: "Cloudflare AI Gateway / Pruna", enabled: true, price: "حوالي 0.005 دولار للصورة" },
+  { id: "qwen-image-2.1-turbo", label: "Qwen Image 2.1 Turbo · يحتاج ربط API", provider: "Qwen Cloud / OpenRouter", enabled: false, price: "يتطلب مفتاح مزود خارجي" }
+];
+
+async function generateImage(env, body) {
+  if (!env.AI) throw new Error("خدمة توليد الصور غير مربوطة على Worker.");
+  const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
+  if (!prompt || prompt.length > 6000) throw new Error("اكتب وصفًا للصورة لا يتجاوز 6000 حرف.");
+
+  const sizes = {
+    square: [1024, 1024],
+    portrait: [768, 1024],
+    landscape: [1024, 768],
+    story: [768, 1365]
+  };
+  const [width, height] = sizes[body.size] || sizes.square;
+  let result;
+
+  if (body.model === "flux-klein-4b" || body.model === "flux-2-dev") {
+    const modelId = body.model === "flux-klein-4b"
+      ? "@cf/black-forest-labs/flux-2-klein-4b"
+      : "@cf/black-forest-labs/flux-2-dev";
+    const form = new FormData();
+    form.append("prompt", prompt);
+    form.append("width", String(width));
+    form.append("height", String(height));
+    if (body.model === "flux-2-dev") {
+      form.append("steps", "28");
+      form.append("guidance", "3.5");
+    }
+    const multipart = new Response(form);
+    result = await env.AI.run(modelId, {
+      multipart: {
+        body: multipart.body,
+        contentType: multipart.headers.get("content-type")
+      }
+    });
+  } else if (body.model === "z-image-turbo") {
+    result = await env.AI.run("pruna/z-image-turbo", {
+      prompt,
+      width,
+      height,
+      output_format: "png",
+      go_fast: true
+    });
+  } else if (body.model === "qwen-image-2.1-turbo") {
+    throw new Error("Qwen Image 2.1 Turbo يحتاج مفتاح API من مزود خارجي. لم نفعّل طلبات مدفوعة أو نستخدم مفتاحًا غير موجود.");
+  } else {
+    throw new Error("النموذج المطلوب غير معروف.");
+  }
+
+  let image = result?.image ?? result?.result?.image ?? result?.data?.image;
+  if (typeof image !== "string" || !image) {
+    throw new Error("أعاد مزود الصور استجابة غير متوقعة.");
+  }
+  if (/^https?:\/\//i.test(image)) {
+    const imageResponse = await fetch(image, { signal: AbortSignal.timeout(45000) });
+    if (!imageResponse.ok) throw new Error("تعذر تنزيل الصورة الناتجة من مزود الصور.");
+    const bytes = new Uint8Array(await imageResponse.arrayBuffer());
+    if (bytes.byteLength > 12000000) throw new Error("حجم الصورة الناتجة أكبر من الحد المسموح.");
+    const type = imageResponse.headers.get("content-type") || "image/png";
+    return { imageData: "data:" + (type.startsWith("image/") ? type : "image/png") + ";base64," + bytesToBase64(bytes), model: body.model };
+  }
+  if (image.startsWith("data:image/")) return { imageData: image, model: body.model };
+  return { imageData: "data:image/png;base64," + image, model: body.model };
+}
+
 export default {
   async fetch(request, env) {
     const origin = request.headers.get("Origin") || "";
@@ -188,6 +267,24 @@ export default {
         return jsonResponse({ saved: true }, 200, origin);
       }
       return jsonResponse({ error: "Method not allowed" }, 405, origin);
+    }
+
+    if (request.method === "GET" && url.pathname === "/api/image/models") {
+      return jsonResponse({ models: IMAGE_MODELS, defaultModel: "flux-klein-4b" }, 200, origin);
+    }
+
+    if (request.method === "POST" && url.pathname === "/api/image") {
+      try {
+        const declaredLength = Number(request.headers.get("Content-Length") || 0);
+        if (declaredLength > 20000) return jsonResponse({ error: "حجم الطلب أكبر من المسموح." }, 413, origin);
+        const body = await request.json();
+        const result = await generateImage(env, body || {});
+        return jsonResponse(result, 200, origin);
+      } catch (error) {
+        const message = error?.message || "تعذر توليد الصورة.";
+        const status = /يحتاج مفتاح API/.test(message) ? 501 : /وصفًا للصورة|غير معروف/.test(message) ? 400 : 502;
+        return jsonResponse({ error: message }, status, origin);
+      }
     }
 
     if (request.method === "GET" && url.pathname === "/api/models") {

@@ -116,7 +116,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
   <section id="messages">
     <div class="welcome" id="welcome">
       <h1>مرحبًا بك في MY AI</h1>
-      <p>ابدأ محادثتك مع DeepSeek V4.1 Flash</p>
+      <p>ابدأ محادثتك مع أحد مزوّدي MY AI</p>
     </div>
   </section>
   <div id="status"></div>
@@ -129,7 +129,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
     <textarea id="prompt" rows="1" placeholder="اكتب رسالتك هنا..." aria-label="رسالتك"></textarea>
     <button id="send">إرسال</button>
   </div>
-  <div class="hint">DeepSeek V4.1 Flash Abliterated · Unlid API</div>
+  <div class="hint">نماذج Unlid وInferway · فهم الصور عبر Groq</div>
 </div>
 <dialog id="settingsDialog">
   <div class="settings-head"><h2>الإعدادات</h2><button id="closeSettings" class="iconbtn" aria-label="إغلاق">×</button></div>
@@ -146,12 +146,12 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
     <button id="clearHistory" style="width:100%;margin-top:12px">حذف جميع المحادثات من هذا الجهاز</button>
   </section>
   <section class="settings-panel" id="panel-models">
-    <div class="option-card"><strong>نموذج المحادثات النصية</strong><p>تظهر هنا جميع النماذج المجانية والمتاحة من Unlid، مع توضيح النماذج المصنفة Uncensored.</p>
+    <div class="option-card"><strong>نموذج المحادثات النصية</strong><p>تظهر هنا النماذج المجانية من Unlid وInferway، وتُضاف نماذج Token Harbor المجانية عند ربط حسابه.</p>
       <label for="textModelSelect">اختر النموذج النصي</label>
       <select id="textModelSelect" style="width:100%;border:1px solid var(--line);border-radius:12px;background:#101218;color:var(--text);padding:12px;font:inherit" disabled><option>جارٍ تحميل النماذج...</option></select>
       <p id="modelCatalogStatus" style="margin-top:8px">يتم التحقق من النماذج المجانية.</p>
     </div>
-    <div class="option-card"><strong>فهم الصور</strong><p>Qwen عبر Groq API. يتم استخدامه تلقائيًا عند إرفاق صورة، ويمكنك إرفاق حتى 3 صور.</p></div>
+    <div class="option-card"><strong>فهم الصور</strong><p>Qwen عبر Groq API. يتم استخدامه تلقائيًا عند إرفاق صورة، ويمكنك إرفاق حتى 3 صور.</p></div>\n    <div class="option-card"><strong>Inferway</strong><p>تمت إضافة نماذج Qwen Uncensored بحصص مجانية يومية. يعمل الاتصال حاليًا بوضع الضيف؛ إضافة مفتاح حساب مجاني قد ترفع الحصة.</p></div>\n    <div class="option-card"><strong>Token Harbor</strong><p>جاهز للربط بعد إنشاء حساب مجاني وإضافة مفتاح API إلى أسرار Worker باسم TOKEN_HARBOR_API_KEY. يوفر رصيدًا تجريبيًا قدره 5 دولارات لمدة 7 أيام، والنماذج المجانية تظهر بحصة أسبوعية.</p><p><a href="https://tokenharbor.ai" target="_blank" rel="noopener" style="color:var(--accent)">فتح Token Harbor وإنشاء حساب</a></p></div>
     <div class="option-card"><strong>التكلفة والقيود</strong><p>تعرض القائمة النماذج المجانية فقط. تظهر علامة Uncensored عند توفر هذا التصنيف من المزود؛ وقد تتغير الحصص والتوفر، ولا يعني التصنيف انعدام الرفض أو القيود بالكامل.</p></div>
   </section>
 </dialog>

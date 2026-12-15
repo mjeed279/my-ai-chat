@@ -242,6 +242,12 @@ dialog{border-radius:24px;padding:18px}
 .auto-option input{width:18px;height:18px;flex:none}
 .composer-tools{flex-wrap:wrap}
 #voiceInput{border-radius:999px;font-size:12px;min-height:34px;padding:5px 12px;background:var(--panel)}
+
+#documentAttach{border-radius:999px;font-size:12px;min-height:34px;padding:5px 12px;background:var(--panel)}
+#documentPreview{max-width:780px;margin:6px auto 0;display:flex;gap:8px;align-items:center;font-size:12px;color:var(--muted)}
+#documentPreview span{flex:1;overflow-wrap:anywhere}
+#documentPreview button{min-height:32px;font-size:12px}
+#personalMemory{width:100%;min-height:110px;resize:vertical;background:var(--field);color:var(--text);border:1px solid var(--line);border-radius:12px;margin-top:8px}
 </style>
 </head>
 <body>
@@ -269,7 +275,7 @@ dialog{border-radius:24px;padding:18px}
     <textarea id="prompt" rows="1" placeholder="اكتب رسالتك هنا..." aria-label="رسالتك"></textarea>
     <button id="send" title="إرسال الرسالة" aria-label="إرسال الرسالة"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
   </div>
-  <div class="composer-tools"><button id="voiceInput" type="button" hidden>🎙 صوت</button><button id="webSearchToggle" type="button" aria-pressed="false" title="بحث بالويب عبر Groq"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg> بحث بالويب</button><span id="searchNote" hidden>Groq · 20 محاولة يوميًا للموقع</span></div>
+  <div id="documentPreview" hidden></div><div class="composer-tools"><button id="documentAttach" type="button" title="إرفاق ملف نصي">ملف +</button><input id="documentInput" type="file" accept=".txt,.md,.csv,.tsv,.json,.log,text/plain,text/csv,application/json" hidden><button id="voiceInput" type="button" hidden>🎙 صوت</button><button id="webSearchToggle" type="button" aria-pressed="false" title="بحث بالويب عبر Groq"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg> بحث بالويب</button><span id="searchNote" hidden>Groq · 20 محاولة يوميًا للموقع</span></div>
   <div class="hint">MY AI · قد تختلف دقة الإجابات حسب النموذج</div>
 </div>
 <dialog id="settingsDialog">
@@ -290,7 +296,7 @@ dialog{border-radius:24px;padding:18px}
   </section>
   <section class="settings-panel" id="panel-personal">
 <div class="option-card"><strong>أسلوب المساعد</strong><label for="answerStyle">طول الإجابة</label><select id="answerStyle"><option value="balanced">متوازن</option><option value="brief">مختصر ومباشر</option><option value="detailed">شرح مفصل</option></select><label for="answerLanguage">لغة الإجابة</label><select id="answerLanguage"><option value="auto">لغة السؤال</option><option value="ar">العربية</option><option value="en">English</option></select><button id="savePreferences" type="button" class="primary">حفظ التفضيلات</button></div>
-<div class="option-card"><strong>المشروع الحالي</strong><p>ضع المحادثة داخل مشروع لتسهيل الوصول إليها من القائمة الجانبية.</p><button id="assignProject" type="button">تعيين اسم المشروع</button><p id="projectStatus"></p></div>
+<div class="option-card"><strong>ذاكرتي الشخصية</strong><p>معلومات عامة تختار حفظها بنفسك، تُخزّن على هذا الجهاز دون تشفير وتُرسل مع الأسئلة النصية العادية. لا تحفظ كلمات مرور أو أسرارًا. لا تُرسل في وضع الصور أو البحث؛ لا تُفعّل تنفيذ الكود عند استخدامها.</p><textarea id="personalMemory" rows="4" maxlength="1200" placeholder="تفضيلاتي العامة…"></textarea><button id="saveMemoryNotes" type="button" class="primary">حفظ الذاكرة الشخصية</button><button id="clearMemoryNotes" type="button">مسح الذاكرة الشخصية</button></div><div class="option-card"><strong>المشروع الحالي</strong><p>ضع المحادثة داخل مشروع لتسهيل الوصول إليها من القائمة الجانبية.</p><button id="assignProject" type="button">تعيين اسم المشروع</button><p id="projectStatus"></p></div>
 </section>
 <section class="settings-panel" id="panel-monitor"><div class="option-card"><strong>لوحة حالة MY AI</strong><p id="monitorModels">لم تُحمّل قائمة النماذج بعد.</p><p id="monitorKaggle">لم يتم فحص Kaggle.</p><p id="monitorLatency">لا توجد استجابة في هذه الجلسة.</p><button id="refreshMonitor" type="button" class="primary">تحديث حالة الاتصال</button></div><div class="option-card"><strong>تثبيت على الآيفون</strong><p>من Safari افتح قائمة المشاركة، ثم اختر إضافة إلى الشاشة الرئيسية. يعمل الموقع عند الاتصال بالإنترنت.</p></div></section>
 <section class="settings-panel" id="panel-models">
@@ -375,6 +381,7 @@ dialog{border-radius:24px;padding:18px}
   let webSearchEnabled = false;
   let liveReply = null;
   let pendingImages = [];
+  let pendingDocument = null;
   let projectFilter = "";
   let catalogModels = [];
   let preferences = load("myai_preferences_v1",{style:"balanced",language:"auto",autoModel:false});
@@ -856,6 +863,35 @@ dialog{border-radius:24px;padding:18px}
       try{const rec=new SpeechRecognition();rec.lang="ar-SA";rec.interimResults=false;rec.onresult=e=>{const p=$("prompt");p.value+=(p.value?" ":"")+e.results[0][0].transcript;p.dispatchEvent(new Event("input"))};rec.onerror=()=>setStatus("تعذر التعرف على الصوت.");rec.start()}catch{setStatus("الإملاء الصوتي غير متاح في هذه الجلسة.")}
     });
   }
+  let personalMemory=localStorage.getItem("myai_personal_memory_v1")||"";
+  $("personalMemory").value=personalMemory.slice(0,1200);
+  $("saveMemoryNotes").addEventListener("click",()=>{
+    personalMemory=$("personalMemory").value.trim().slice(0,1200);
+    localStorage.setItem("myai_personal_memory_v1",personalMemory);alert("تم حفظ المعلومات على هذا الجهاز.");
+  });
+  $("clearMemoryNotes").addEventListener("click",()=>{
+    personalMemory="";$("personalMemory").value="";localStorage.removeItem("myai_personal_memory_v1");alert("تم مسح الملاحظات الشخصية، دون حذف المحادثات السابقة.");
+  });
+  function showDocument(){
+    const box=$("documentPreview");box.replaceChildren();box.hidden=!pendingDocument;
+    if(!pendingDocument)return;
+    const label=document.createElement("span");label.textContent=pendingDocument.name+" · "+pendingDocument.text.length+" حرف";
+    const remove=document.createElement("button");remove.type="button";remove.textContent="إزالة";remove.addEventListener("click",()=>{pendingDocument=null;showDocument()});box.append(label,remove);
+  }
+  $("documentAttach").addEventListener("click",()=>{if(!busy)$("documentInput").click()});
+  $("documentInput").addEventListener("change",async()=>{
+    const file=$("documentInput").files?.[0];$("documentInput").value="";
+    if(!file||busy)return;
+    try{
+      if(!/\.(txt|md|csv|tsv|json|log)$/i.test(file.name))throw new Error("يدعم الإصدار الحالي الملفات النصية وCSV.");
+      if(file.size>100000)throw new Error("الحد الأقصى لحجم الملف 100 كيلوبايت.");
+      const text=await file.text();
+      if(busy)return;
+      if(text.length>12000)throw new Error("الحد الأقصى 12,000 حرف. قسّم الملف إلى أجزاء.");
+      if(!text.trim())throw new Error("الملف فارغ.");
+      pendingDocument={name:file.name.slice(0,120),text};showDocument();setStatus("الملف جاهز. سيُرسل محتواه إلى النموذج عند الإرسال. يُحفظ اسمه فقط في السجل.");
+    }catch(e){setStatus(e.message||"تعذر قراءة الملف.")}
+  });
   $("refreshModels").addEventListener("click",async()=>{const button=$("refreshModels");button.disabled=true;try{await loadModels()}finally{button.disabled=false}});
   $("exportChat").addEventListener("click",()=>{
     const c=current();if(!c||!c.messages.length){alert("لا توجد رسائل للتصدير.");return}
@@ -921,16 +957,18 @@ dialog{border-radius:24px;padding:18px}
   loadImageModels();
   async function send(){
     const text=$("prompt").value.trim();
-    if((!text&&!pendingImages.length)||busy)return;
+    if((!text&&!pendingImages.length&&!pendingDocument)||busy)return;
     const hasImages=pendingImages.length>0;
+    if(pendingDocument&&(hasImages||webSearchEnabled)){setStatus("استخدم الملف في محادثة نصية عادية دون صور أو بحث بالويب.");return}
     if(webSearchEnabled&&hasImages){setStatus("أوقف البحث بالويب قبل إرسال الصور.");return}
     if(!current())makeChat();
     const images=hasImages?pendingImages.slice():[];
-    const userText=text||(hasImages?"صف الصور المرفقة.":"");
-    addMessage("user",userText+(hasImages?"\n[صور مرفقة]":""));
-    $("prompt").value="";$("prompt").style.height="auto";pendingImages=[];renderImagePreview();
+    const userText=text||(hasImages?"صف الصور المرفقة.":pendingDocument?"حلل الملف المرفق.":"");
+    const document=pendingDocument;
+    addMessage("user",userText+(hasImages?"\n[صور مرفقة]":"")+(document?"\n[ملف مرفق: "+document.name+"]":""));
+    $("prompt").value="";$("prompt").style.height="auto";pendingImages=[];pendingDocument=null;showDocument();renderImagePreview();
     const chat=current();
-    const request={chatId:chat.id,model:chooseModel(userText),webSearch:webSearchEnabled,hasImages,images,userText,preferences:{...preferences},messages:chat.messages.map(m=>({role:m.role,content:m.content}))};
+    const request={chatId:chat.id,model:chooseModel(userText),webSearch:webSearchEnabled,hasImages,images,userText,document,personalMemory:!hasImages&&!webSearchEnabled&&!/(colab|كولاب|python|بايثون|execute|نفذ|نفّذ|شغل|شغّل|اختبر|run|test|احسب|ارسم|compute|calculate|plot)/i.test(userText)?personalMemory:"",preferences:{...preferences},messages:chat.messages.map(m=>({role:m.role,content:m.content}))};
     await runRequest(request);
   }
   function showLiveReply(){
@@ -1002,7 +1040,7 @@ dialog{border-radius:24px;padding:18px}
         const language={ar:"أجب بالعربية.",en:"Answer in English."}[p.language]||"";
         last.content=context+"\n"+style+" "+language+"\n\n"+last.content;
       }
-      const response=await fetch(API_URL,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages:request.webSearch?[{role:"user",content:context+"\n\n"+request.userText}]:messages,model:request.model,webSearch:request.webSearch===true,stream:!request.webSearch}),signal:controller.signal});
+      const response=await fetch(API_URL,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages:request.webSearch?[{role:"user",content:context+"\n\n"+request.userText}]:messages,model:request.model,webSearch:request.webSearch===true,document:request.document||undefined,personalMemory:request.personalMemory||undefined,stream:!request.webSearch}),signal:controller.signal});
       let answer;
       if(response.ok&&(response.headers.get("Content-Type")||"").includes("text/event-stream")){
         liveReply={chatId:request.chatId,text:""};

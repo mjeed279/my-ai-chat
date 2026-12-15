@@ -144,6 +144,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
   <div class="settings-head"><h2>الإعدادات</h2><button id="closeSettings" class="iconbtn" aria-label="إغلاق">×</button></div>
   <div class="settings-tabs">
     <button class="active" data-tab="general">عام</button>
+    <button data-tab="colab">Google Colab</button>
     <button data-tab="models">النماذج</button>
     <button data-tab="memory">الذاكرة السحابية</button>
   </div>
@@ -165,6 +166,15 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
     <div class="option-card"><strong>Inferway</strong><p>تمت إضافة نماذج Qwen Uncensored بحصص مجانية يومية. يعمل الاتصال حاليًا بوضع الضيف؛ إضافة مفتاح حساب مجاني قد ترفع الحصة.</p></div>
     <div class="option-card"><strong>Token Harbor</strong><p>جاهز للربط بعد إنشاء حساب مجاني وإضافة مفتاح API إلى أسرار Worker باسم TOKEN_HARBOR_API_KEY. يوفر رصيدًا تجريبيًا قدره 5 دولارات لمدة 7 أيام، والنماذج المجانية تظهر بحصة أسبوعية.</p><p><a href="https://tokenharbor.ai" target="_blank" rel="noopener" style="color:var(--accent)">فتح Token Harbor وإنشاء حساب</a></p></div>
     <div class="option-card"><strong>التكلفة والقيود</strong><p>تعرض القائمة النماذج المجانية فقط. تظهر علامة Uncensored عند توفر هذا التصنيف من المزود؛ وقد تتغير الحصص والتوفر، ولا يعني التصنيف انعدام الرفض أو القيود بالكامل.</p></div>
+  </section>
+  <section class="settings-panel" id="panel-colab">
+    <div class="option-card"><strong>Google Colab Agent</strong><p>ربط جلسة Google Colab مع MY AI عبر اتصال آمن. لا نعرض رموز Google أو مفاتيح الاتصال داخل المتصفح.</p>
+      <p id="colabConnectionStatus" role="status">جارٍ التحقق من حالة الاتصال...</p>
+      <button id="colabConnect" class="primary" style="width:100%;margin-top:10px">ربط / إعادة ربط Google Colab</button>
+      <button id="colabRefresh" style="width:100%;margin-top:8px">تحديث حالة الاتصال</button>
+      <p class="small" style="margin-top:10px">بعد الموافقة على Google، ارجع إلى هذه الصفحة واضغط تحديث حالة الاتصال.</p>
+    </div>
+    <div class="option-card"><strong>حالة التكامل</strong><p>تم تجهيز خادم OAuth وMCP Bridge. سيظهر هنا تأكيد التفويض المحفوظ. تشغيل أدوات MCP داخل المحادثة يحتاج إكمال طبقة تنفيذ الأدوات في الخادم.</p></div>
   </section>
   <section class="settings-panel" id="panel-memory">
     <div class="option-card"><strong>ذاكرة MY AI المشفّرة</strong><p>تُشفّر المحادثات على جهازك قبل إرسالها إلى Cloudflare. كلمة المرور لا تُرسل إلى الخادم ولا تُحفظ في المتصفح.</p></div>
@@ -472,7 +482,27 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
   $("clearGeneratedImage").addEventListener("click",()=>{
     generatedImageData="";$("generatedImage").removeAttribute("src");$("generatedImage").hidden=true;$("downloadGeneratedImage").disabled=true;$("imageStudioStatus").textContent="تم مسح نتيجة التوليد.";
   });
-  function openSettings(){showSettingsTab("general");$("settingsDialog").showModal()}
+  async function refreshColabStatus(){
+    const el=$("colabConnectionStatus");
+    if(!el)return;
+    el.textContent="جارٍ التحقق من Google Colab...";
+    try{
+      const response=await fetch("https://my-ai-colab-bridge.m-j-d-22002233.workers.dev/connection/status",{headers:{"Accept":"application/json"},cache:"no-store"});
+      const data=await response.json();
+      if(!response.ok)throw new Error(data.error||("HTTP "+response.status));
+      if(data.connected){
+        const when=data.updated_at?new Date(data.updated_at).toLocaleString("ar-SA"):"";
+        el.textContent="متصل · تم حفظ تفويض Google بنجاح"+(when?" · "+when:"");
+      }else{
+        el.textContent="غير متصل · اربط حساب Google Colab أولًا.";
+      }
+    }catch(error){el.textContent="تعذر التحقق من الحالة: "+(error.message||"خطأ اتصال");}
+  }
+  $("colabConnect").addEventListener("click",()=>window.open("https://my-ai-colab-bridge.m-j-d-22002233.workers.dev/auth/start","_blank","noopener"));
+  $("colabRefresh").addEventListener("click",refreshColabStatus);
+  const priorOpenSettings = null;
+  function openSettings(){showSettingsTab("general");$("settingsDialog").showModal();refreshColabStatus()}
+
   $("memoryUnlock").addEventListener("click",unlockMemory);
   $("memoryCopyCode").addEventListener("click",async()=>{
     if(!memoryVaultId){$("memoryStatus").textContent="افتح الذاكرة أولًا لإنشاء رمز الاستعادة.";return}

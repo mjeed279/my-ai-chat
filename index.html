@@ -222,6 +222,10 @@ dialog{border-radius:24px;padding:18px}
 @media(max-width:360px){.brand .ai-mark{display:none}.quick-card{padding:11px}.quick-grid{gap:8px}header .iconbtn{width:32px}#modelShortcut{max-width:95px}}
 @media(max-height:700px){.welcome{padding-top:10px}.hero-mark{margin-bottom:12px}.hero-mark .ai-mark{width:56px;height:56px;border-radius:18px}.hero-mark svg{width:35px;height:35px}.quick-grid{margin-top:17px}.quick-card{min-height:96px;padding:11px;gap:7px}}
 @media(min-width:850px){header{padding-inline:24px}main{padding-top:32px}.quick-card{flex-direction:row;align-items:center;min-height:92px}.quick-grid{gap:14px}.welcome{padding-top:clamp(28px,9vh,110px)}}
+
+#requestActions{max-width:780px;margin:0 auto 6px;display:flex;gap:8px}
+#requestActions button{min-height:34px;font-size:12px;padding:4px 12px;border-radius:12px;color:var(--text)}
+#retryRequest{border-color:var(--accent)}
 </style>
 </head>
 <body>
@@ -241,7 +245,7 @@ dialog{border-radius:24px;padding:18px}
   </section>
   </main>
 <div class="composer-wrap">
-  <div id="status" role="status" aria-live="polite"></div>
+  <div id="status" role="status" aria-live="polite"></div><div id="requestActions" hidden><button id="retryRequest" type="button" hidden>إعادة المحاولة</button><button id="stopRequest" type="button" hidden>إيقاف الانتظار</button></div>
   <div id="imagePreview" aria-live="polite"></div>
   <div class="composer">
     <button id="attach" type="button" title="إضافة صور" aria-label="إضافة صور"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
@@ -263,7 +267,7 @@ dialog{border-radius:24px;padding:18px}
     <div class="option-card"><strong>تجربة MY AI</strong><p>واجهة عربية، محادثات محفوظة على هذا الجهاز، وإمكانية إرفاق الصور.</p></div>
     <div class="option-card"><strong>حفظ المحادثات</strong><p>تُحفظ محادثاتك في متصفح Safari على هذا الجهاز. لن تظهر تلقائيًا على جهاز آخر.</p></div>
     <div class="option-card"><strong>إدارة المحادثات</strong><p>افتح محادثاتك السابقة أو أنشئ محادثة جديدة أو احذف محادثة محددة.</p></div>
-    <button id="settingsNewChat" class="primary" style="width:100%;margin:5px 0 10px">＋ بدء محادثة جديدة</button>
+    <button id="exportChat" type="button" style="width:100%;margin:5px 0">تصدير المحادثة الحالية</button><button id="settingsNewChat" class="primary" style="width:100%;margin:5px 0 10px">＋ بدء محادثة جديدة</button>
     <div id="settingsChatList" aria-live="polite"></div>
     <button id="clearHistory" style="width:100%;margin-top:12px">حذف جميع المحادثات من هذا الجهاز</button>
   </section>
@@ -271,6 +275,7 @@ dialog{border-radius:24px;padding:18px}
     <div class="option-card"><strong>نموذج المحادثات النصية</strong><p>تظهر هنا النماذج المجانية من Unlid وInferway، وتُضاف نماذج Token Harbor المجانية عند ربط حسابه.</p>
       <label for="textModelSelect">اختر النموذج النصي</label>
       <select id="textModelSelect" style="width:100%;border:1px solid var(--line);border-radius:12px;background:#101218;color:var(--text);padding:12px;font:inherit" disabled><option>جارٍ تحميل النماذج...</option></select>
+      <button id="refreshModels" type="button" style="width:100%;margin-top:8px">تحديث قائمة النماذج</button>
       <p id="modelCatalogStatus" style="margin-top:8px">يتم التحقق من النماذج المجانية.</p>
     </div>
     <div class="option-card"><strong>فهم الصور</strong><p>Qwen عبر Groq API. يتم استخدامه تلقائيًا عند إرفاق صورة، ويمكنك إرفاق حتى 3 صور.</p></div>
@@ -343,6 +348,8 @@ dialog{border-radius:24px;padding:18px}
   let chats = load(CHATS_STORAGE, []);
   let activeId = localStorage.getItem(ACTIVE_STORAGE) || "";
   let busy = false;
+  let activeRequest = null;
+  let failedRequest = null;
   let pendingImages = [];
   let selectedModel = localStorage.getItem("myai_selected_text_model_v1") || "deepseek-v4.1-flash-abliterated:free";
   let memoryKey = null;
@@ -481,6 +488,11 @@ dialog{border-radius:24px;padding:18px}
   }
   function addMessage(role,content){const c=current()||makeChat();c.messages.push({role,content});if(c.title==="محادثة جديدة"&&role==="user")c.title=content.slice(0,36);save();render()}
   function setStatus(t){$("status").textContent=t}
+  function updateRequestActions(){
+    $("requestActions").hidden=!busy&&!failedRequest;
+    $("stopRequest").hidden=!busy;
+    $("retryRequest").hidden=busy||!failedRequest;
+  }
   async function loadModels(){
     const select=$("textModelSelect"),status=$("modelCatalogStatus");
     if(!select)return;
@@ -501,12 +513,12 @@ dialog{border-radius:24px;padding:18px}
       select.disabled=false;
       updateModelShortcut();
       status.textContent="تم تحميل "+data.models.length+" نموذج؛ Unlid: "+(data.providerCounts?.unlid||0)+"، Inferway: "+(data.providerCounts?.inferway||0)+"، Token Harbor: "+(data.providerCounts?.tokenharbor||0)+"، Colab T4: "+(data.providerCounts?.colab||0)+". منها "+(data.uncensoredCount||0)+" مصنف Uncensored.";
-      select.addEventListener("change",()=>{
+      select.onchange=()=>{
         selectedModel=select.value;
         updateModelShortcut();
         localStorage.setItem("myai_selected_text_model_v1",selectedModel);
         setStatus("تم اختيار النموذج النصي: "+selectedModel);
-      });
+      };
     }catch(error){
       select.innerHTML='<option value="">تعذر تحميل القائمة</option>';
       select.disabled=true;
@@ -770,6 +782,15 @@ dialog{border-radius:24px;padding:18px}
     const theme=document.documentElement.dataset.theme==="light"?"dark":"light";
     applyTheme(theme);localStorage.setItem("myai_theme_v1",theme);
   });
+  $("refreshModels").addEventListener("click",async()=>{const button=$("refreshModels");button.disabled=true;try{await loadModels()}finally{button.disabled=false}});
+  $("exportChat").addEventListener("click",()=>{
+    const c=current();if(!c||!c.messages.length){alert("لا توجد رسائل للتصدير.");return}
+    const content=c.messages.map(m=>(m.role==="user"?"أنت":"MY AI")+":\n"+String(m.content??"")).join("\n\n");
+    const url=URL.createObjectURL(new Blob([content],{type:"text/plain;charset=utf-8"}));
+    const a=document.createElement("a");a.href=url;a.download="my-ai-chat.txt";document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  });
+  $("stopRequest").addEventListener("click",()=>{if(activeRequest)activeRequest.abort()});
+  $("retryRequest").addEventListener("click",()=>{if(!busy&&failedRequest)runRequest(failedRequest)});
   renderHistory();
   renderSettingsChats();
   loadModels();
@@ -783,54 +804,50 @@ dialog{border-radius:24px;padding:18px}
     const userText=text||(hasImages?"صف الصور المرفقة.":"");
     addMessage("user",userText+(hasImages?"\n[صور مرفقة]":""));
     $("prompt").value="";$("prompt").style.height="auto";pendingImages=[];renderImagePreview();
-    const chat=current();const requestModel=selectedModel;busy=true;$("send").disabled=true;$("attach").disabled=true;setStatus(hasImages?"يراجع الصور عبر Groq...":"يفكر النموذج...");
+    const chat=current();
+    const request={chatId:chat.id,model:selectedModel,hasImages,images,userText,messages:chat.messages.map(m=>({role:m.role,content:m.content}))};
+    await runRequest(request);
+  }
+  async function runRequest(request){
+    if(busy)return;
+    if(!chats.some(c=>c.id===request.chatId)){failedRequest=null;updateRequestActions();setStatus("المحادثة الأصلية غير موجودة.");return}
+    busy=true;failedRequest=null;activeRequest=new AbortController();
+    const controller=activeRequest;
+    const started=performance.now();
+    let timedOut=false;
+    const timer=setTimeout(()=>{timedOut=true;controller.abort()},180000);
+    $("send").disabled=true;$("attach").disabled=true;updateRequestActions();
+    setStatus(request.hasImages?"يراجع الصور عبر Groq...":"يجري تجهيز الإجابة...");
     try{
-      // Colab execution requests are handled by the model's execute_python tool in the Worker.
-      const now = new Date();
-      const currentDate = new Intl.DateTimeFormat("ar-SA-u-ca-gregory", {
-        timeZone: "Asia/Riyadh",
-        weekday: "long",
-        year: "numeric",
-        month: "long",
-        day: "numeric"
-      }).format(now);
-      const currentTime = new Intl.DateTimeFormat("ar-SA", {
-        timeZone: "Asia/Riyadh",
-        hour: "2-digit",
-        minute: "2-digit",
-        hour12: true
-      }).format(now);
-      const messages=chat.messages.map(m=>({role:m.role,content:m.content}));
-      const temporalContext = "التاريخ والوقت الحاليان في السعودية: " + currentDate + "، الساعة " + currentTime + " (Asia/Riyadh). إذا سأل المستخدم عن التاريخ أو الوقت فأجب بهذه المعلومة.";
-      if(hasImages){
-        const last=messages[messages.length-1];
-        last.content=[{type:"text",text:temporalContext+"\
-"+userText},...images.map(img=>({type:"image_url",image_url:{url:img.data}}))];
-      } else {
-        const last=messages[messages.length-1];
-        last.content=temporalContext+"\
-\
-"+last.content;
-      }
-      const response=await fetch(API_URL,{
-        method:"POST",
-        headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({messages,model:requestModel})
-      });
+      const now=new Date();
+      const currentDate=new Intl.DateTimeFormat("ar-SA-u-ca-gregory",{timeZone:"Asia/Riyadh",weekday:"long",year:"numeric",month:"long",day:"numeric"}).format(now);
+      const currentTime=new Intl.DateTimeFormat("ar-SA",{timeZone:"Asia/Riyadh",hour:"2-digit",minute:"2-digit",hour12:true}).format(now);
+      const messages=request.messages.map(m=>({...m}));
+      const context="التاريخ والوقت الحاليان في السعودية: "+currentDate+"، الساعة "+currentTime+" (Asia/Riyadh). إذا سأل المستخدم عن التاريخ أو الوقت فأجب بهذه المعلومة.";
+      const last=messages[messages.length-1];
+      if(request.hasImages)last.content=[{type:"text",text:context+"\n\n"+request.userText},...request.images.map(img=>({type:"image_url",image_url:{url:img.data}}))];
+      else last.content=context+"\n\n"+last.content;
+      const response=await fetch(API_URL,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages,model:request.model}),signal:controller.signal});
       const data=await response.json().catch(()=>({}));
+      if(controller.signal.aborted)throw new Error("انتهى الانتظار");
       if(!response.ok){
-        const detail=data?.error?.message||data?.message||("HTTP "+response.status);
+        const detail=data?.error?.message||data?.message||(typeof data?.error==="string"?data.error:"HTTP "+response.status);
         throw new Error(detail);
       }
       let answer=data?.choices?.[0]?.message?.content;
       if(Array.isArray(answer))answer=answer.map(part=>part.text||"").join("");
       if(typeof answer!=="string"||!answer.trim())throw new Error("وصل رد فارغ من المزوّد.");
-      const target=chats.find(c=>c.id===chat.id);if(target){target.messages.push({role:"assistant",content:answer.trim()});save();if(activeId===chat.id)render();}
-      setStatus("تم الرد · "+(hasImages?"Groq Qwen":requestModel));
+      const target=chats.find(c=>c.id===request.chatId);
+      if(target){target.messages.push({role:"assistant",content:answer.trim()});save();if(activeId===target.id)render()}
+      const seconds=((performance.now()-started)/1000).toFixed(1);
+      setStatus("تم الرد · "+seconds+" ث · "+(request.hasImages?"Groq Qwen":request.model));
     }catch(err){
-      const message="تعذر الاتصال: "+(err?.message||"خطأ غير معروف");
-      setStatus(message+" · لم يتم حفظ الخطأ كإجابة من النموذج.");
-    }finally{busy=false;$("send").disabled=false;$("attach").disabled=false;$("prompt").focus()}
+      failedRequest=chats.some(c=>c.id===request.chatId)?request:null;
+      const reason=controller.signal.aborted?(timedOut?"انتهت مهلة الانتظار.":"تم إيقاف الانتظار على جهازك."):"تعذر الاتصال: "+(err?.message||"خطأ غير معروف");
+      setStatus(reason+(failedRequest?" يمكنك إعادة المحاولة؛ قد يكون الطلب السابق وصل للخادم.":""));
+    }finally{
+      clearTimeout(timer);activeRequest=null;busy=false;$("send").disabled=false;$("attach").disabled=false;updateRequestActions();
+    }
   }
   $("send").addEventListener("click",send);
   $("prompt").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();send()}});

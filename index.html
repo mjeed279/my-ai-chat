@@ -172,9 +172,11 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
       <p id="colabConnectionStatus" role="status">جارٍ التحقق من حالة الاتصال...</p>
       <button id="colabConnect" class="primary" style="width:100%;margin-top:10px">ربط / إعادة ربط Google Colab</button>
       <button id="colabRefresh" style="width:100%;margin-top:8px">تحديث حالة الاتصال</button>
+      <button id="colabTestTools" style="width:100%;margin-top:8px">اختبار أدوات Google Colab</button>
+      <p id="colabToolsStatus" class="small" role="status">اختبار أدوات MCP لم يتم بعد.</p>
       <p class="small" style="margin-top:10px">بعد الموافقة على Google، ارجع إلى هذه الصفحة واضغط تحديث حالة الاتصال.</p>
     </div>
-    <div class="option-card"><strong>حالة التكامل</strong><p>تم تجهيز خادم OAuth وMCP Bridge. سيظهر هنا تأكيد التفويض المحفوظ. تشغيل أدوات MCP داخل المحادثة يحتاج إكمال طبقة تنفيذ الأدوات في الخادم.</p></div>
+    <div class="option-card"><strong>حالة التكامل</strong><p>تم ربط أدوات Google Colab بخادم المحادثة. عند طلب تنفيذ مهمة في Colab، يستطيع MY AI استدعاء الأدوات المسموح بها وإرجاع النتيجة. لا ينشئ خادمًا جديدًا تلقائيًا ولا يعرض رموز الاتصال.</p></div>
   </section>
   <section class="settings-panel" id="panel-memory">
     <div class="option-card"><strong>ذاكرة MY AI المشفّرة</strong><p>تُشفّر المحادثات على جهازك قبل إرسالها إلى Cloudflare. كلمة المرور لا تُرسل إلى الخادم ولا تُحفظ في المتصفح.</p></div>
@@ -500,6 +502,17 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
   }
   $("colabConnect").addEventListener("click",()=>window.open("https://my-ai-colab-bridge.m-j-d-22002233.workers.dev/auth/start","_blank","noopener"));
   $("colabRefresh").addEventListener("click",refreshColabStatus);
+  $("colabTestTools").addEventListener("click",async()=>{
+    const el=$("colabToolsStatus");el.textContent="جارٍ اختبار اتصال MCP وقراءة الجلسات...";
+    try{
+      const response=await fetch(API_URL.replace("/api/chat","/api/colab/test"),{headers:{"Accept":"application/json"},cache:"no-store"});
+      const data=await response.json();
+      if(!response.ok||!data.connected)throw new Error(data.error||("HTTP "+response.status));
+      const names=(data.availableTools||[]).join("، ");
+      const runtimes=(data.runtimes||[]).map(x=>x.name+" ("+(x.runtimeSpec?.accelerator||"CPU")+")").join("، ");
+      el.textContent="نجح اتصال MCP · الأدوات: "+names+(runtimes?" · الجلسات المتاحة: "+runtimes:" · لم يُعثر على Runtime نشط حاليًا.");
+    }catch(error){el.textContent="فشل اختبار أدوات Colab: "+(error.message||"خطأ اتصال");}
+  });
   const priorOpenSettings = null;
   function openSettings(){showSettingsTab("general");$("settingsDialog").showModal();refreshColabStatus()}
 

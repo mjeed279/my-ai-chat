@@ -175,7 +175,9 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
       <button id="colabTestTools" style="width:100%;margin-top:8px">اختبار اتصال أدوات Google Colab</button>
       <p id="colabToolsStatus" class="small" role="status">اختبار اتصال MCP لم يتم بعد.</p>
       <button id="colabSetupTest" class="primary" style="width:100%;margin-top:8px">إعداد CPU مجاني واختبار Python (1+1)</button>
-      <p id="colabSetupStatus" class="small" role="status">اختبار الاتصال الأولي فقط. بعده اطلب تنفيذ مهام Python مباشرة من المحادثة؛ إنشاء Runtime جديد يقتصر على CPU القياسي المجاني.</p>
+      <button id="colabModelSetup" class="primary" style="width:100%;margin-top:8px">تجهيز DeepSeek V4 على GPU T4</button>
+      <p id="colabModelSetupStatus" class="small" role="status">النموذج غير مجهز بعد. اضغط الزر لبدء بناء محرك CUDA وتنزيل أوزان Q4_K_M.</p>
+      <p id="colabSetupStatus" class="small" role="status">اختبار الاتصال الأولي فقط. بعده اطلب تنفيذ مهام Python مباشرة من المحادثة؛ يمكن استخدام CPU القياسي، كما أُضيف Runtime GPU T4 Standard لتشغيل نموذج DeepSeek المحلي. قد تتوقف جلسات Colab المجانية عند الخمول أو انتهاء الحصة.</p>
       <p class="small" style="margin-top:10px">بعد الموافقة على Google، ارجع إلى هذه الصفحة واضغط تحديث حالة الاتصال.</p>
     </div>
     <div class="option-card"><strong>تشغيل Python من المحادثة</strong><p>عند طلب تنفيذ مهمة Python في Google Colab، يحوّل النموذج طلبك إلى كود ثم يشغّله عبر MCP. يتطلب تحويل الطلب الطبيعي إلى كود استخدام نموذج المحادثة، أما تنفيذ Python فيتم على Colab. لا يتم اختيار GPU أو TPU أو موارد مدفوعة.</p></div>
@@ -368,7 +370,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
       select.value=selectedModel;
       localStorage.setItem("myai_selected_text_model_v1",selectedModel);
       select.disabled=false;
-      status.textContent="تم تحميل "+data.models.length+" نموذج مجاني؛ Unlid: "+(data.providerCounts?.unlid||0)+"، Inferway: "+(data.providerCounts?.inferway||0)+"، Token Harbor: "+(data.providerCounts?.tokenharbor||0)+". منها "+(data.uncensoredCount||0)+" مصنف Uncensored.";
+      status.textContent="تم تحميل "+data.models.length+" نموذج؛ Unlid: "+(data.providerCounts?.unlid||0)+"، Inferway: "+(data.providerCounts?.inferway||0)+"، Token Harbor: "+(data.providerCounts?.tokenharbor||0)+"، Colab T4: "+(data.providerCounts?.colab||0)+". منها "+(data.uncensoredCount||0)+" مصنف Uncensored.";
       select.addEventListener("change",()=>{
         selectedModel=select.value;
         localStorage.setItem("myai_selected_text_model_v1",selectedModel);
@@ -519,6 +521,45 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
       el.textContent="نجح اتصال MCP · الأدوات: "+names+" · الاشتراك: "+tier+(runtimes?" · Runtime: "+runtimes:" · لا يوجد Runtime نشط")+(specLines.length?" · مواصفات Colab: "+specLines.join("؛ "):" · تفاصيل المواصفات: "+JSON.stringify(data.runtimeSpecs||{}));
     }catch(error){el.textContent="فشل اختبار أدوات Colab: "+(error.message||"خطأ اتصال");}
   });
+
+  let colabModelPoll=null;
+  async function refreshColabModelStatus(){
+    const el=$("colabModelSetupStatus");
+    if(!el)return;
+    try{
+      const response=await fetch(API_URL.replace("/api/chat","/api/colab/model-status"),{headers:{"Accept":"application/json"},cache:"no-store"});
+      const data=await response.json();
+      if(!response.ok)throw new Error(data.error||("HTTP "+response.status));
+      if(data.state==="ready"){
+        if(colabModelPoll){clearInterval(colabModelPoll);colabModelPoll=null;}
+        el.textContent="جاهز · محرك llama-cpp-python "+(data.engine_version||"")+" · أوزان Q4_K_M محمّلة. اختر DeepSeek V4 من قائمة النماذج.";
+      }else if(data.state==="failed"){
+        if(colabModelPoll){clearInterval(colabModelPoll);colabModelPoll=null;}
+        el.textContent="فشل التجهيز: "+(data.error||"راجع سجل البناء في Colab.");
+      }else if(data.state==="building"){
+        el.textContent="قيد التجهيز في الخلفية · "+(data.stage||"يرجى الانتظار")+" · اترك صفحة MY AI مفتوحة.";
+      }else if(data.state==="not_started"){
+        el.textContent="لم يبدأ تجهيز النموذج بعد. اضغط زر التجهيز.";
+      }else{
+        el.textContent="حالة التجهيز: "+(data.state||"غير معروفة")+" · "+(data.detail||data.error||"");
+      }
+    }catch(error){el.textContent="تعذر قراءة حالة النموذج: "+(error.message||"خطأ اتصال");}
+  }
+  $("colabModelSetup").addEventListener("click",async()=>{
+    const button=$("colabModelSetup"),el=$("colabModelSetupStatus");
+    button.disabled=true;el.textContent="يجري إنشاء جلسة GPU وربطها، ثم بدء تثبيت CUDA وتنزيل النموذج...";
+    try{
+      const response=await fetch(API_URL.replace("/api/chat","/api/colab/model-setup"),{method:"POST",headers:{"Accept":"application/json","Content-Type":"application/json"},body:"{}"});
+      const data=await response.json().catch(()=>({}));
+      if(!response.ok||!data.success)throw new Error(data.error||("HTTP "+response.status));
+      el.textContent="بدأ التجهيز · "+(data.stage||data.state||"قيد التنفيذ")+" · Runtime T4: "+data.runtime.name;
+      if(colabModelPoll)clearInterval(colabModelPoll);
+      await refreshColabModelStatus();
+      colabModelPoll=setInterval(refreshColabModelStatus,20000);
+    }catch(error){el.textContent="تعذر بدء تجهيز النموذج: "+(error.message||"خطأ غير معروف");}
+    finally{button.disabled=false;}
+  });
+
   async function runColabCpuTest(){
     const response=await fetch(API_URL.replace("/api/chat","/api/colab/setup-test"),{
       method:"POST",

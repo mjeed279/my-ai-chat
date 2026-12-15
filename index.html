@@ -168,17 +168,17 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
     <div class="option-card"><strong>التكلفة والقيود</strong><p>تعرض القائمة النماذج المجانية فقط. تظهر علامة Uncensored عند توفر هذا التصنيف من المزود؛ وقد تتغير الحصص والتوفر، ولا يعني التصنيف انعدام الرفض أو القيود بالكامل.</p></div>
   </section>
   <section class="settings-panel" id="panel-colab">
-    <div class="option-card"><strong>Google Colab Agent</strong><p>ربط جلسة Google Colab مع MY AI عبر اتصال آمن. لا نعرض رموز Google أو مفاتيح الاتصال داخل المتصفح.</p>
+    <div class="option-card"><strong>Google Colab Agent</strong><p>شغّل مهام Python من داخل المحادثة. اكتب مثلًا: «نفّذ في Colab كودًا يحسب المتوسط ويرسم مخططًا». يستخدم MY AI جلسة Google المتصلة ويعيد نتيجة التنفيذ إلى المحادثة.</p>
       <p id="colabConnectionStatus" role="status">جارٍ التحقق من حالة الاتصال...</p>
       <button id="colabConnect" class="primary" style="width:100%;margin-top:10px">ربط / إعادة ربط Google Colab</button>
       <button id="colabRefresh" style="width:100%;margin-top:8px">تحديث حالة الاتصال</button>
       <button id="colabTestTools" style="width:100%;margin-top:8px">اختبار اتصال أدوات Google Colab</button>
       <p id="colabToolsStatus" class="small" role="status">اختبار اتصال MCP لم يتم بعد.</p>
       <button id="colabSetupTest" class="primary" style="width:100%;margin-top:8px">إعداد CPU مجاني واختبار Python (1+1)</button>
-      <p id="colabSetupStatus" class="small" role="status">هذا الاختبار لا يستخدم Unlid أو Groq، ويُنشئ Runtime CPU مجانيًا فقط عند الحاجة.</p>
+      <p id="colabSetupStatus" class="small" role="status">اختبار الاتصال الأولي فقط. بعده اطلب تنفيذ مهام Python مباشرة من المحادثة؛ إنشاء Runtime جديد يقتصر على CPU القياسي المجاني.</p>
       <p class="small" style="margin-top:10px">بعد الموافقة على Google، ارجع إلى هذه الصفحة واضغط تحديث حالة الاتصال.</p>
     </div>
-    <div class="option-card"><strong>حالة التكامل</strong><p>يمكن تنفيذ اختبار Colab CPU مباشرة من MY AI دون استدعاء مزود المحادثة. يقتصر الإعداد على CPU المجاني، ولا يختار GPU أو TPU أو موارد مدفوعة.</p></div>
+    <div class="option-card"><strong>تشغيل Python من المحادثة</strong><p>عند طلب تنفيذ مهمة Python في Google Colab، يحوّل النموذج طلبك إلى كود ثم يشغّله عبر MCP. يتطلب تحويل الطلب الطبيعي إلى كود استخدام نموذج المحادثة، أما تنفيذ Python فيتم على Colab. لا يتم اختيار GPU أو TPU أو موارد مدفوعة.</p></div>
   </section>
   <section class="settings-panel" id="panel-memory">
     <div class="option-card"><strong>ذاكرة MY AI المشفّرة</strong><p>تُشفّر المحادثات على جهازك قبل إرسالها إلى Cloudflare. كلمة المرور لا تُرسل إلى الخادم ولا تُحفظ في المتصفح.</p></div>
@@ -575,13 +575,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
     $("prompt").value="";$("prompt").style.height="auto";pendingImages=[];renderImagePreview();
     const chat=current();busy=true;$("send").disabled=true;$("attach").disabled=true;setStatus(hasImages?"يراجع الصور عبر Groq...":"يفكر النموذج...");
     try{
-      const directColabIntent=!hasImages && /colab|كولاب|جوجل كولاب/i.test(userText) && /cpu|معالج|runtime|تشغيل|نفذ|اختبر|بايثون|python|1\+1/i.test(userText);
-      if(directColabIntent){
-        setStatus("ينفذ اختبار Google Colab مباشرة دون مزود المحادثة...");
-        const result=await runColabCpuTest();
-        const answer="**اختبار Google Colab CPU**\n- Runtime: "+result.runtime.name+"\n- الجلسة: "+result.session+"\n- الأمر: print(1+1)\n- النتيجة: "+(result.output||"اكتمل الاختبار.");
-        addMessage("assistant",answer);setStatus("تم اختبار Colab مباشرة · دون استهلاك طلب من Unlid أو Groq.");return;
-      }
+      // Colab execution requests are handled by the model's execute_python tool in the Worker.
       const now = new Date();
       const currentDate = new Intl.DateTimeFormat("ar-SA-u-ca-gregory", {
         timeZone: "Asia/Riyadh",

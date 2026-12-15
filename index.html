@@ -226,6 +226,13 @@ dialog{border-radius:24px;padding:18px}
 #requestActions{max-width:780px;margin:0 auto 6px;display:flex;gap:8px}
 #requestActions button{min-height:34px;font-size:12px;padding:4px 12px;border-radius:12px;color:var(--text)}
 #retryRequest{border-color:var(--accent)}
+
+.composer-tools{max-width:780px;margin:7px auto 0;display:flex;align-items:center;gap:8px}
+#webSearchToggle{display:flex;align-items:center;gap:6px;border:1px solid var(--line);background:var(--panel);border-radius:999px;min-height:34px;padding:5px 12px;font-size:12px;color:var(--muted)}
+#webSearchToggle .ui-icon{width:16px;height:16px}
+#webSearchToggle[aria-pressed="true"]{background:var(--user);border-color:var(--accent);color:var(--accent)}
+#searchNote{font-size:10px;color:var(--muted)}
+#liveReply .role{color:var(--accent)}
 </style>
 </head>
 <body>
@@ -253,6 +260,7 @@ dialog{border-radius:24px;padding:18px}
     <textarea id="prompt" rows="1" placeholder="اكتب رسالتك هنا..." aria-label="رسالتك"></textarea>
     <button id="send" title="إرسال الرسالة" aria-label="إرسال الرسالة"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
   </div>
+  <div class="composer-tools"><button id="webSearchToggle" type="button" aria-pressed="false" title="بحث بالويب عبر Groq"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg> بحث بالويب</button><span id="searchNote" hidden>Groq · 20 محاولة يوميًا للموقع</span></div>
   <div class="hint">MY AI · قد تختلف دقة الإجابات حسب النموذج</div>
 </div>
 <dialog id="settingsDialog">
@@ -350,6 +358,8 @@ dialog{border-radius:24px;padding:18px}
   let busy = false;
   let activeRequest = null;
   let failedRequest = null;
+  let webSearchEnabled = false;
+  let liveReply = null;
   let pendingImages = [];
   let selectedModel = localStorage.getItem("myai_selected_text_model_v1") || "deepseek-v4.1-flash-abliterated:free";
   let memoryKey = null;
@@ -484,6 +494,7 @@ dialog{border-radius:24px;padding:18px}
       }
       root.appendChild(el);
     }
+    showLiveReply();
     $("main").scrollTop=$("main").scrollHeight;
   }
   function addMessage(role,content){const c=current()||makeChat();c.messages.push({role,content});if(c.title==="محادثة جديدة"&&role==="user")c.title=content.slice(0,36);save();render()}
@@ -832,6 +843,13 @@ dialog{border-radius:24px;padding:18px}
       status.textContent="تم استيراد "+additions.length+" محادثة. تم تجاوز المكررات.";
     }catch(err){status.textContent="تعذر الاستيراد: "+(err?.name==="QuotaExceededError"?"مساحة التخزين المحلية غير كافية.":err?.message||"ملف غير صالح.")}
   });
+  $("webSearchToggle").addEventListener("click",()=>{
+    if(busy)return;
+    if(!webSearchEnabled&&!confirm("سيُرسل سؤال البحث النصي إلى Groq لتصفح الويب بدل النموذج المختار. يخضع لحصة المزود وقد تُطبق رسوم بحسب خطة الحساب. تفعيل البحث؟"))return;
+    webSearchEnabled=!webSearchEnabled;
+    $("webSearchToggle").setAttribute("aria-pressed",String(webSearchEnabled));
+    $("searchNote").hidden=!webSearchEnabled;
+  });
   $("stopRequest").addEventListener("click",()=>{if(activeRequest)activeRequest.abort()});
   $("retryRequest").addEventListener("click",()=>{if(!busy&&failedRequest)runRequest(failedRequest)});
   renderHistory();
@@ -842,14 +860,59 @@ dialog{border-radius:24px;padding:18px}
     const text=$("prompt").value.trim();
     if((!text&&!pendingImages.length)||busy)return;
     const hasImages=pendingImages.length>0;
+    if(webSearchEnabled&&hasImages){setStatus("أوقف البحث بالويب قبل إرسال الصور.");return}
     if(!current())makeChat();
     const images=hasImages?pendingImages.slice():[];
     const userText=text||(hasImages?"صف الصور المرفقة.":"");
     addMessage("user",userText+(hasImages?"\n[صور مرفقة]":""));
     $("prompt").value="";$("prompt").style.height="auto";pendingImages=[];renderImagePreview();
     const chat=current();
-    const request={chatId:chat.id,model:selectedModel,hasImages,images,userText,messages:chat.messages.map(m=>({role:m.role,content:m.content}))};
+    const request={chatId:chat.id,model:selectedModel,webSearch:webSearchEnabled,hasImages,images,userText,messages:chat.messages.map(m=>({role:m.role,content:m.content}))};
     await runRequest(request);
+  }
+  function showLiveReply(){
+    if(!liveReply||liveReply.chatId!==activeId)return;
+    let el=$("liveReply");
+    if(!el){
+      el=document.createElement("div");el.id="liveReply";el.className="msg assistant";
+      const role=document.createElement("div");role.className="role";role.textContent="MY AI · يكتب الآن";
+      const body=document.createElement("div");body.className="msg-body";body.dir="auto";
+      el.append(role,body);$("messages").append(el);
+    }
+    const main=$("main"),nearBottom=main.scrollHeight-main.scrollTop-main.clientHeight<180;
+    el.querySelector(".msg-body").textContent=liveReply.text;
+    if(nearBottom)main.scrollTop=main.scrollHeight;
+  }
+  async function readReplyStream(response,signal){
+    if(!response.body)throw new Error("البث غير متاح.");
+    const reader=response.body.getReader(),decoder=new TextDecoder();
+    let buffer="",answer="",ended=false,finished=false;
+    function event(raw){
+      const data=raw.split(/\r?\n/).filter(x=>x.startsWith("data:")).map(x=>x.slice(5).trimStart()).join("\n");
+      if(!data)return;
+      if(data.trim()==="[DONE]"){ended=true;return}
+      const obj=JSON.parse(data);
+      if(obj.error)throw new Error(obj.error.message||String(obj.error));
+      const choice=obj.choices?.[0],chunk=choice?.delta?.content;
+      if(choice?.finish_reason)finished=true;
+      if(typeof chunk==="string"&&chunk){answer+=chunk;liveReply.text=answer;showLiveReply();setStatus("يتم بث الإجابة مباشرة...")}
+    }
+    try{
+      while(!ended){
+        if(signal.aborted)throw new Error("توقف البث");
+        const {value,done}=await reader.read();
+        if(done){buffer+=decoder.decode();if(buffer.trim())event(buffer);break}
+        buffer+=decoder.decode(value,{stream:true});
+        let match;
+        while((match=/\r?\n\r?\n/.exec(buffer))){
+          const raw=buffer.slice(0,match.index);buffer=buffer.slice(match.index+match[0].length);event(raw);
+          if(ended)break;
+        }
+        if(buffer.length>1000000)throw new Error("بيانات بث غير صالحة.");
+      }
+      if(!ended&&!finished)throw new Error("انقطع البث قبل اكتمال الإجابة.");
+      return answer;
+    }finally{try{await reader.cancel()}catch{}reader.releaseLock()}
   }
   async function runRequest(request){
     if(busy)return;
@@ -860,7 +923,8 @@ dialog{border-radius:24px;padding:18px}
     let timedOut=false;
     const timer=setTimeout(()=>{timedOut=true;controller.abort()},180000);
     $("send").disabled=true;$("attach").disabled=true;updateRequestActions();
-    setStatus(request.hasImages?"يراجع الصور عبر Groq...":"يجري تجهيز الإجابة...");
+    setStatus(request.webSearch?"يجري البحث في الإنترنت عبر Groq...":request.hasImages?"يراجع الصور عبر Groq...":"يجري تجهيز الإجابة...");
+    $("webSearchToggle").disabled=true;
     try{
       const now=new Date();
       const currentDate=new Intl.DateTimeFormat("ar-SA-u-ca-gregory",{timeZone:"Asia/Riyadh",weekday:"long",year:"numeric",month:"long",day:"numeric"}).format(now);
@@ -870,26 +934,34 @@ dialog{border-radius:24px;padding:18px}
       const last=messages[messages.length-1];
       if(request.hasImages)last.content=[{type:"text",text:context+"\n\n"+request.userText},...request.images.map(img=>({type:"image_url",image_url:{url:img.data}}))];
       else last.content=context+"\n\n"+last.content;
-      const response=await fetch(API_URL,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages,model:request.model}),signal:controller.signal});
-      const data=await response.json().catch(()=>({}));
-      if(controller.signal.aborted)throw new Error("انتهى الانتظار");
-      if(!response.ok){
-        const detail=data?.error?.message||data?.message||(typeof data?.error==="string"?data.error:"HTTP "+response.status);
-        throw new Error(detail);
+      const response=await fetch(API_URL,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages:request.webSearch?[{role:"user",content:context+"\n\n"+request.userText}]:messages,model:request.model,webSearch:request.webSearch===true,stream:!request.webSearch}),signal:controller.signal});
+      let answer;
+      if(response.ok&&(response.headers.get("Content-Type")||"").includes("text/event-stream")){
+        liveReply={chatId:request.chatId,text:""};
+        answer=await readReplyStream(response,controller.signal);
+      }else{
+        const data=await response.json().catch(()=>({}));
+        if(!response.ok){
+          const detail=data?.error?.message||data?.message||(typeof data?.error==="string"?data.error:"HTTP "+response.status);
+          throw new Error(detail);
+        }
+        answer=data?.choices?.[0]?.message?.content;
+        if(Array.isArray(answer))answer=answer.map(part=>part.text||"").join("");
       }
-      let answer=data?.choices?.[0]?.message?.content;
-      if(Array.isArray(answer))answer=answer.map(part=>part.text||"").join("");
+      if(controller.signal.aborted)throw new Error("انتهى الانتظار");
+      liveReply=null;
       if(typeof answer!=="string"||!answer.trim())throw new Error("وصل رد فارغ من المزوّد.");
       const target=chats.find(c=>c.id===request.chatId);
       if(target){target.messages.push({role:"assistant",content:answer.trim()});save();if(activeId===target.id)render()}
       const seconds=((performance.now()-started)/1000).toFixed(1);
-      setStatus("تم الرد · "+seconds+" ث · "+(request.hasImages?"Groq Qwen":request.model));
+      setStatus("تم الرد · "+seconds+" ث · "+(request.webSearch?"بحث Groq":request.hasImages?"Groq Qwen":request.model));
     }catch(err){
+      liveReply=null;if(activeId===request.chatId)render();
       failedRequest=chats.some(c=>c.id===request.chatId)?request:null;
       const reason=controller.signal.aborted?(timedOut?"انتهت مهلة الانتظار.":"تم إيقاف الانتظار على جهازك."):"تعذر الاتصال: "+(err?.message||"خطأ غير معروف");
       setStatus(reason+(failedRequest?" يمكنك إعادة المحاولة؛ قد يكون الطلب السابق وصل للخادم.":""));
     }finally{
-      clearTimeout(timer);activeRequest=null;busy=false;$("send").disabled=false;$("attach").disabled=false;updateRequestActions();
+      clearTimeout(timer);activeRequest=null;busy=false;$("send").disabled=false;$("attach").disabled=false;$("webSearchToggle").disabled=false;updateRequestActions();
     }
   }
   $("send").addEventListener("click",send);

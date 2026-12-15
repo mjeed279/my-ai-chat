@@ -145,47 +145,111 @@ input,textarea,#textModelSelect,#imageStudioDialog select,#imageStudioDialog #ge
 @media(min-width:850px){#sideClose{display:none}.msg.user{max-width:78%}}
 @media(max-width:420px){header{padding-inline:8px}.iconbtn{width:40px}#modelShortcut{max-width:86px}.brand{font-size:16px}main{padding-inline:12px}}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}}
+
+/* MY AI Studio — visual system 2 */
+:root{--bg:#101419;--panel:#192028;--field:#222a34;--line:#303b47;--text:#f1f4f8;--muted:#a0afbf;--header:#141a21;--accent:#99e6cf;--onaccent:#102a24;--user:#233b40;--code:#101820;--halo:#244d47;--violet:#c3b1fc;--blue:#a4ccff;--amber:#f6cb8a}
+:root[data-theme="light"]{--bg:#f4f7f6;--panel:#fff;--field:#edf2f1;--line:#d7e1df;--text:#182b2b;--muted:#526865;--header:#fff;--accent:#176b5d;--onaccent:#fff;--user:#e0efeb;--code:#edf2f1;--halo:#c8e6da;--violet:#6547a7;--blue:#245f9c;--amber:#986015}
+body{background:var(--bg);font-size:16px;line-height:1.7}
+.ui-icon{width:22px;height:22px;flex:none;vertical-align:middle;display:inline-block}
+.ai-mark{width:32px;height:32px;border-radius:11px;background:var(--accent);color:var(--onaccent);display:inline-grid;place-items:center;flex:none}
+.ai-mark svg{width:21px;height:21px}
+header{height:66px;background:var(--header);border-bottom:1px solid var(--line);padding-inline:14px;gap:8px}
+header .actions{gap:3px}
+.brand,.side-brand{display:flex;align-items:center;gap:7px;font-size:15px;font-weight:800;letter-spacing:.8px;direction:ltr}
+.brand span,.side-brand span{color:var(--text)}
+.brand .ai-mark,.side-brand .ai-mark{color:var(--onaccent)}
+.iconbtn{display:inline-grid;place-items:center;flex:none;border-radius:14px;width:42px;height:44px;color:var(--muted)}
+.iconbtn:active{background:var(--field);color:var(--text)}
+#modelShortcut{display:flex;align-items:center;justify-content:center;gap:4px;max-width:180px;min-width:0;flex:0 1 auto;border:1px solid var(--line);border-radius:999px;background:var(--panel);color:var(--text);font-size:12px;font-weight:650;padding:6px 10px}
+#modelLabel{min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:auto}
+#modelShortcut .ui-icon{width:15px;height:15px;color:var(--muted)}
+main{padding:24px 18px 18px;scrollbar-width:thin;background:radial-gradient(ellipse at 50% 2%,var(--halo) 0%,transparent 48%)}
+#messages{max-width:780px;gap:22px}
+.welcome{width:100%;max-width:520px;padding:clamp(18px,5vh,60px) 0 20px;margin:0 auto;text-align:center}
+.hero-mark{display:grid;place-items:center;margin:0 auto 20px}
+.hero-mark .ai-mark{width:76px;height:76px;border-radius:24px;box-shadow:0 12px 48px #0002,0 0 0 8px var(--panel)}
+.hero-mark svg{width:49px;height:49px}
+.welcome-kicker{display:flex;align-items:center;justify-content:center;gap:8px;font-size:11px;font-weight:800;letter-spacing:3px;direction:ltr;color:var(--muted)}
+.welcome-kicker span{width:4px;height:4px;border-radius:50%;background:var(--accent)}
+.welcome h1{color:var(--text);font-size:clamp(32px,8vw,47px);line-height:1.35;letter-spacing:-1.2px;margin:13px 0 8px;font-weight:800}
+.welcome p{font-size:15px;line-height:1.8;color:var(--muted);max-width:340px}
+.quick-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;text-align:right;margin:28px 0 17px}
+.quick-card{display:flex;flex-direction:column;align-items:flex-start;gap:10px;background:var(--panel);border:1px solid var(--line);border-radius:19px;padding:14px;min-width:0;min-height:112px;text-align:right;box-shadow:0 4px 18px #00000008}
+.quick-card:active{transform:scale(.98);border-color:var(--accent)}
+.quick-icon{width:33px;height:33px;display:grid;place-items:center;border-radius:10px;background:var(--field)}
+.quick-icon .ui-icon{width:19px;height:19px}
+.quick-icon.violet{color:var(--violet)}.quick-icon.mint{color:var(--accent)}.quick-icon.blue{color:var(--blue)}.quick-icon.amber{color:var(--amber)}
+.quick-card strong{display:block;font-size:14px;color:var(--text);line-height:1.5;font-weight:750}
+.quick-card small{display:block;font-size:11px;color:var(--muted);line-height:1.6;margin-top:3px}
+.hero-note{display:flex;justify-content:center;align-items:center;gap:6px;color:var(--muted);font-size:11px}
+.hero-note .ui-icon{width:13px;height:13px;color:var(--accent)}
+.msg.assistant{padding:18px;background:var(--panel);border:1px solid var(--line);border-radius:20px}
+.msg.user{border-radius:20px 20px 5px 20px}
+.msg .role{display:flex;align-items:center;gap:8px;font-size:12px}
+.reply-avatar{width:27px;height:27px;border-radius:9px;display:grid;place-items:center;background:var(--accent);color:var(--onaccent);font-size:17px}
+.msg-tools{border-top:1px solid var(--line);padding-top:8px;margin-top:14px}
+.composer-wrap{background:var(--bg);padding:6px 14px 9px}
+.composer{max-width:780px;border-radius:23px;padding:8px;gap:7px;box-shadow:0 9px 32px #0002}
+#prompt{font-size:16px;line-height:1.6;padding:10px 2px;min-height:46px}
+#attach,#send{height:44px;width:44px;min-width:44px;border-radius:15px;display:grid;place-items:center;padding:0}
+#attach{background:var(--field);color:var(--muted)}
+#send .ui-icon{width:24px;height:24px;stroke-width:2.2}
+#status{margin:0 auto 6px;min-height:0;font-size:12px;max-width:780px;padding-inline:4px}
+#status:empty{display:none}
+.hint{font-size:10px;margin-top:8px;color:var(--muted)}
+#sidebar{background:var(--header);border-left:1px solid var(--line)}
+#sideNewChat,#sideSettings{display:flex;align-items:center;justify-content:center;gap:8px;min-height:46px}
+#historySearch{border-radius:14px;background:var(--field);color:var(--text)}
+.history-item{border-radius:13px}
+.history-item.active{background:var(--user);border-color:var(--line)}
+dialog{border-radius:24px;padding:18px}
+.settings-tabs{gap:5px}
+.settings-tabs button{border-radius:999px}
+.settings-tabs button.active{background:var(--user);border-color:var(--accent)}
+.option-card{border-radius:16px}
+@media(max-width:480px){
+ header{height:62px;padding-inline:7px;gap:4px}
+ header .actions{gap:0}
+ .brand{font-size:13px;gap:5px}
+ .brand .ai-mark{width:26px;height:26px;border-radius:9px}
+ .brand .ai-mark svg{width:17px;height:17px}
+ header .iconbtn{width:36px;height:44px}
+ header .iconbtn .ui-icon{width:20px;height:20px}
+ #modelShortcut{max-width:120px;padding-inline:7px;font-size:11px}
+ main{padding:14px 15px}
+ .welcome{padding-top:clamp(15px,4vh,40px)}
+}
+@media(max-width:360px){.brand .ai-mark{display:none}.quick-card{padding:11px}.quick-grid{gap:8px}header .iconbtn{width:32px}#modelShortcut{max-width:95px}}
+@media(max-height:700px){.welcome{padding-top:10px}.hero-mark{margin-bottom:12px}.hero-mark .ai-mark{width:56px;height:56px;border-radius:18px}.hero-mark svg{width:35px;height:35px}.quick-grid{margin-top:17px}.quick-card{min-height:96px;padding:11px;gap:7px}}
+@media(min-width:850px){header{padding-inline:24px}main{padding-top:32px}.quick-card{flex-direction:row;align-items:center;min-height:92px}.quick-grid{gap:14px}.welcome{padding-top:clamp(28px,9vh,110px)}}
 </style>
 </head>
 <body>
 <div id="sideBackdrop"></div>
 <aside id="sidebar" aria-label="قائمة المحادثات">
-  <div class="side-head"><div class="side-brand"><span>MY</span> AI</div><button id="sideClose" class="iconbtn" aria-label="إغلاق القائمة">×</button></div>
-  <button id="sideNewChat" class="primary">＋ محادثة جديدة</button>
+  <div class="side-head"><div class="side-brand"><span class="ai-mark" aria-hidden="true"><svg viewBox="0 0 48 48" fill="none"><path d="M24 4c0 12 8 20 20 20-12 0-20 8-20 20 0-12-8-20-20-20C16 24 24 16 24 4Z" fill="currentColor"/><circle cx="37" cy="11" r="3" fill="currentColor"/></svg></span><span>MY AI</span></div><button id="sideClose" class="iconbtn" aria-label="إغلاق القائمة"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
+  <button id="sideNewChat" class="primary"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg> محادثة جديدة</button>
   <input id="historySearch" type="search" placeholder="البحث في المحادثات" aria-label="البحث في المحادثات" autocomplete="off"><div class="history-label">المحادثات السابقة</div>
   <div id="historyList"></div>
-  <button id="sideSettings">⚙ الإعدادات</button>
+  <button id="sideSettings"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m10 3-.6 2.5-2 .9-2.3-1.2-2 3.5 1.8 1.8v2.2l-1.8 1.8 2 3.5 2.3-1.2 2 .9.6 2.5h4l.6-2.5 2-.9 2.3 1.2 2-3.5-1.8-1.8v-2.2l1.8-1.8-2-3.5-2.3 1.2-2-.9L14 3z"/></svg> الإعدادات</button>
   <div class="small" style="text-align:center;margin-top:10px">MY AI · مساحة محادثاتك</div>
 </aside>
-<header>
-  <div class="actions">
-    <button class="iconbtn" id="sidebarToggle" title="المحادثات" aria-label="المحادثات">☰</button>
-    <div class="brand"><span>MY</span> AI</div><button id="modelShortcut" type="button" title="اختيار النموذج">النموذج ▾</button>
-  </div>
-  <div class="actions">
-    <button class="iconbtn" id="newChat" title="محادثة جديدة" aria-label="محادثة جديدة">＋</button>
-    <button class="iconbtn" id="imageStudioOpen" title="مولد الصور" aria-label="مولد الصور">🎨</button>
-    <button class="iconbtn" id="settings" title="الإعدادات" aria-label="الإعدادات">⚙</button>
-  </div>
-</header>
+<header><div class="actions head-brand"><button class="iconbtn" id="sidebarToggle" title="المحادثات" aria-label="المحادثات"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h12M4 18h16"/></svg></button><div class="brand"><span class="ai-mark" aria-hidden="true"><svg viewBox="0 0 48 48" fill="none"><path d="M24 4c0 12 8 20 20 20-12 0-20 8-20 20 0-12-8-20-20-20C16 24 24 16 24 4Z" fill="currentColor"/><circle cx="37" cy="11" r="3" fill="currentColor"/></svg></span><span>MY AI</span></div></div><button id="modelShortcut" type="button" title="اختيار النموذج"><span id="modelLabel">النموذج</span><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><div class="actions head-tools"><button class="iconbtn" id="newChat" title="محادثة جديدة" aria-label="محادثة جديدة"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7M15 5l4 4M10 14l1-4 7-7 4 4-7 7-5 1z"/></svg></button><button class="iconbtn" id="imageStudioOpen" title="مولد الصور" aria-label="مولد الصور"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m3 17 6-6 4 4 3-3 5 5"/></svg></button><button class="iconbtn" id="settings" title="الإعدادات" aria-label="الإعدادات"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m10 3-.6 2.5-2 .9-2.3-1.2-2 3.5 1.8 1.8v2.2l-1.8 1.8 2 3.5 2.3-1.2 2 .9.6 2.5h4l.6-2.5 2-.9 2.3 1.2 2-3.5-1.8-1.8v-2.2l1.8-1.8-2-3.5-2.3 1.2-2-.9L14 3z"/></svg></button></div></header>
 <main id="main">
   <section id="messages">
-    <div class="welcome" id="welcome">
-      <h1>مرحبًا بك في MY AI</h1>
-      <p>ابدأ محادثتك مع أحد مزوّدي MY AI</p>
-    </div>
+    <div class="welcome" id="welcome"><div class="hero-mark"><span class="ai-mark" aria-hidden="true"><svg viewBox="0 0 48 48" fill="none"><path d="M24 4c0 12 8 20 20 20-12 0-20 8-20 20 0-12-8-20-20-20C16 24 24 16 24 4Z" fill="currentColor"/><circle cx="37" cy="11" r="3" fill="currentColor"/></svg></span></div><div class="welcome-kicker">MY AI <span></span> STUDIO</div><h1>مساحة لأفكارك.</h1><p>من السؤال الأول إلى الفكرة الأخيرة.<br>كيف أقدر أساعدك اليوم؟</p><div class="quick-grid"><button type="button" class="quick-card" data-starter="write"><span class="quick-icon violet"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m13 6 5 5M4 20l5-1 12-12-5-5L4 14z"/></svg></span><span><strong>اكتب وصغ</strong><small>رسائل، نصوص وأفكار</small></span></button><button type="button" class="quick-card" data-starter="learn"><span class="quick-icon mint"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v16M3 4c4-1 7 0 9 2 2-2 5-3 9-2v15c-4-1-7 0-9 2-2-2-5-3-9-2z"/></svg></span><span><strong>تعلّم واكتشف</strong><small>شرح وفهم المواضيع</small></span></button><button type="button" class="quick-card" data-starter="code"><span class="quick-icon blue"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18"/></svg></span><span><strong>برمج وطوّر</strong><small>أكواد وحلول تقنية</small></span></button><button type="button" class="quick-card" data-starter="image"><span class="quick-icon amber"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m3 17 6-6 4 4 3-3 5 5"/></svg></span><span><strong>استوديو الصور</strong><small>حوّل وصفك إلى صورة</small></span></button></div><div class="hero-note"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 2 2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5z"/></svg> مساعدك الشخصي متعدد النماذج</div></div>
   </section>
-  <div id="status" role="status" aria-live="polite"></div>
-</main>
+  </main>
 <div class="composer-wrap">
+  <div id="status" role="status" aria-live="polite"></div>
   <div id="imagePreview" aria-live="polite"></div>
   <div class="composer">
-    <button id="attach" type="button" title="إضافة صور" aria-label="إضافة صور">＋</button>
+    <button id="attach" type="button" title="إضافة صور" aria-label="إضافة صور"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
     <input id="imageInput" type="file" accept="image/*" multiple hidden>
     <textarea id="prompt" rows="1" placeholder="اكتب رسالتك هنا..." aria-label="رسالتك"></textarea>
-    <button id="send">إرسال</button>
+    <button id="send" title="إرسال الرسالة" aria-label="إرسال الرسالة"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
   </div>
-  <div class="hint">MY AI · مساحة عملك الشخصية</div>
+  <div class="hint">MY AI · قد تختلف دقة الإجابات حسب النموذج</div>
 </div>
 <dialog id="settingsDialog">
   <div class="settings-head"><h2>الإعدادات</h2><button id="closeSettings" class="iconbtn" aria-label="إغلاق">×</button></div>
@@ -390,10 +454,10 @@ input,textarea,#textModelSelect,#imageStudioDialog select,#imageStudioDialog #ge
   function render(){
     const root=$("messages");root.innerHTML="";
     const chat=current();
-    if(!chat||!chat.messages.length){root.innerHTML='<div class="welcome" id="welcome"><h1>كيف أساعدك اليوم؟</h1><p>اسأل، اكتب، تعلّم أو أرفق صورة. مساحة واحدة لأفكارك.</p></div>';return}
+    if(!chat||!chat.messages.length){root.innerHTML="<div class=\"welcome\" id=\"welcome\"><div class=\"hero-mark\"><span class=\"ai-mark\" aria-hidden=\"true\"><svg viewBox=\"0 0 48 48\" fill=\"none\"><path d=\"M24 4c0 12 8 20 20 20-12 0-20 8-20 20 0-12-8-20-20-20C16 24 24 16 24 4Z\" fill=\"currentColor\"/><circle cx=\"37\" cy=\"11\" r=\"3\" fill=\"currentColor\"/></svg></span></div><div class=\"welcome-kicker\">MY AI <span></span> STUDIO</div><h1>مساحة لأفكارك.</h1><p>من السؤال الأول إلى الفكرة الأخيرة.<br>كيف أقدر أساعدك اليوم؟</p><div class=\"quick-grid\"><button type=\"button\" class=\"quick-card\" data-starter=\"write\"><span class=\"quick-icon violet\"><svg class=\"ui-icon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m13 6 5 5M4 20l5-1 12-12-5-5L4 14z\"/></svg></span><span><strong>اكتب وصغ</strong><small>رسائل، نصوص وأفكار</small></span></button><button type=\"button\" class=\"quick-card\" data-starter=\"learn\"><span class=\"quick-icon mint\"><svg class=\"ui-icon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 5v16M3 4c4-1 7 0 9 2 2-2 5-3 9-2v15c-4-1-7 0-9 2-2-2-5-3-9-2z\"/></svg></span><span><strong>تعلّم واكتشف</strong><small>شرح وفهم المواضيع</small></span></button><button type=\"button\" class=\"quick-card\" data-starter=\"code\"><span class=\"quick-icon blue\"><svg class=\"ui-icon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18\"/></svg></span><span><strong>برمج وطوّر</strong><small>أكواد وحلول تقنية</small></span></button><button type=\"button\" class=\"quick-card\" data-starter=\"image\"><span class=\"quick-icon amber\"><svg class=\"ui-icon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"3\" y=\"3\" width=\"18\" height=\"18\" rx=\"4\"/><circle cx=\"8.5\" cy=\"8.5\" r=\"1.5\"/><path d=\"m3 17 6-6 4 4 3-3 5 5\"/></svg></span><span><strong>استوديو الصور</strong><small>حوّل وصفك إلى صورة</small></span></button></div><div class=\"hero-note\"><svg class=\"ui-icon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m12 2 2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5z\"/></svg> مساعدك الشخصي متعدد النماذج</div></div>";return}
     for(const m of chat.messages){
       const el=document.createElement("div");el.className="msg "+(m.role==="user"?"user":"assistant");
-      const role=document.createElement("div");role.className="role";role.textContent=m.role==="user"?"أنت":"MY AI";
+      const role=document.createElement("div");role.className="role";role.textContent=m.role==="user"?"أنت":"MY AI";if(m.role!=="user"){const avatar=document.createElement("span");avatar.className="reply-avatar";avatar.textContent="✦";role.prepend(avatar);}
       const body=document.createElement("div");body.className="msg-body";body.dir="auto";
       const raw=String(m.content??"");
       const fence=/```[^\n]*\n([\s\S]*?)```/g;
@@ -407,7 +471,7 @@ input,textarea,#textModelSelect,#imageStudioDialog select,#imageStudioDialog #ge
       el.append(role,body);
       if(m.role==="assistant"){
         const tools=document.createElement("div");tools.className="msg-tools";
-        const copy=document.createElement("button");copy.type="button";copy.textContent="نسخ الإجابة";
+        const copy=document.createElement("button");copy.type="button";copy.textContent="نسخ الإجابة";copy.classList.add("copy-action");
         copy.addEventListener("click",async()=>{try{await navigator.clipboard.writeText(raw);copy.textContent="تم النسخ";setTimeout(()=>copy.textContent="نسخ الإجابة",1500)}catch{setStatus("تعذر النسخ تلقائيًا؛ يمكنك تحديد النص ونسخه.")}});
         tools.append(copy);el.append(tools);
       }
@@ -674,15 +738,32 @@ input,textarea,#textModelSelect,#imageStudioDialog select,#imageStudioDialog #ge
   $("newChat").addEventListener("click",()=>{makeChat();setStatus("")});
   function updateModelShortcut(){
     const select=$("textModelSelect"),b=$("modelShortcut");
-    b.textContent=(select.selectedOptions[0]?.textContent||"النموذج")+" ▾";
+    const full=select.selectedOptions[0]?.textContent||"النموذج";
+    let short=full;
+    if(/kaggle/i.test(full))short="Kaggle · DeepSeek";
+    else if(/deepseek/i.test(full))short="DeepSeek";
+    else if(/qwen/i.test(full))short="Qwen";
+    else if(/glm/i.test(full))short="GLM";
+    else if(/kimi/i.test(full))short="Kimi";
+    else if(/gemma/i.test(full))short="Gemma";
+    $("modelLabel").textContent=short;
+    b.setAttribute("aria-label","النموذج الحالي: "+full+"، اضغط للتغيير");
     b.title=select.selectedOptions[0]?.textContent||"اختيار النموذج";
   }
   $("modelShortcut").addEventListener("click",()=>openSettings("models"));
   $("historySearch").addEventListener("input",renderHistory);
+  $("messages").addEventListener("click",e=>{
+    const card=e.target.closest("[data-starter]");
+    if(!card||busy)return;
+    if(card.dataset.starter==="image"){$("imageStudioOpen").click();return}
+    const templates={write:"ساعدني في كتابة ",learn:"اشرح لي ",code:"ساعدني في برمجة "};
+    const p=$("prompt");if(!p.value.trim())p.value=templates[card.dataset.starter]||"";
+    p.dispatchEvent(new Event("input"));p.focus();p.setSelectionRange(p.value.length,p.value.length);
+  });
   function applyTheme(theme){
     document.documentElement.dataset.theme=theme;
     $("themeToggle").textContent=theme==="light"?"تفعيل الوضع الداكن":"تفعيل الوضع الفاتح";
-    document.querySelector('meta[name="theme-color"]').content=theme==="light"?"#faf9f7":"#111216";
+    document.querySelector('meta[name="theme-color"]').content=theme==="light"?"#f4f7f6":"#101419";
   }
   applyTheme(localStorage.getItem("myai_theme_v1")==="light"?"light":"dark");
   $("themeToggle").addEventListener("click",()=>{
@@ -755,7 +836,7 @@ input,textarea,#textModelSelect,#imageStudioDialog select,#imageStudioDialog #ge
   $("prompt").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();send()}});
   $("prompt").addEventListener("input",()=>{$("prompt").style.height="auto";$("prompt").style.height=Math.min($("prompt").scrollHeight,150)+"px"});
   if(!current())makeChat();else render();
-  setStatus("اتصال MY AI الآمن جاهز.");
+  setStatus("");
 })();
 </script>
 </body>

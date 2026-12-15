@@ -267,7 +267,7 @@ dialog{border-radius:24px;padding:18px}
     <div class="option-card"><strong>تجربة MY AI</strong><p>واجهة عربية، محادثات محفوظة على هذا الجهاز، وإمكانية إرفاق الصور.</p></div>
     <div class="option-card"><strong>حفظ المحادثات</strong><p>تُحفظ محادثاتك في متصفح Safari على هذا الجهاز. لن تظهر تلقائيًا على جهاز آخر.</p></div>
     <div class="option-card"><strong>إدارة المحادثات</strong><p>افتح محادثاتك السابقة أو أنشئ محادثة جديدة أو احذف محادثة محددة.</p></div>
-    <button id="exportChat" type="button" style="width:100%;margin:5px 0">تصدير المحادثة الحالية</button><button id="settingsNewChat" class="primary" style="width:100%;margin:5px 0 10px">＋ بدء محادثة جديدة</button>
+    <button id="exportChat" type="button" style="width:100%;margin:5px 0">تصدير المحادثة الحالية</button><button id="renameChat" type="button" style="width:100%;margin:5px 0">تغيير اسم المحادثة الحالية</button><div class="option-card"><strong>نسخة احتياطية محلية</strong><p>احفظ المحادثات النصية في ملف JSON أو استورد نسخة سابقة دون استبدال محادثاتك. الملف غير مشفّر؛ لا تشاركه مع الآخرين. لا يحتوي على مفاتيح API أو رمز استعادة الذاكرة، ولا يتضمن ملفات الصور الأصلية.</p><button id="backupExport" type="button" style="width:100%;margin:10px 0 5px">تنزيل النسخة الاحتياطية</button><button id="backupImport" type="button" style="width:100%">استيراد نسخة احتياطية</button><input id="backupFile" type="file" accept=".json,application/json" hidden><p id="backupStatus" role="status" style="margin-top:8px"></p></div><button id="settingsNewChat" class="primary" style="width:100%;margin:5px 0 10px">＋ بدء محادثة جديدة</button>
     <div id="settingsChatList" aria-live="polite"></div>
     <button id="clearHistory" style="width:100%;margin-top:12px">حذف جميع المحادثات من هذا الجهاز</button>
   </section>
@@ -788,6 +788,49 @@ dialog{border-radius:24px;padding:18px}
     const content=c.messages.map(m=>(m.role==="user"?"أنت":"MY AI")+":\n"+String(m.content??"")).join("\n\n");
     const url=URL.createObjectURL(new Blob([content],{type:"text/plain;charset=utf-8"}));
     const a=document.createElement("a");a.href=url;a.download="my-ai-chat.txt";document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  });
+  $("renameChat").addEventListener("click",()=>{
+    const c=current();if(!c||!c.messages.length){alert("افتح محادثة محفوظة أولًا.");return}
+    const title=prompt("اسم المحادثة:",c.title||"محادثة جديدة");
+    if(title===null||!title.trim())return;
+    c.title=title.trim().slice(0,100);save();setStatus("تم تغيير اسم المحادثة.");
+  });
+  $("backupExport").addEventListener("click",()=>{
+    const payload={format:"my-ai-chat-backup",version:1,exportedAt:new Date().toISOString(),chats:chats.filter(c=>Array.isArray(c.messages)&&c.messages.length).map(c=>({id:String(c.id),title:String(c.title||"محادثة"),messages:c.messages.filter(m=>m.role==="user"||m.role==="assistant").map(m=>({role:m.role,content:String(m.content??"")}))}))};
+    if(!payload.chats.length){$("backupStatus").textContent="لا توجد محادثات للتصدير.";return}
+    if(!confirm("النسخة تحتوي على نصوص محادثاتك دون تشفير. هل تريد تنزيلها؟"))return;
+    const url=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:"application/json"}));
+    const a=document.createElement("a");a.href=url;a.download="my-ai-backup-"+new Date().toISOString().slice(0,10)+".json";document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+    $("backupStatus").textContent="تم طلب تنزيل النسخة الاحتياطية.";
+  });
+  $("backupImport").addEventListener("click",()=>{if(busy){$("backupStatus").textContent="أنه الطلب الحالي قبل الاستيراد.";return}$("backupFile").click()});
+  $("backupFile").addEventListener("change",async()=>{
+    const file=$("backupFile").files?.[0];$("backupFile").value="";
+    if(!file)return;
+    const status=$("backupStatus");
+    try{
+      if(busy)throw new Error("أنه الطلب الحالي قبل الاستيراد.");
+      if(file.size>4*1024*1024)throw new Error("الحد الأقصى للملف 4 ميغابايت.");
+      const data=JSON.parse(await file.text());
+      if(data?.format!=="my-ai-chat-backup"||data.version!==1||!Array.isArray(data.chats)||data.chats.length>2000)throw new Error("صيغة النسخة غير مدعومة.");
+      const additions=[];const known=new Set(chats.map(c=>String(c.id)));
+      for(const c of data.chats){
+        if(!c||typeof c.id!=="string"||!c.id||c.id.length>200||typeof c.title!=="string"||!Array.isArray(c.messages)||c.messages.length>10000)throw new Error("بيانات محادثة غير صالحة.");
+        const messages=c.messages.map(m=>{
+          if(!m||!["user","assistant"].includes(m.role)||typeof m.content!=="string")throw new Error("رسالة غير صالحة.");
+          return {role:m.role,content:m.content};
+        });
+        if(known.has(c.id)||!messages.length)continue;
+        additions.push({id:c.id,title:c.title.slice(0,100)||"محادثة",messages});known.add(c.id);
+      }
+      if(!additions.length){status.textContent="لا توجد محادثات جديدة؛ تم تجاوز المعرّفات المكررة.";return}
+      if(busy)throw new Error("أنه الطلب الحالي قبل الاستيراد.");
+      if(!confirm("إضافة "+additions.length+" محادثة دون حذف المحادثات الحالية؟ "+(memoryKey?"ستُزامن أيضًا مع الذاكرة السحابية المفتوحة.":"")))return;
+      const merged=[...chats,...additions];
+      localStorage.setItem(CHATS_STORAGE,JSON.stringify(merged));
+      chats=merged;save();render();
+      status.textContent="تم استيراد "+additions.length+" محادثة. تم تجاوز المكررات.";
+    }catch(err){status.textContent="تعذر الاستيراد: "+(err?.name==="QuotaExceededError"?"مساحة التخزين المحلية غير كافية.":err?.message||"ملف غير صالح.")}
   });
   $("stopRequest").addEventListener("click",()=>{if(activeRequest)activeRequest.abort()});
   $("retryRequest").addEventListener("click",()=>{if(!busy&&failedRequest)runRequest(failedRequest)});

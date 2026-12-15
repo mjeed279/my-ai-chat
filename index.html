@@ -512,7 +512,11 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
       if(!response.ok||!data.connected)throw new Error(data.error||("HTTP "+response.status));
       const names=(data.availableTools||[]).join("، ");
       const runtimes=(data.runtimes||[]).map(x=>x.name+" ("+(x.runtimeSpec?.accelerator||"CPU")+")").join("، ");
-      el.textContent="نجح اتصال MCP · الأدوات: "+names+(runtimes?" · الجلسات المتاحة: "+runtimes:" · لم يُعثر على Runtime نشط حاليًا.");
+      const specsRoot=data.runtimeSpecs||{};
+      const specs=Array.isArray(specsRoot)?specs:(specsRoot.runtimeSpecs||specsRoot.specs||specsRoot.runtimes||[]);
+      const specLines=specs.map(s=>(s.runtimeType||s.variant||s.type||"نوع غير محدد")+" / "+(s.accelerator||s.acceleratorType||"غير محدد")+" / "+(s.shape||"شكل غير محدد")+" / "+(s.eligible===true?"متاح":s.eligible===false?"غير مؤهل":"الأهلية غير محددة"));
+      const tier=data.subscription?.subscriptionTier||data.subscription?.tier||data.subscription?.subscription?.tier||"غير محدد";
+      el.textContent="نجح اتصال MCP · الأدوات: "+names+" · الاشتراك: "+tier+(runtimes?" · Runtime: "+runtimes:" · لا يوجد Runtime نشط")+(specLines.length?" · مواصفات Colab: "+specLines.join("؛ "):" · تفاصيل المواصفات: "+JSON.stringify(data.runtimeSpecs||{}));
     }catch(error){el.textContent="فشل اختبار أدوات Colab: "+(error.message||"خطأ اتصال");}
   });
   async function runColabCpuTest(){

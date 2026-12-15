@@ -98,6 +98,53 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
 }
 @media(max-width:849px){#sidebar{width:min(86vw,320px)}}
 
+
+/* MY AI — responsive interface */
+:root{--bg:#111216;--panel:#1b1d23;--line:#30323b;--text:#f4f4f5;--muted:#a3a5b1;--accent:#b9c7ff;--user:#292e40;--field:#22242c;--header:#16171c;--onaccent:#171b2a;--code:#101116}
+:root[data-theme="light"]{color-scheme:light;--bg:#faf9f7;--panel:#fff;--line:#dddde3;--text:#21232b;--muted:#606575;--accent:#4358a6;--user:#e9edfa;--field:#f0f1f5;--header:#fff;--onaccent:#fff;--code:#f0f1f5}
+header{background:var(--header);height:64px;gap:8px;padding-inline:14px}
+header .actions{align-items:center;min-width:0;gap:6px}
+.brand,.side-brand{letter-spacing:1px;white-space:nowrap}
+button{background:var(--field);border-color:var(--line);min-height:40px}
+button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.iconbtn{width:44px;height:44px;background:transparent;border-color:transparent}
+.primary,#send{background:var(--accent);color:var(--onaccent);border:0}
+#modelShortcut{max-width:120px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px;color:var(--muted);background:transparent;padding:5px 8px}
+#sidebar{background:var(--header);padding-top:calc(16px + env(safe-area-inset-top));padding-bottom:calc(14px + env(safe-area-inset-bottom))}
+#historySearch{direction:rtl;text-align:right;font-size:14px;margin-top:12px;min-height:44px}
+.history-item.active,.settings-tabs button.active{background:var(--user);color:var(--text);border-color:var(--line)}
+.history-title{background:transparent;border:0;min-height:38px}
+.delete-chat{min-height:36px}
+main{padding:24px 16px;overscroll-behavior:contain}
+#messages{max-width:760px;gap:24px}
+.welcome{padding:clamp(45px,14vh,150px) 8px 15px}
+.welcome h1{font-size:clamp(30px,6vw,44px);line-height:1.4;margin-bottom:12px}
+.welcome p{font-size:15px;max-width:340px;margin:auto}
+.msg{max-width:92%;padding:14px 16px;white-space:normal;line-height:1.85}
+.msg.user{background:var(--user);border-color:var(--line);border-radius:20px 20px 5px 20px}
+.msg.assistant{align-self:stretch;max-width:100%;background:transparent;border:0;padding-inline:2px}
+.msg .role{font-size:12px;font-weight:700;margin-bottom:8px}
+.msg-body{white-space:pre-wrap;overflow-wrap:anywhere}
+.msg-body pre{direction:ltr;text-align:left;white-space:pre;overflow:auto;background:var(--code);border:1px solid var(--line);border-radius:14px;margin:12px 0;padding:14px;font:13px/1.6 ui-monospace,SFMono-Regular,monospace}
+.msg-body code{font:inherit}
+.msg-tools{display:flex;gap:6px;margin-top:8px}
+.msg-tools button{font-size:12px;padding:4px 10px;min-height:32px;background:transparent;color:var(--muted)}
+.composer-wrap{background:var(--bg);border:0;padding:8px 12px 10px}
+.composer{max-width:760px;background:var(--panel);border:1px solid var(--line);border-radius:24px;padding:6px;box-shadow:0 6px 24px #0000000b}
+#prompt{background:transparent!important;border:0;min-width:0;min-height:48px;padding:10px 6px}
+#prompt:focus{outline:none}
+.composer:focus-within{border-color:var(--accent)}
+#attach{background:transparent;border:0;border-radius:50%;color:var(--muted)}
+#send{border-radius:18px;min-width:55px}
+#status{font-size:12px;overflow-wrap:anywhere;max-width:760px}
+dialog{background:var(--panel);border-color:var(--line);max-height:86dvh;overflow:auto}
+.option-card,.settings-chat{background:var(--field);border-color:var(--line)}
+input,textarea,#textModelSelect,#imageStudioDialog select,#imageStudioDialog #generatedImage{background:var(--field);color:var(--text);border-color:var(--line)}
+#textModelSelect{background:var(--field)!important;color:var(--text)!important}
+[hidden]{display:none!important}
+@media(min-width:850px){#sideClose{display:none}.msg.user{max-width:78%}}
+@media(max-width:420px){header{padding-inline:8px}.iconbtn{width:40px}#modelShortcut{max-width:86px}.brand{font-size:16px}main{padding-inline:12px}}
+@media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}}
 </style>
 </head>
 <body>
@@ -105,7 +152,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
 <aside id="sidebar" aria-label="قائمة المحادثات">
   <div class="side-head"><div class="side-brand"><span>MY</span> AI</div><button id="sideClose" class="iconbtn" aria-label="إغلاق القائمة">×</button></div>
   <button id="sideNewChat" class="primary">＋ محادثة جديدة</button>
-  <div class="history-label">المحادثات السابقة</div>
+  <input id="historySearch" type="search" placeholder="البحث في المحادثات" aria-label="البحث في المحادثات" autocomplete="off"><div class="history-label">المحادثات السابقة</div>
   <div id="historyList"></div>
   <button id="sideSettings">⚙ الإعدادات</button>
   <div class="small" style="text-align:center;margin-top:10px">MY AI · مساحة محادثاتك</div>
@@ -113,7 +160,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
 <header>
   <div class="actions">
     <button class="iconbtn" id="sidebarToggle" title="المحادثات" aria-label="المحادثات">☰</button>
-    <div class="brand"><span>MY</span> AI</div>
+    <div class="brand"><span>MY</span> AI</div><button id="modelShortcut" type="button" title="اختيار النموذج">النموذج ▾</button>
   </div>
   <div class="actions">
     <button class="iconbtn" id="newChat" title="محادثة جديدة" aria-label="محادثة جديدة">＋</button>
@@ -128,7 +175,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
       <p>ابدأ محادثتك مع أحد مزوّدي MY AI</p>
     </div>
   </section>
-  <div id="status"></div>
+  <div id="status" role="status" aria-live="polite"></div>
 </main>
 <div class="composer-wrap">
   <div id="imagePreview" aria-live="polite"></div>
@@ -138,7 +185,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
     <textarea id="prompt" rows="1" placeholder="اكتب رسالتك هنا..." aria-label="رسالتك"></textarea>
     <button id="send">إرسال</button>
   </div>
-  <div class="hint">نماذج Unlid وInferway · فهم الصور عبر Groq</div>
+  <div class="hint">MY AI · مساحة عملك الشخصية</div>
 </div>
 <dialog id="settingsDialog">
   <div class="settings-head"><h2>الإعدادات</h2><button id="closeSettings" class="iconbtn" aria-label="إغلاق">×</button></div>
@@ -148,7 +195,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
     <button data-tab="models">النماذج</button>
     <button data-tab="memory">الذاكرة السحابية</button>
   </div>
-  <section class="settings-panel active" id="panel-general">
+  <section class="settings-panel active" id="panel-general"><div class="option-card"><strong>مظهر التطبيق</strong><p>اختر المظهر الذي يناسبك.</p><button id="themeToggle" type="button" style="width:100%;margin-top:10px">تبديل المظهر</button></div>
     <div class="option-card"><strong>تجربة MY AI</strong><p>واجهة عربية، محادثات محفوظة على هذا الجهاز، وإمكانية إرفاق الصور.</p></div>
     <div class="option-card"><strong>حفظ المحادثات</strong><p>تُحفظ محادثاتك في متصفح Safari على هذا الجهاز. لن تظهر تلقائيًا على جهاز آخر.</p></div>
     <div class="option-card"><strong>إدارة المحادثات</strong><p>افتح محادثاتك السابقة أو أنشئ محادثة جديدة أو احذف محادثة محددة.</p></div>
@@ -306,8 +353,9 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
   }
   function renderHistory(){
     const box=$("historyList");if(!box)return;box.innerHTML="";
-    const saved=chats.filter(c=>c.messages&&c.messages.length);
-    if(!saved.length){box.innerHTML='<div class="empty-history">لا توجد محادثات سابقة حتى الآن.</div>';return}
+    const query=$("historySearch").value.trim().toLocaleLowerCase();
+    const saved=chats.filter(c=>c.messages&&c.messages.length&&(!query||String(c.title||"").toLocaleLowerCase().includes(query)||c.messages.some(m=>String(m.content||"").toLocaleLowerCase().includes(query))));
+    if(!saved.length){box.innerHTML='<div class="empty-history">'+(query?"لا توجد نتائج مطابقة.":"لا توجد محادثات سابقة حتى الآن.")+'</div>';return}
     saved.forEach(chat=>{
       const row=document.createElement("div");row.className="history-item"+(chat.id===activeId?" active":"");
       const open=document.createElement("button");open.className="history-title";open.textContent=chat.title||"محادثة جديدة";open.title=chat.title||"محادثة جديدة";
@@ -342,10 +390,27 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
   function render(){
     const root=$("messages");root.innerHTML="";
     const chat=current();
-    if(!chat||!chat.messages.length){root.innerHTML='<div class="welcome" id="welcome"><h1>مرحبًا بك في MY AI</h1><p>ابدأ محادثتك مع DeepSeek V4.1 Flash</p></div>';return}
+    if(!chat||!chat.messages.length){root.innerHTML='<div class="welcome" id="welcome"><h1>كيف أساعدك اليوم؟</h1><p>اسأل، اكتب، تعلّم أو أرفق صورة. مساحة واحدة لأفكارك.</p></div>';return}
     for(const m of chat.messages){
       const el=document.createElement("div");el.className="msg "+(m.role==="user"?"user":"assistant");
-      el.innerHTML='<div class="role">'+(m.role==="user"?"أنت":"MY AI")+'</div>'+escapeHtml(m.content);
+      const role=document.createElement("div");role.className="role";role.textContent=m.role==="user"?"أنت":"MY AI";
+      const body=document.createElement("div");body.className="msg-body";body.dir="auto";
+      const raw=String(m.content??"");
+      const fence=/```[^\n]*\n([\s\S]*?)```/g;
+      let cursor=0,match;
+      while((match=fence.exec(raw))!==null){
+        body.append(document.createTextNode(raw.slice(cursor,match.index)));
+        const pre=document.createElement("pre"),code=document.createElement("code");
+        code.textContent=match[1];pre.append(code);body.append(pre);cursor=fence.lastIndex;
+      }
+      body.append(document.createTextNode(raw.slice(cursor)));
+      el.append(role,body);
+      if(m.role==="assistant"){
+        const tools=document.createElement("div");tools.className="msg-tools";
+        const copy=document.createElement("button");copy.type="button";copy.textContent="نسخ الإجابة";
+        copy.addEventListener("click",async()=>{try{await navigator.clipboard.writeText(raw);copy.textContent="تم النسخ";setTimeout(()=>copy.textContent="نسخ الإجابة",1500)}catch{setStatus("تعذر النسخ تلقائيًا؛ يمكنك تحديد النص ونسخه.")}});
+        tools.append(copy);el.append(tools);
+      }
       root.appendChild(el);
     }
     $("main").scrollTop=$("main").scrollHeight;
@@ -370,9 +435,11 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
       select.value=selectedModel;
       localStorage.setItem("myai_selected_text_model_v1",selectedModel);
       select.disabled=false;
+      updateModelShortcut();
       status.textContent="تم تحميل "+data.models.length+" نموذج؛ Unlid: "+(data.providerCounts?.unlid||0)+"، Inferway: "+(data.providerCounts?.inferway||0)+"، Token Harbor: "+(data.providerCounts?.tokenharbor||0)+"، Colab T4: "+(data.providerCounts?.colab||0)+". منها "+(data.uncensoredCount||0)+" مصنف Uncensored.";
       select.addEventListener("change",()=>{
         selectedModel=select.value;
+        updateModelShortcut();
         localStorage.setItem("myai_selected_text_model_v1",selectedModel);
         setStatus("تم اختيار النموذج النصي: "+selectedModel);
       });
@@ -582,7 +649,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
     finally{button.disabled=false}
   });
   const priorOpenSettings = null;
-  function openSettings(){showSettingsTab("general");$("settingsDialog").showModal();refreshColabStatus()}
+  function openSettings(tab="general"){showSettingsTab(typeof tab==="string"?tab:"general");$("settingsDialog").showModal();refreshColabStatus()}
 
   $("memoryUnlock").addEventListener("click",unlockMemory);
   $("memoryCopyCode").addEventListener("click",async()=>{
@@ -605,6 +672,23 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
     chats=[];activeId="";makeChat();setStatus("تم حذف سجل المحادثات من هذا الجهاز.");$("settingsDialog").close();
   });
   $("newChat").addEventListener("click",()=>{makeChat();setStatus("")});
+  function updateModelShortcut(){
+    const select=$("textModelSelect"),b=$("modelShortcut");
+    b.textContent=(select.selectedOptions[0]?.textContent||"النموذج")+" ▾";
+    b.title=select.selectedOptions[0]?.textContent||"اختيار النموذج";
+  }
+  $("modelShortcut").addEventListener("click",()=>openSettings("models"));
+  $("historySearch").addEventListener("input",renderHistory);
+  function applyTheme(theme){
+    document.documentElement.dataset.theme=theme;
+    $("themeToggle").textContent=theme==="light"?"تفعيل الوضع الداكن":"تفعيل الوضع الفاتح";
+    document.querySelector('meta[name="theme-color"]').content=theme==="light"?"#faf9f7":"#111216";
+  }
+  applyTheme(localStorage.getItem("myai_theme_v1")==="light"?"light":"dark");
+  $("themeToggle").addEventListener("click",()=>{
+    const theme=document.documentElement.dataset.theme==="light"?"dark":"light";
+    applyTheme(theme);localStorage.setItem("myai_theme_v1",theme);
+  });
   renderHistory();
   renderSettingsChats();
   loadModels();
@@ -618,7 +702,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
     const userText=text||(hasImages?"صف الصور المرفقة.":"");
     addMessage("user",userText+(hasImages?"\n[صور مرفقة]":""));
     $("prompt").value="";$("prompt").style.height="auto";pendingImages=[];renderImagePreview();
-    const chat=current();busy=true;$("send").disabled=true;$("attach").disabled=true;setStatus(hasImages?"يراجع الصور عبر Groq...":"يفكر النموذج...");
+    const chat=current();const requestModel=selectedModel;busy=true;$("send").disabled=true;$("attach").disabled=true;setStatus(hasImages?"يراجع الصور عبر Groq...":"يفكر النموذج...");
     try{
       // Colab execution requests are handled by the model's execute_python tool in the Worker.
       const now = new Date();
@@ -650,7 +734,7 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
       const response=await fetch(API_URL,{
         method:"POST",
         headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({messages,model:selectedModel})
+        body:JSON.stringify({messages,model:requestModel})
       });
       const data=await response.json().catch(()=>({}));
       if(!response.ok){
@@ -660,14 +744,15 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
       let answer=data?.choices?.[0]?.message?.content;
       if(Array.isArray(answer))answer=answer.map(part=>part.text||"").join("");
       if(typeof answer!=="string"||!answer.trim())throw new Error("وصل رد فارغ من المزوّد.");
-      addMessage("assistant",answer.trim());setStatus("تم الرد · "+(hasImages?"Groq Qwen":selectedModel));
+      const target=chats.find(c=>c.id===chat.id);if(target){target.messages.push({role:"assistant",content:answer.trim()});save();if(activeId===chat.id)render();}
+      setStatus("تم الرد · "+(hasImages?"Groq Qwen":requestModel));
     }catch(err){
       const message="تعذر الاتصال: "+(err?.message||"خطأ غير معروف");
-      addMessage("assistant",message);setStatus("تحقق من المفتاح والاتصال وحدود الاستخدام.");
+      setStatus(message+" · لم يتم حفظ الخطأ كإجابة من النموذج.");
     }finally{busy=false;$("send").disabled=false;$("attach").disabled=false;$("prompt").focus()}
   }
   $("send").addEventListener("click",send);
-  $("prompt").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send()}});
+  $("prompt").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();send()}});
   $("prompt").addEventListener("input",()=>{$("prompt").style.height="auto";$("prompt").style.height=Math.min($("prompt").scrollHeight,150)+"px"});
   if(!current())makeChat();else render();
   setStatus("اتصال MY AI الآمن جاهز.");

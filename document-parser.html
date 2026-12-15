@@ -1,0 +1,53 @@
+<!doctype html><html lang="ar"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://cdnjs.cloudflare.com https://cdn.sheetjs.com blob:; worker-src blob: https://cdnjs.cloudflare.com; connect-src https://cdnjs.cloudflare.com https://cdn.sheetjs.com; img-src data: blob:; base-uri 'none'; form-action 'none'"><title>MY AI local document parser</title></head><body><script>
+"use strict";
+const parentOrigin="https://mjeed279.github.io";
+const MAX=12000;
+function loadScript(src){return new Promise((resolve,reject)=>{const s=document.createElement("script");s.src=src;s.crossOrigin="anonymous";s.onload=resolve;s.onerror=()=>reject(new Error("تعذر تحميل مكتبة قراءة الملف."));document.head.appendChild(s)})}
+function limited(value){return String(value??"").slice(0,MAX)}
+async function extract(data,ext){
+  let text="",partial=false;
+  if(ext==="pdf"){
+    const lib=await import("https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.min.mjs");
+    lib.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/4.10.38/pdf.worker.min.mjs";
+    const task=lib.getDocument({data:new Uint8Array(data),isEvalSupported:false,useSystemFonts:true,enableXfa:false,disableFontFace:true});
+    const pdf=await task.promise;
+    try{
+      const count=Math.min(pdf.numPages,30);partial=pdf.numPages>count;
+      for(let n=1;n<=count;n++){
+        const page=await pdf.getPage(n);const content=await page.getTextContent();
+        text+="\n[صفحة "+n+"]\n"+content.items.map(x=>typeof x.str==="string"?x.str+(x.hasEOL?"\n":" "):"").join("")+"\n";
+        if(text.length>MAX){partial=true;break}
+      }
+    }finally{await pdf.destroy()}
+    if(!text.replace(/\[صفحة \d+\]/g,"").trim())throw new Error("لا يحتوي PDF على نص قابل للاستخراج؛ الصور الممسوحة تحتاج OCR.");
+  }else if(ext==="docx"){
+    await loadScript("https://cdnjs.cloudflare.com/ajax/libs/mammoth/1.11.0/mammoth.browser.min.js");
+    const result=await mammoth.extractRawText({arrayBuffer:data},{externalFileAccess:false});text=result.value;
+  }else if(ext==="xlsx"||ext==="xls"){
+    await loadScript("https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js");
+    const wb=XLSX.read(data,{type:"array",sheetRows:301,cellFormula:false,cellHTML:false,cellStyles:false,bookVBA:false});
+    partial=wb.SheetNames.length>8;
+    for(const name of wb.SheetNames.slice(0,8)){
+      const ws=wb.Sheets[name];if(!ws||!ws["!ref"])continue;
+      const rg=XLSX.utils.decode_range(ws["!ref"]);
+      const full=ws["!fullref"]?XLSX.utils.decode_range(ws["!fullref"]):rg;
+      if(full.e.r-rg.s.r>=300||full.e.c-rg.s.c>=30)partial=true;
+      rg.e.r=Math.min(rg.e.r,rg.s.r+299);rg.e.c=Math.min(rg.e.c,rg.s.c+29);
+      text+="\n[جدول: "+name+"]\n"+XLSX.utils.sheet_to_csv(ws,{range:rg,blankrows:false})+"\n";
+      if(text.length>MAX){partial=true;break}
+    }
+  }else throw new Error("نوع غير مدعوم.");
+  if(!text.trim())throw new Error("لم يُستخرج نص من الملف.");
+  return {text:limited(text),partial:partial||text.length>MAX};
+}
+window.addEventListener("message",async e=>{
+  if(e.source!==parent||e.origin!==parentOrigin||e.data?.type!=="parse"||typeof e.data.id!=="string"||!(e.data.buffer instanceof ArrayBuffer))return;
+  const {id,buffer,ext}=e.data;
+  try{
+    if(buffer.byteLength>8*1024*1024)throw new Error("الحد الأقصى 8 ميغابايت.");
+    const result=await extract(buffer,ext);
+    parent.postMessage({type:"parsed",id,...result},parentOrigin);
+  }catch(err){parent.postMessage({type:"parsed",id,error:String(err?.message||"تعذر استخراج النص.").slice(0,400)},parentOrigin)}
+},{once:false});
+parent.postMessage({type:"parser-ready"},parentOrigin);
+</script></body></html>

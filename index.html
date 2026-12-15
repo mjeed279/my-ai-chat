@@ -233,6 +233,15 @@ dialog{border-radius:24px;padding:18px}
 #webSearchToggle[aria-pressed="true"]{background:var(--user);border-color:var(--accent);color:var(--accent)}
 #searchNote{font-size:10px;color:var(--muted)}
 #liveReply .role{color:var(--accent)}
+
+#projectFilter,#panel-personal select{width:100%;border:1px solid var(--line);border-radius:12px;background:var(--field);color:var(--text);padding:10px;font:inherit}
+#projectFilter{font-size:13px}
+.project-tag{font-size:10px;color:var(--muted)}
+#panel-personal button,#panel-monitor button{margin-top:8px}
+.auto-option{display:flex;gap:8px;align-items:center;line-height:1.6}
+.auto-option input{width:18px;height:18px;flex:none}
+.composer-tools{flex-wrap:wrap}
+#voiceInput{border-radius:999px;font-size:12px;min-height:34px;padding:5px 12px;background:var(--panel)}
 </style>
 </head>
 <body>
@@ -240,7 +249,7 @@ dialog{border-radius:24px;padding:18px}
 <aside id="sidebar" aria-label="قائمة المحادثات">
   <div class="side-head"><div class="side-brand"><span class="ai-mark" aria-hidden="true"><svg viewBox="0 0 48 48" fill="none"><path d="M24 4c0 12 8 20 20 20-12 0-20 8-20 20 0-12-8-20-20-20C16 24 24 16 24 4Z" fill="currentColor"/><circle cx="37" cy="11" r="3" fill="currentColor"/></svg></span><span>MY AI</span></div><button id="sideClose" class="iconbtn" aria-label="إغلاق القائمة"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
   <button id="sideNewChat" class="primary"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg> محادثة جديدة</button>
-  <input id="historySearch" type="search" placeholder="البحث في المحادثات" aria-label="البحث في المحادثات" autocomplete="off"><div class="history-label">المحادثات السابقة</div>
+  <input id="historySearch" type="search" placeholder="البحث في المحادثات" aria-label="البحث في المحادثات" autocomplete="off"><label for="projectFilter">المشاريع</label><select id="projectFilter" aria-label="تصفية المحادثات بحسب المشروع"><option value="">جميع المشاريع</option></select><div class="history-label">المحادثات السابقة</div>
   <div id="historyList"></div>
   <button id="sideSettings"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m10 3-.6 2.5-2 .9-2.3-1.2-2 3.5 1.8 1.8v2.2l-1.8 1.8 2 3.5 2.3-1.2 2 .9.6 2.5h4l.6-2.5 2-.9 2.3 1.2 2-3.5-1.8-1.8v-2.2l1.8-1.8-2-3.5-2.3 1.2-2-.9L14 3z"/></svg> الإعدادات</button>
   <div class="small" style="text-align:center;margin-top:10px">MY AI · مساحة محادثاتك</div>
@@ -260,7 +269,7 @@ dialog{border-radius:24px;padding:18px}
     <textarea id="prompt" rows="1" placeholder="اكتب رسالتك هنا..." aria-label="رسالتك"></textarea>
     <button id="send" title="إرسال الرسالة" aria-label="إرسال الرسالة"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
   </div>
-  <div class="composer-tools"><button id="webSearchToggle" type="button" aria-pressed="false" title="بحث بالويب عبر Groq"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg> بحث بالويب</button><span id="searchNote" hidden>Groq · 20 محاولة يوميًا للموقع</span></div>
+  <div class="composer-tools"><button id="voiceInput" type="button" hidden>🎙 صوت</button><button id="webSearchToggle" type="button" aria-pressed="false" title="بحث بالويب عبر Groq"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg> بحث بالويب</button><span id="searchNote" hidden>Groq · 20 محاولة يوميًا للموقع</span></div>
   <div class="hint">MY AI · قد تختلف دقة الإجابات حسب النموذج</div>
 </div>
 <dialog id="settingsDialog">
@@ -269,7 +278,7 @@ dialog{border-radius:24px;padding:18px}
     <button class="active" data-tab="general">عام</button>
     <button data-tab="colab">Google Colab</button>
     <button data-tab="models">النماذج</button>
-    <button data-tab="memory">الذاكرة السحابية</button>
+    <button data-tab="memory">الذاكرة السحابية</button><button data-tab="personal">التخصيص</button><button data-tab="monitor">حالة النظام</button>
   </div>
   <section class="settings-panel active" id="panel-general"><div class="option-card"><strong>مظهر التطبيق</strong><p>اختر المظهر الذي يناسبك.</p><button id="themeToggle" type="button" style="width:100%;margin-top:10px">تبديل المظهر</button></div>
     <div class="option-card"><strong>تجربة MY AI</strong><p>واجهة عربية، محادثات محفوظة على هذا الجهاز، وإمكانية إرفاق الصور.</p></div>
@@ -279,11 +288,16 @@ dialog{border-radius:24px;padding:18px}
     <div id="settingsChatList" aria-live="polite"></div>
     <button id="clearHistory" style="width:100%;margin-top:12px">حذف جميع المحادثات من هذا الجهاز</button>
   </section>
-  <section class="settings-panel" id="panel-models">
+  <section class="settings-panel" id="panel-personal">
+<div class="option-card"><strong>أسلوب المساعد</strong><label for="answerStyle">طول الإجابة</label><select id="answerStyle"><option value="balanced">متوازن</option><option value="brief">مختصر ومباشر</option><option value="detailed">شرح مفصل</option></select><label for="answerLanguage">لغة الإجابة</label><select id="answerLanguage"><option value="auto">لغة السؤال</option><option value="ar">العربية</option><option value="en">English</option></select><button id="savePreferences" type="button" class="primary">حفظ التفضيلات</button></div>
+<div class="option-card"><strong>المشروع الحالي</strong><p>ضع المحادثة داخل مشروع لتسهيل الوصول إليها من القائمة الجانبية.</p><button id="assignProject" type="button">تعيين اسم المشروع</button><p id="projectStatus"></p></div>
+</section>
+<section class="settings-panel" id="panel-monitor"><div class="option-card"><strong>لوحة حالة MY AI</strong><p id="monitorModels">لم تُحمّل قائمة النماذج بعد.</p><p id="monitorKaggle">لم يتم فحص Kaggle.</p><p id="monitorLatency">لا توجد استجابة في هذه الجلسة.</p><button id="refreshMonitor" type="button" class="primary">تحديث حالة الاتصال</button></div><div class="option-card"><strong>تثبيت على الآيفون</strong><p>من Safari افتح قائمة المشاركة، ثم اختر إضافة إلى الشاشة الرئيسية. يعمل الموقع عند الاتصال بالإنترنت.</p></div></section>
+<section class="settings-panel" id="panel-models">
     <div class="option-card"><strong>نموذج المحادثات النصية</strong><p>تظهر هنا النماذج المجانية من Unlid وInferway، وتُضاف نماذج Token Harbor المجانية عند ربط حسابه.</p>
       <label for="textModelSelect">اختر النموذج النصي</label>
       <select id="textModelSelect" style="width:100%;border:1px solid var(--line);border-radius:12px;background:#101218;color:var(--text);padding:12px;font:inherit" disabled><option>جارٍ تحميل النماذج...</option></select>
-      <button id="refreshModels" type="button" style="width:100%;margin-top:8px">تحديث قائمة النماذج</button>
+      <label class="auto-option"><input id="autoModel" type="checkbox"> اختيار نموذج سحابي من القائمة المجانية للرسائل النصية العادية</label><button id="refreshModels" type="button" style="width:100%;margin-top:8px">تحديث قائمة النماذج</button>
       <p id="modelCatalogStatus" style="margin-top:8px">يتم التحقق من النماذج المجانية.</p>
     </div>
     <div class="option-card"><strong>فهم الصور</strong><p>Qwen عبر Groq API. يتم استخدامه تلقائيًا عند إرفاق صورة، ويمكنك إرفاق حتى 3 صور.</p></div>
@@ -361,6 +375,9 @@ dialog{border-radius:24px;padding:18px}
   let webSearchEnabled = false;
   let liveReply = null;
   let pendingImages = [];
+  let projectFilter = "";
+  let catalogModels = [];
+  let preferences = load("myai_preferences_v1",{style:"balanced",language:"auto",autoModel:false});
   let selectedModel = localStorage.getItem("myai_selected_text_model_v1") || "deepseek-v4.1-flash-abliterated:free";
   let memoryKey = null;
   let memoryVaultId = localStorage.getItem("myai_memory_vault_id_v1") || "";
@@ -434,8 +451,9 @@ dialog{border-radius:24px;padding:18px}
   }
   function renderHistory(){
     const box=$("historyList");if(!box)return;box.innerHTML="";
+    refreshProjects();
     const query=$("historySearch").value.trim().toLocaleLowerCase();
-    const saved=chats.filter(c=>c.messages&&c.messages.length&&(!query||String(c.title||"").toLocaleLowerCase().includes(query)||c.messages.some(m=>String(m.content||"").toLocaleLowerCase().includes(query))));
+    const saved=chats.filter(c=>c.messages&&c.messages.length&&(!projectFilter||c.project===projectFilter)&&(!query||String(c.title||"").toLocaleLowerCase().includes(query)||c.messages.some(m=>String(m.content||"").toLocaleLowerCase().includes(query))));
     if(!saved.length){box.innerHTML='<div class="empty-history">'+(query?"لا توجد نتائج مطابقة.":"لا توجد محادثات سابقة حتى الآن.")+'</div>';return}
     saved.forEach(chat=>{
       const row=document.createElement("div");row.className="history-item"+(chat.id===activeId?" active":"");
@@ -443,6 +461,7 @@ dialog{border-radius:24px;padding:18px}
       open.addEventListener("click",()=>{activeId=chat.id;save();render();closeSidebar();setStatus("تم فتح المحادثة السابقة.")});
       const del=document.createElement("button");del.className="delete-chat";del.textContent="⋯";del.title="حذف المحادثة";
       del.addEventListener("click",()=>{if(!confirm("هل تريد حذف هذه المحادثة؟"))return;chats=chats.filter(x=>x.id!==chat.id);if(activeId===chat.id)activeId=chats[0]?.id||"";if(!current()&&!activeId)makeChat();else{save();render()}});
+      if(chat.project){const tag=document.createElement("small");tag.className="project-tag";tag.textContent=chat.project;open.append(document.createElement("br"),tag)}
       row.append(open,del);box.appendChild(row);
     });
   }
@@ -466,7 +485,7 @@ dialog{border-radius:24px;padding:18px}
     document.querySelectorAll(".settings-panel").forEach(p=>p.classList.toggle("active",p.id==="panel-"+name));
   }
   function current(){return chats.find(c=>c.id===activeId)}
-  function makeChat(){const c={id:crypto.randomUUID?crypto.randomUUID():String(Date.now()),title:"محادثة جديدة",messages:[]};chats.unshift(c);activeId=c.id;save();render();return c}
+  function makeChat(){const c={id:crypto.randomUUID?crypto.randomUUID():String(Date.now()),title:"محادثة جديدة",project:projectFilter,messages:[]};chats.unshift(c);activeId=c.id;save();render();return c}
   function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
   function render(){
     const root=$("messages");root.innerHTML="";
@@ -490,7 +509,9 @@ dialog{border-radius:24px;padding:18px}
         const tools=document.createElement("div");tools.className="msg-tools";
         const copy=document.createElement("button");copy.type="button";copy.textContent="نسخ الإجابة";copy.classList.add("copy-action");
         copy.addEventListener("click",async()=>{try{await navigator.clipboard.writeText(raw);copy.textContent="تم النسخ";setTimeout(()=>copy.textContent="نسخ الإجابة",1500)}catch{setStatus("تعذر النسخ تلقائيًا؛ يمكنك تحديد النص ونسخه.")}});
-        tools.append(copy);el.append(tools);
+        tools.append(copy);
+        if("speechSynthesis" in window){const speak=document.createElement("button");speak.type="button";speak.textContent="استماع";speak.addEventListener("click",()=>{const synth=window.speechSynthesis;if(synth.speaking){synth.cancel();return}const utterance=new SpeechSynthesisUtterance(raw.slice(0,5000));utterance.lang=/[\u0600-\u06ff]/.test(raw)?"ar-SA":"en-US";synth.speak(utterance)});tools.append(speak)}
+        el.append(tools);
       }
       root.appendChild(el);
     }
@@ -518,6 +539,7 @@ dialog{border-radius:24px;padding:18px}
         option.textContent=model.label||model.id;
         select.appendChild(option);
       });
+      catalogModels=data.models.slice();$("monitorModels").textContent="النماذج في القائمة: "+catalogModels.length+" (الحصص غير مؤكدة).";
       if(!data.models.some(model=>model.id===selectedModel))selectedModel=data.defaultModel||data.models[0].id;
       select.value=selectedModel;
       localStorage.setItem("myai_selected_text_model_v1",selectedModel);
@@ -793,6 +815,47 @@ dialog{border-radius:24px;padding:18px}
     const theme=document.documentElement.dataset.theme==="light"?"dark":"light";
     applyTheme(theme);localStorage.setItem("myai_theme_v1",theme);
   });
+  function refreshProjects(){
+    const select=$("projectFilter");if(!select)return;
+    const names=[...new Set(chats.map(c=>c.project).filter(x=>typeof x==="string"&&x))].sort();
+    if(projectFilter&&!names.includes(projectFilter))projectFilter="";
+    select.replaceChildren(new Option("جميع المشاريع",""));
+    names.forEach(n=>select.add(new Option(n,n)));select.value=projectFilter;
+  }
+  $("projectFilter").addEventListener("change",()=>{projectFilter=$("projectFilter").value;renderHistory()});
+  $("assignProject").addEventListener("click",()=>{
+    const c=current();if(!c)return;
+    const value=prompt("اسم المشروع (اتركه فارغًا لإزالة التصنيف):",c.project||"");
+    if(value===null)return;
+    c.project=value.trim().slice(0,60);save();$("projectStatus").textContent=c.project?"المشروع: "+c.project:"أزيل التصنيف.";
+  });
+  $("answerStyle").value=["balanced","brief","detailed"].includes(preferences.style)?preferences.style:"balanced";
+  $("answerLanguage").value=["auto","ar","en"].includes(preferences.language)?preferences.language:"auto";
+  $("autoModel").checked=preferences.autoModel===true;
+  function storePreferences(){
+    preferences={style:$("answerStyle").value,language:$("answerLanguage").value,autoModel:$("autoModel").checked};
+    localStorage.setItem("myai_preferences_v1",JSON.stringify(preferences));
+  }
+  $("savePreferences").addEventListener("click",()=>{storePreferences();alert("تم حفظ التفضيلات على هذا الجهاز.")});
+  $("autoModel").addEventListener("change",()=>{preferences.autoModel=$("autoModel").checked;localStorage.setItem("myai_preferences_v1",JSON.stringify(preferences))});
+  $("refreshMonitor").addEventListener("click",async()=>{
+    const b=$("refreshMonitor");b.disabled=true;
+    try{await loadModels();const response=await fetch(API_URL.replace("/api/chat","/api/kaggle/status"),{cache:"no-store",signal:AbortSignal.timeout(10000)});const data=await response.json();$("monitorKaggle").textContent=response.ok?(data.connected?"Kaggle: متصل بالجسر":"Kaggle: غير متصل بالجسر"):"Kaggle: تعذر التحقق."}catch{$("monitorKaggle").textContent="Kaggle: تعذر التحقق."}finally{b.disabled=false}
+  });
+  function chooseModel(text){
+    if(!preferences.autoModel||webSearchEnabled||pendingImages.length)return selectedModel;
+    if(/(colab|كولاب|python|بايثون|execute|نفذ|نفّذ|شغل|شغّل)/i.test(text))return selectedModel;
+    const available=catalogModels.filter(m=>["inferway","unlid"].includes(m.provider)&&typeof m.id==="string");
+    return available.find(m=>m.id===selectedModel)?.id||available.find(m=>m.provider==="inferway")?.id||available[0]?.id||selectedModel;
+  }
+  const SpeechRecognition=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(SpeechRecognition){
+    $("voiceInput").hidden=false;
+    $("voiceInput").addEventListener("click",()=>{
+      if(busy||!confirm("قد تُرسل خدمة التعرف على الكلام في المتصفح الصوت إلى مزودها. بدء الإملاء؟"))return;
+      try{const rec=new SpeechRecognition();rec.lang="ar-SA";rec.interimResults=false;rec.onresult=e=>{const p=$("prompt");p.value+=(p.value?" ":"")+e.results[0][0].transcript;p.dispatchEvent(new Event("input"))};rec.onerror=()=>setStatus("تعذر التعرف على الصوت.");rec.start()}catch{setStatus("الإملاء الصوتي غير متاح في هذه الجلسة.")}
+    });
+  }
   $("refreshModels").addEventListener("click",async()=>{const button=$("refreshModels");button.disabled=true;try{await loadModels()}finally{button.disabled=false}});
   $("exportChat").addEventListener("click",()=>{
     const c=current();if(!c||!c.messages.length){alert("لا توجد رسائل للتصدير.");return}
@@ -807,7 +870,7 @@ dialog{border-radius:24px;padding:18px}
     c.title=title.trim().slice(0,100);save();setStatus("تم تغيير اسم المحادثة.");
   });
   $("backupExport").addEventListener("click",()=>{
-    const payload={format:"my-ai-chat-backup",version:1,exportedAt:new Date().toISOString(),chats:chats.filter(c=>Array.isArray(c.messages)&&c.messages.length).map(c=>({id:String(c.id),title:String(c.title||"محادثة"),messages:c.messages.filter(m=>m.role==="user"||m.role==="assistant").map(m=>({role:m.role,content:String(m.content??"")}))}))};
+    const payload={format:"my-ai-chat-backup",version:1,exportedAt:new Date().toISOString(),chats:chats.filter(c=>Array.isArray(c.messages)&&c.messages.length).map(c=>({id:String(c.id),title:String(c.title||"محادثة"),project:typeof c.project==="string"?c.project:"",messages:c.messages.filter(m=>m.role==="user"||m.role==="assistant").map(m=>({role:m.role,content:String(m.content??"")}))}))};
     if(!payload.chats.length){$("backupStatus").textContent="لا توجد محادثات للتصدير.";return}
     if(!confirm("النسخة تحتوي على نصوص محادثاتك دون تشفير. هل تريد تنزيلها؟"))return;
     const url=URL.createObjectURL(new Blob([JSON.stringify(payload,null,2)],{type:"application/json"}));
@@ -832,7 +895,7 @@ dialog{border-radius:24px;padding:18px}
           return {role:m.role,content:m.content};
         });
         if(known.has(c.id)||!messages.length)continue;
-        additions.push({id:c.id,title:c.title.slice(0,100)||"محادثة",messages});known.add(c.id);
+        additions.push({id:c.id,title:c.title.slice(0,100)||"محادثة",project:typeof c.project==="string"?c.project.slice(0,60):"",messages});known.add(c.id);
       }
       if(!additions.length){status.textContent="لا توجد محادثات جديدة؛ تم تجاوز المعرّفات المكررة.";return}
       if(busy)throw new Error("أنه الطلب الحالي قبل الاستيراد.");
@@ -867,7 +930,7 @@ dialog{border-radius:24px;padding:18px}
     addMessage("user",userText+(hasImages?"\n[صور مرفقة]":""));
     $("prompt").value="";$("prompt").style.height="auto";pendingImages=[];renderImagePreview();
     const chat=current();
-    const request={chatId:chat.id,model:selectedModel,webSearch:webSearchEnabled,hasImages,images,userText,messages:chat.messages.map(m=>({role:m.role,content:m.content}))};
+    const request={chatId:chat.id,model:chooseModel(userText),webSearch:webSearchEnabled,hasImages,images,userText,preferences:{...preferences},messages:chat.messages.map(m=>({role:m.role,content:m.content}))};
     await runRequest(request);
   }
   function showLiveReply(){
@@ -933,7 +996,12 @@ dialog{border-radius:24px;padding:18px}
       const context="التاريخ والوقت الحاليان في السعودية: "+currentDate+"، الساعة "+currentTime+" (Asia/Riyadh). إذا سأل المستخدم عن التاريخ أو الوقت فأجب بهذه المعلومة.";
       const last=messages[messages.length-1];
       if(request.hasImages)last.content=[{type:"text",text:context+"\n\n"+request.userText},...request.images.map(img=>({type:"image_url",image_url:{url:img.data}}))];
-      else last.content=context+"\n\n"+last.content;
+      else {
+        const p=request.preferences||{};
+        const style={brief:"استخدم إجابة مختصرة ومباشرة.",detailed:"اشرح بالتفصيل عند الحاجة."}[p.style]||"";
+        const language={ar:"أجب بالعربية.",en:"Answer in English."}[p.language]||"";
+        last.content=context+"\n"+style+" "+language+"\n\n"+last.content;
+      }
       const response=await fetch(API_URL,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({messages:request.webSearch?[{role:"user",content:context+"\n\n"+request.userText}]:messages,model:request.model,webSearch:request.webSearch===true,stream:!request.webSearch}),signal:controller.signal});
       let answer;
       if(response.ok&&(response.headers.get("Content-Type")||"").includes("text/event-stream")){
@@ -953,7 +1021,7 @@ dialog{border-radius:24px;padding:18px}
       if(typeof answer!=="string"||!answer.trim())throw new Error("وصل رد فارغ من المزوّد.");
       const target=chats.find(c=>c.id===request.chatId);
       if(target){target.messages.push({role:"assistant",content:answer.trim()});save();if(activeId===target.id)render()}
-      const seconds=((performance.now()-started)/1000).toFixed(1);
+      const seconds=((performance.now()-started)/1000).toFixed(1);$("monitorLatency").textContent="آخر إجابة: "+seconds+" ثانية.";
       setStatus("تم الرد · "+seconds+" ث · "+(request.webSearch?"بحث Groq":request.hasImages?"Groq Qwen":request.model));
     }catch(err){
       liveReply=null;if(activeId===request.chatId)render();

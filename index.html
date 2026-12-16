@@ -338,7 +338,7 @@ dialog{border-radius:24px;padding:18px}
 </div>
 <dialog id="pairDialog" style="width:min(94vw,440px);padding:22px;border:1px solid var(--line);border-radius:20px;background:var(--panel);color:var(--text)" aria-labelledby="pairTitle">
 <h2 id="pairTitle">اعتماد هذا المتصفح</h2>
-<p id="pairInfo" role="status">فعّل الدخول التلقائي على آيفونك الشخصي فقط. استخدم سفاري العادي. اعتماد هذا المتصفح يلغي اعتماد المتصفح السابق.</p>
+<p id="pairInfo" role="status">فعّل الدخول التلقائي على آيفونك الشخصي فقط. استخدم سفاري العادي. يبقى آخر متصفحين اعتمدتهما مسجّلين. إذا فتحت الرابط داخل تطبيق آخر، انسخ الرابط الأصلي والصقه في سفاري قبل التأكيد.</p>
 <button type="button" class="primary" style="width:100%;min-height:48px" id="pairConfirm">اعتماد هذا الآيفون</button>
 <button type="button" id="pairCancel" style="width:100%;margin-top:10px">إلغاء</button></dialog>
 <dialog id="accessDialog"><div class="settings-head"><h2>دخول المالك</h2><button id="closeAccess" class="iconbtn" aria-label="إغلاق">×</button></div><div class="option-card"><p id="accessDialogInfo">هذا المتصفح غير معتمد. أدخل رمز المالك للدخول في هذه الجلسة.</p><label for="accessPassword">رمز الدخول</label><input id="accessPassword" type="password" maxlength="512" autocomplete="off" placeholder="رمز الدخول الخاص بك"><button id="loginAccess" type="button" class="primary">دخول</button><p id="accessResult" role="status"></p></div></dialog>
@@ -1388,7 +1388,20 @@ dialog{border-radius:24px;padding:18px}
   async function startOwner(){
     $("openAccess").disabled=$("logoutAccess").disabled=true;
     try{
-      if(invite){$("pairDialog").showModal();return}
+      if(invite){
+        try{
+          const saved=await readOwner();
+          if(isBrowserToken(saved)){
+            accessToken=saved;
+            const state=await refreshAccess();
+            if(state?.authenticated){
+              invite="";setStatus("هذا المتصفح معتمد بالفعل. انسخ رابط الاعتماد الأصلي وافتحه في سفاري.");loadModels();loadImageModels();return
+            }
+            accessToken="";
+          }
+        }catch{accessToken=""}
+        $("pairDialog").showModal();return
+      }
       try{accessToken=await readOwner();if(accessToken&&!isBrowserToken(accessToken)){await ownerStore("clear");accessToken=""}}catch{
         accessToken="";setStatus("تعذر قراءة بيانات هذا المتصفح. أعد تحميل الصفحة أو ادخل من الإعدادات.");return
       }

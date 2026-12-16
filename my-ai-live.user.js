@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         MY AI Live • مرشد Safari
 // @namespace    my-ai-studio
-// @version      1.0.0
-// @description  مرشد اختياري لأزرار الموقع المقترن فقط
+// @version      1.1.0
+// @description  مرشد اختياري لموقع واحد أو كل مواقع HTTPS
 // @match        https://*/*
 // @noframes
 // @run-at       document-end
@@ -21,14 +21,14 @@ if(location.origin==="https://mjeed279.github.io"&&/^\/my-ai-chat\/(index\.html)
   if(!e.isTrusted||e.target.id!=="liveBind")return;
   const box=e.target,secret=box.dataset.key,host=box.dataset.host,expires=Number(box.dataset.expires);
   if(!/^live1_[a-f0-9]{64}$/.test(secret)||!host||!(expires>Date.now()))return;
-  try{await GM.setValue(key,JSON.stringify({secret,host,expires}));box.textContent="تم الاقتران · افتح "+host+" وحدّث الصفحة";box.disabled=true;delete box.dataset.key}
+  try{await GM.setValue(key,JSON.stringify({secret,host,expires}));box.textContent=host==="*"?"تم الاقتران · افتح أي موقع HTTPS أو حدّثه":"تم الاقتران · افتح "+host+" وحدّث الصفحة";box.disabled=true;delete box.dataset.key}
   catch{box.textContent="تعذر الحفظ في Userscripts"}
  },true);
  return;
 }
 let session;
 try{session=JSON.parse(await GM.getValue(key,"null"))}catch{return}
-if(!session||session.host!==location.hostname||session.expires<Date.now())return;
+if(!session||(session.host!=="*"&&session.host!==location.hostname)||!(session.expires>Date.now()))return;
 const root=document.createElement("div");
 root.style.cssText="position:fixed!important;bottom:max(14px,env(safe-area-inset-bottom))!important;left:10px!important;z-index:2147483646!important;direction:rtl!important";
 const tree=root.attachShadow({mode:"closed"});
@@ -67,9 +67,9 @@ function scan(){
 function pause(){clearTimeout(timer);left=0;el("auto").checked=false}
 function stop(){ended=true;epoch++;pause();window.speechSynthesis?.cancel();root.remove();document.removeEventListener("click",follow,true)}
 el("open").onclick=e=>{if(!e.isTrusted)return;panel.hidden=false;el("open").hidden=true;scan()};
-el("hide").onclick=()=>{pause();panel.hidden=true;el("open").hidden=false};
+el("hide").onclick=()=>{epoch++;pause();panel.hidden=true;el("open").hidden=false};
 el("scan").onclick=scan;
-el("auto").onchange=()=>{if(el("auto").checked){left=5;result("ستُرسل أسماء الأزرار بعد كل نقرة. التصغير يوقف المتابعة.")}else pause()};
+el("auto").onchange=e=>{if(!e.isTrusted)return pause();if(el("auto").checked){left=5;result("ستُرسل أسماء الأزرار بعد كل نقرة. التصغير يوقف المتابعة.")}else pause()};
 el("stop").onclick=async()=>{stop();await GM.setValue(key,"null")};
 el("hear").onclick=()=>speak(previous);
 el("mark").onclick=()=>{
@@ -93,7 +93,10 @@ async function ask(){
  const goal=el("goal").value.trim();if(!goal||!labels.length)return result("اكتب هدفك وحدّث العناصر.");
  const ticket=epoch;busy=true;result("أراجع الخطوة…");
  try{
-  const answer=await request({goal,previous,labels:labels.map(x=>x.name).join(" · "),host:location.hostname});
+  const active=JSON.parse(await GM.getValue(key,"null"));
+  if(!active||active.secret!==session.secret||Date.now()>=session.expires)return stop();
+  if(ended||document.hidden||epoch!==ticket||panel.hidden||confidential())return;
+  const answer=await request({goal,previous,labels:labels.map(x=>x.name).join(" · "),host:session.host});
   if(ended||document.hidden||epoch!==ticket||panel.hidden)return;
   previous=answer;result(answer);speak(answer);
  }catch(err){pause();result(err.message)}finally{busy=false}

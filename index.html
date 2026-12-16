@@ -359,11 +359,12 @@ dialog{border-radius:24px;padding:18px}
   <p role="status" id="lvState"></p>
  </div>
  <details class="option-card" open><summary>١ · مرافق Safari</summary>
-  <p>يقرأ أسماء الأزرار والروابط الظاهرة على الموقع الذي تختاره. يعرضها قبل الإرسال إلى Groq ثم ينطق خطوة واحدة. بعض الصفحات لا تسمح بالقراءة.</p>
+  <p>اضغط «مرشدي» لعرض أسماء الأزرار والروابط الظاهرة. عند طلب الإرشاد يرسل هدفك والأسماء والرد السابق إلى Groq وينطق الخطوة التالية. بعض الصفحات لا تسمح بالقراءة.</p>
   <ol><li>ثبّت <a href="https://apps.apple.com/sa/app/userscripts/id1463298887" target="_blank" rel="noopener">Userscripts</a> وافتحه واختر مجلد السكربتات.</li>
-  <li><a download="my-ai-live.user.js" href="./my-ai-live.user.js">نزّل ملف المرشد</a> واحفظه في نفس المجلد بصيغة ‎.user.js.</li>
-  <li>فعّل الإضافة في إعدادات Safari واسمح لها على موقع MY AI والموقع المطلوب فقط. حدّث هذه الصفحة.</li></ol>
-  <label for="lvHost">اسم الموقع كما في شريط العنوان</label><input id="lvHost" type="url" value="www.kaggle.com" dir="ltr" autocomplete="off" autocapitalize="none">
+  <li><a download="my-ai-live.user.js" href="./my-ai-live.user.js?v=1.1.0">نزّل ملف المرشد</a> واحفظه في نفس المجلد بصيغة ‎.user.js.</li>
+  <li>فعّل الإضافة في إعدادات Safari واسمح لها على كل المواقع أو على MY AI والموقع الذي تختاره. حدّث هذه الصفحة.</li></ol>
+  <label><input type="checkbox" id="lvAll" checked> كل مواقع HTTPS في جلسة واحدة</label>
+  <div id="lvSingle" hidden><label for="lvHost">اسم الموقع كما في شريط العنوان</label><input id="lvHost" type="url" value="www.kaggle.com" dir="ltr" autocomplete="off" autocapitalize="none"></div>
   <button class="primary" id="lvPair">تجهيز اقتران لمدة ٢٠ دقيقة</button>
   <button id="liveBind" hidden>تأكيد الربط عبر Userscripts</button>
   <p id="lvPairInfo" role="status"></p>
@@ -1769,14 +1770,16 @@ dialog{border-radius:24px;padding:18px}
     L("Quiet").onclick=()=>{quiet();L("Voice").checked=false};
     L("Replay").onclick=()=>speak(previous);
     L("Side").onclick=()=>{closeSidebar();openSettings("live")};
+    L("All").onchange=()=>{L("Single").hidden=L("All").checked;++sessionSeq;$("liveBind").hidden=true;delete $("liveBind").dataset.key;L("PairInfo").textContent=""};
     L("Pair").onclick=guard(async()=>{
       const seq=++sessionSeq;
       let host=L("Host").value.trim().toLowerCase().replace(/^https:\/\//,"").split("/")[0];
-      if(!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(host))return note("اكتب اسم نطاق صحيحًا.");
+      if(L("All").checked)host="*";
+      else if(!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(host))return note("اكتب اسم نطاق صحيحًا.");
       const d=await api("issue",{kind:"page",host});if(seq!==sessionSeq)return;
       const b=$("liveBind");Object.assign(b.dataset,{host:d.host,key:d.secret,expires:String(d.expires)});
       b.hidden=b.disabled=false;b.textContent="تأكيد الربط عبر Userscripts";
-      L("PairInfo").textContent="اضغط تأكيد الربط لهذا الموقع فقط · "+host;
+      L("PairInfo").textContent=host==="*"?"أكّد الربط لكل مواقع HTTPS باستخدام المرشد 1.1.0 أو أحدث.":"اضغط تأكيد الربط لهذا الموقع فقط · "+host;
       setTimeout(()=>{if(b.dataset.expires===String(d.expires)){delete b.dataset.key;b.hidden=true;L("PairInfo").textContent="انتهت مهلة الاقتران."}},1200000);
     });
     $("liveBind").onclick=()=>setTimeout(()=>{if(!$("liveBind").disabled)L("PairInfo").textContent="لم تستجب الإضافة. تأكد من حفظ الملف وتفعيل Userscripts والسماح لهذا الموقع، ثم حدّث الصفحة."},1800);

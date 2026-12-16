@@ -8,7 +8,7 @@ permissions:
   contents: read
 jobs:
   context:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v4
@@ -45,7 +45,7 @@ jobs:
           find bundle/guides -type f | wc -l
           test "$(find bundle/guides -type f | wc -l)" -eq 35
   acceptance:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 6
     steps:
       - uses: actions/checkout@v4
@@ -61,3 +61,35 @@ jobs:
           python -m pip install playwright==1.51.0
           python -m playwright install chromium
           python tests/engineering_mobile.py
+
+  planning:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Prepare BMAD planning skills for the project
+        run: |
+          mkdir planning-kit
+          cp -R openspec planning-kit/
+          cd planning-kit
+          npx --yes bmad-method@7 install -m method -t claude-code -y
+          test -d .claude
+      - name: Generate a Gitingest digest from public project files
+        run: |
+          python -m pip install gitingest==0.3.1
+          mkdir source
+          cp index.html source/
+          cp -r openspec source/
+          gitingest source -o planning-kit/digest.txt
+          test -s planning-kit/digest.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: planning-kit
+          path: planning-kit/
+          include-hidden-files: true
+          retention-days: 3

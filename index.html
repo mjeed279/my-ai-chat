@@ -262,6 +262,18 @@ dialog{border-radius:24px;padding:18px}
 #pythonOutput{white-space:pre-wrap;overflow-wrap:anywhere;max-height:40dvh;overflow:auto;background:var(--code);padding:12px;border-radius:12px}
 #voiceMode{font-size:11px;min-height:34px;padding:5px 10px;border-radius:999px}
 #voiceMode[aria-pressed="true"]{background:var(--user);border-color:var(--accent);color:var(--accent)}
+#panel-agents{overflow-wrap:anywhere}
+#panel-agents textarea,#panel-agents select{width:100%;display:block;box-sizing:border-box;margin:8px 0;color:var(--text);background:var(--field);font-size:16px}
+#panel-agents label{display:block;font-size:14px}
+#panel-agents input{width:auto;vertical-align:middle;accent-color:#6389fa}
+#panel-agents p{line-height:1.75;margin:7px 0}
+.teamChecks{display:grid;grid-template-columns:1fr 1fr;gap:3px}
+.teamActions{display:flex;gap:6px;flex-wrap:wrap;margin:10px 0}
+#teamStart{width:100%;margin-top:6px}
+#teamResults details{border-top:1px solid var(--line);padding:12px 0}
+#teamResults summary{cursor:pointer;font-weight:600}
+#teamResults pre{font:inherit;font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;max-height:50dvh;overflow:auto}
+#panel-agents [hidden]{display:none!important}
 </style>
 </head>
 <body>
@@ -298,11 +310,41 @@ dialog{border-radius:24px;padding:18px}
   <div class="settings-head"><h2>الإعدادات</h2><button id="closeSettings" class="iconbtn" aria-label="إغلاق">×</button></div>
   <div class="settings-tabs">
     <button class="active" data-tab="general">عام</button>
-    <button data-tab="colab">Google Colab</button>
+    <button data-tab="agents">فريق الوكلاء</button><button data-tab="colab">Google Colab</button>
     <button data-tab="models">النماذج</button>
     <button data-tab="memory">الذاكرة السحابية</button><button data-tab="personal">التخصيص</button><button data-tab="monitor">حالة النظام</button>
   </div>
-  <section class="settings-panel active" id="panel-general"><div class="option-card"><strong>مظهر التطبيق</strong><p>اختر المظهر الذي يناسبك.</p><button id="themeToggle" type="button" style="width:100%;margin-top:10px">تبديل المظهر</button></div>
+  <section class="settings-panel" id="panel-agents">
+ <div class="option-card">
+  <strong>فريق المهام</strong>
+  <p>اكتب طلبك وتابع مراحل العمل. تُحفظ النتائج مشفّرة في D1 برمز المالك. صدّرها قبل تغييره. تجنّب إدخال الأسرار.</p>
+  <textarea id="teamText" rows="4" maxlength="4000" aria-label="وصف المهمة" placeholder="وش تبي الفريق ينجز؟" dir="auto"></textarea>
+  <label>نموذج التنفيذ<select id="teamEngine"><option value="cf">Qwen Coder · Workers AI</option><option value="groq">Qwen · Groq</option></select></label>
+  <div class="teamChecks">
+   <label><input id="teamPlan" type="checkbox"> المدير</label>
+   <label><input type="checkbox" checked disabled> المبرمج</label>
+   <label><input id="teamWeb" type="checkbox"> باحث الويب</label>
+   <label><input id="teamReview" type="checkbox" checked> المراجع</label>
+   <label><input id="teamTest" type="checkbox"> المختبر</label>
+   <label><input id="teamMemory" type="checkbox"> الذاكرة الشخصية</label>
+  </div>
+  <p id="teamNote"></p>
+  <label><input id="teamParallel" type="checkbox"> البحث والتنفيذ بالتوازي</label>
+  <p>البحث يرسل نص المهمة إلى Groq. عند التوازي يدمج المراجع البحث مع الحل.</p>
+  <label><input id="teamAuto" type="checkbox" checked> متابعة المراحل تلقائيًا والصفحة مفتوحة</label>
+  <label>حد الطلبات للمهمة مع المحاولات <select id="teamLimit"></select></label>
+  <p id="teamEstimate"></p>
+  <button id="teamStart" class="primary">بدء مهمة</button>
+ </div>
+ <div class="option-card">
+  <strong>سجل المهام</strong>
+  <select id="teamHistory" aria-label="آخر 50 مهمة"><option value="">اختر مهمة محفوظة</option></select>
+  <div class="teamActions"><button id="teamReload">تحديث السجل</button><button id="teamNext" hidden>استئناف</button><button id="teamPause" hidden>توقف بعد المرحلة</button><button id="teamDelete" hidden>حذف</button></div>
+  <p id="teamStatus" role="status"></p>
+  <div id="teamResults"></div>
+ </div>
+</section>
+<section class="settings-panel active" id="panel-general"><div class="option-card"><strong>مظهر التطبيق</strong><p>اختر المظهر الذي يناسبك.</p><button id="themeToggle" type="button" style="width:100%;margin-top:10px">تبديل المظهر</button></div>
     <div class="option-card"><strong>تجربة MY AI</strong><p>واجهة عربية، محادثات محفوظة على هذا الجهاز، وإمكانية إرفاق الصور.</p></div>
     <div class="option-card"><strong>حفظ المحادثات</strong><p>تُحفظ محادثاتك في متصفح Safari على هذا الجهاز. لن تظهر تلقائيًا على جهاز آخر.</p></div>
     <div class="option-card"><strong>إدارة المحادثات</strong><p>افتح محادثاتك السابقة أو أنشئ محادثة جديدة أو احذف محادثة محددة.</p></div>
@@ -1509,6 +1551,131 @@ dialog{border-radius:24px;padding:18px}
   $("prompt").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();send()}});
   $("prompt").addEventListener("input",()=>{$("prompt").style.height="auto";$("prompt").style.height=Math.min($("prompt").scrollHeight,150)+"px"});
   if(!current())makeChat();else render();
+  // Agent controls share the application's owner session, never a provider key.
+  (()=>{
+    const el=id=>$("team"+id);
+    const labels={plan:"المدير",memory:"مسؤول الذاكرة",research:"باحث الويب",build:"المبرمج",review:"المراجع",test:"المختبر"};
+    const status=t=>el("Status").textContent=t;
+    const prefs=["Plan","Web","Review","Test","Parallel","Limit","Engine","Auto"];
+    const on=n=>el(n).checked;
+    for(let i=1;i<=8;i++)el("Limit").add(new Option(String(i),String(i)));
+    el("Limit").value="6";
+    let job=null,busyTeam=false,paused=false,epoch=0;
+    function estimate(){
+      const count=1+["Plan","Web","Review","Test"].filter(on).length;
+      el("Parallel").disabled=!on("Web")||!on("Review");
+      if(el("Parallel").disabled)el("Parallel").checked=false;
+      el("Estimate").textContent="أدوار نشطة: "+(count+Number(on("Memory")))+" · طلبات متوقعة: "+count+" من 30 يوميًا. تنطبق حصص المزود أيضًا.";
+      el("Note").textContent=on("Memory")?"تُرفق ملاحظات التخصيص بالمهمة وتُرسل لنموذج التنفيذ. لا تُرسل للباحث.":"";
+      el("Start").disabled=busyTeam||count>+el("Limit").value;
+      if(count>+el("Limit").value)el("Estimate").textContent+=" ارفع الحد أو قلّل الأدوار.";
+    }
+    for(const n of prefs){
+      const k="studio.agent."+n,attr=el(n).type==="checkbox"?"checked":"value";
+      const v=localStorage.getItem(k);
+      if(v!==null)el(n)[attr]=attr==="checked"?v==="true":v;
+      el(n).onchange=()=>{estimate();localStorage.setItem(k,el(n)[attr])};
+    }
+    el("Memory").onchange=estimate;
+    estimate();
+    const api=async(action,data={})=>{
+      const ticket=epoch;
+      const res=await apiFetch(new URL("/api/agents",API_URL),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action,...data}),signal:AbortSignal.timeout(155000)});
+      const result=await res.json();
+      if(ticket!==epoch)throw Error("انتهت الجلسة.");
+      if(!res.ok)throw Error(result.error||"تعذر تحميل المهمة.");
+      return result;
+    };
+    function controls(){
+      const pending=job?.steps.some(k=>!job.out[k]);
+      el("Pause").hidden=!busyTeam||paused;
+      el("Next").hidden=busyTeam||!pending||job.running||job.used>=job.limit;
+      el("Delete").hidden=!job||busyTeam;
+      el("Reload").disabled=el("History").disabled=busyTeam;
+      estimate();
+    }
+    function renderTeam(){
+      controls();
+      const box=el("Results");box.replaceChildren();
+      if(!job)return;
+      const add=(parent,tag,t)=>{const node=document.createElement(tag);node.textContent=t;parent.append(node);return node};
+      add(box,"strong",job.text);
+      add(box,"p",(job.engine==="cf"?"Workers AI":"Groq")+" · "+job.used+" / "+job.limit+" طلبات");
+      const copy=add(box,"button","نسخ سجل المهمة");
+      copy.onclick=async()=>{try{await navigator.clipboard.writeText(JSON.stringify(job,null,2));status("نُسخ السجل.")}catch{status("حدّد النص لنسخه يدويًا.")}};
+      for(const k of ["memory",...job.steps]){
+        const val=job.out[k];
+        if(k==="memory"&&!val)continue;
+        const d=add(box,"details","");
+        add(d,"summary",(val?"✓ ":job.errors[k]?"! ":"○ ")+labels[k]);
+        d.open=!!job.errors[k]||!!val&&(k==="review"||k==="build"&&!job.out.review||k==="test");
+        add(d,"pre",val||job.errors[k]||"بانتظار التنفيذ").dir="auto";
+        if(k==="test"&&val){
+          add(d,"p","هذه اختبارات مقترحة. راجع النص قبل تشغيل JavaScript في بيئة معزولة دون اتصال بالشبكة.");
+          const code=add(d,"textarea","");
+          code.dir="ltr";code.rows=5;code.maxLength=16000;code.setAttribute("aria-label","اختبار JavaScript");
+          code.value=val.match(/```(?:js|javascript)\s*\n([\s\S]*?)```/i)?.[1]||"";
+          const run=add(d,"button","تشغيل اختبار JavaScript"),out=add(d,"pre","");
+          run.onclick=()=>{if(code.value.trim()&&confirm("تشغيل الاختبار المعروض داخل المتصفح؟"))isolated(code.value,out)};
+        }
+      }
+    }
+    function isolated(code,out){
+      const frame=document.createElement("iframe");
+      frame.sandbox="allow-scripts";frame.hidden=true;
+      frame.srcdoc=`<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob:; worker-src blob:; connect-src 'none'"><script>
+      onmessage=e=>{
+        const send=x=>parent.postMessage(String(x).slice(0,4000),'*');
+        const w=new Worker(URL.createObjectURL(new Blob(["console.log=(...a)=>postMessage(a.join(' '));\\n",e.data,"\\n;postMessage('انتهى التنفيذ المتزامن')"],{type:'text/javascript'})));
+        w.onmessage=x=>send(x.data);w.onerror=x=>send(x.message||'خطأ في التنفيذ');
+      }<\/script>`;
+      function receive(e){if(e.source===frame.contentWindow&&out.textContent.length<6000)out.textContent+=String(e.data).slice(0,4000)+"\n"}
+      out.textContent="";window.addEventListener("message",receive);
+      frame.onload=()=>frame.contentWindow.postMessage(code,"*");
+      document.body.append(frame);
+      setTimeout(()=>{frame.remove();window.removeEventListener("message",receive);if(!out.textContent)out.textContent="انتهت مهلة الاختبار."},3500);
+    }
+    async function history(id){
+      const {items}=await api("list");
+      const select=el("History");select.replaceChildren(new Option("اختر مهمة محفوظة",""));
+      for(const it of items)select.add(new Option(new Date(it.stamp).toLocaleString("ar-SA")+" · "+it.id.slice(0,5),it.id));
+      select.value=id||"";
+    }
+    async function perform(fn){
+      if(busyTeam)return;
+      busyTeam=true;paused=false;controls();status("جارٍ الاتصال…");
+      try{await fn()}catch(e){status(e.message+" حدّث السجل قبل إعادة المحاولة.")}finally{busyTeam=false;controls()}
+    }
+    async function advance(){
+      while(!paused){
+        const next=job.steps.find(k=>!job.out[k]);
+        if(!next)break;
+        status("يعمل الآن · "+labels[next]+(job.parallel&&next==="research"&&!job.out.build?" + المبرمج":""));
+        job=await api("step",{id:job.id,rev:job.rev});renderTeam();
+        if(Object.keys(job.errors).length||!on("Auto"))break;
+      }
+      status(job.steps.every(k=>job.out[k])?"اكتملت المهمة.":job.used>=job.limit?"نفد حد المهمة. النتائج محفوظة.":"حُفظ التقدم. يمكنك الاستئناف.");
+    }
+    el("Start").onclick=()=>perform(async()=>{
+      const text=el("Text").value.trim(),memory=on("Memory")?personalMemory:"";
+      if(!text||engSecret(text+" "+memory))throw Error("اكتب مهمة دون مفاتيح أو أسرار.");
+      if(on("Memory")&&!memory)throw Error("أضف ملاحظة في التخصيص أو ألغِ الذاكرة.");
+      job=await api("create",{text,memory,engine:el("Engine").value,plan:on("Plan"),web:on("Web"),review:on("Review"),test:on("Test"),parallel:on("Parallel"),limit:+el("Limit").value});
+      renderTeam();await history(job.id);await advance();
+    });
+    el("Next").onclick=()=>perform(advance);
+    el("Pause").onclick=()=>{paused=true;controls();status("سيتوقف بعد المرحلة الجارية.")};
+    async function restore(id){
+      job=id?await api("get",{id}):null;renderTeam();
+      status(job?.running?"مرحلة قيد التنفيذ. حدّث السجل بعد قليل.":job?"تم تحميل المهمة.":"اختر مهمة أو ابدأ واحدة جديدة.");
+    }
+    el("History").onchange=()=>perform(()=>restore(el("History").value));
+    el("Reload").onclick=()=>perform(async()=>{await history(job?.id);await restore(el("History").value)});
+    el("Delete").onclick=()=>{if(confirm("حذف المهمة ونتائجها من السحابة؟"))perform(async()=>{await api("delete",{id:job.id});await restore("");await history()})};
+    document.querySelector('[data-tab="agents"]').addEventListener("click",()=>{if(!job&&!busyTeam)el("Reload").click()});
+    $("logoutAccess").addEventListener("click",()=>{epoch++;paused=true;job=null;el("Text").value="";el("History").replaceChildren();renderTeam();status("")});
+  })();
+
   setStatus("");
 })();
 </script>

@@ -1,0 +1,25 @@
+const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=require('fs');
+(async()=>{
+ const {call}=await import('./tests/mock.mjs');
+ const browser=await chromium.launch({args:['--no-sandbox']});
+ try{
+ const p=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+ p.on('pageerror',e=>console.error('pageerror',e.message));p.on('console',m=>{if(m.type()==='error')console.log(m.text().slice(0,120))});
+ p.on('dialog',d=>d.accept());p.setDefaultTimeout(3300);
+ await p.route('**/*',async r=>{
+ const url=r.request().url();
+ if(url.endsWith('/my-ai-chat/'))return r.fulfill({contentType:'text/html',body:fs.readFileSync('index.html')});
+ const [status,json]=url.endsWith('/api/agents')&&r.request().method()==='POST'?await call(r.request().postDataJSON()):[200,{authenticated:true,configured:true,models:[]}];
+ return r.fulfill({status,json,headers:{'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'*'}});
+ });
+ await p.goto('https://mjeed279.github.io/my-ai-chat/');
+ async function open(){await p.click('#settings');await p.click('[data-tab=agents]');await p.waitForSelector('#teamStart:enabled')}
+ await open();await p.fill('#teamText','تجربة');await p.check('#teamTest');await p.uncheck('#teamAuto');await p.click('#teamStart');await p.waitForSelector('#teamNext:visible');
+ await p.reload();await open();await p.selectOption('#teamHistory',{index:1});await p.check('#teamAuto');await p.click('#teamNext');await p.waitForSelector('#teamResults textarea');
+ await p.fill('#teamResults textarea','console.log(42)');await p.getByText('تشغيل اختبار JavaScript',{exact:true}).click();
+ await p.waitForFunction(()=>document.querySelector('#teamResults').innerText.includes('42'),null,{timeout:4000});
+ console.log(await p.locator('#teamStatus').innerText(),await p.locator('#teamResults pre').last().textContent());
+ assert(await p.evaluate(()=>document.querySelector('#settingsDialog').scrollWidth<=document.querySelector('#settingsDialog').clientWidth+1));
+ await p.click('#teamDelete');await p.waitForSelector('#teamDelete',{state:'hidden'});console.log('UI passed')
+ }finally{await browser.close()}
+})()

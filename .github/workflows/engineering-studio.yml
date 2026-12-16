@@ -59,8 +59,9 @@ jobs:
           OPENSPEC_TELEMETRY: "0"
       - run: |
           python -m pip install playwright==1.51.0
-          python -m playwright install chromium
+          python -m playwright install --with-deps chromium webkit
           python tests/engineering_mobile.py
+          ENGINE=webkit python tests/engineering_mobile.py
 
   planning:
     runs-on: ubuntu-24.04

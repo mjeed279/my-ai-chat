@@ -47,4 +47,58 @@ with sync_playwright() as w:
  p.evaluate("document.querySelector('#newChat').click()")
  send();assert len(req)==2 and 'Impeccable' not in req[-1]['messages'][-1]['content'] and 'mobile' not in req[-1]['messages'][-1]['content']
  assert not errors,errors
- print('PASS')
+ print('PASS') # Separate browser profiles and a one-use synthetic enrollment, never live secrets
+ enrolled={'token':None,'used':False,'offline':False}
+ def profile():
+  ctx=b.new_context(viewport={'width':390,'height':844},is_mobile=True,has_touch=True)
+  def mock(r):
+   url=r.request.url
+   headers={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'Authorization,Content-Type','Access-Control-Allow-Methods':'GET,POST,OPTIONS'}
+   if url.startswith('https://example.org/'):return r.fulfill(path='index.html',content_type='text/html')
+   if r.request.method=='OPTIONS':return r.fulfill(status=204,headers=headers)
+   auth=enrolled['token'] and r.request.headers.get('authorization')=='Bearer '+enrolled['token']
+   if url.endswith('/pair'):
+    body=r.request.post_data_json
+    if enrolled['used'] or body['invite']!='a'*64:return r.fulfill(status=403,json={},headers=headers)
+    enrolled.update(token=body['device'],used=True)
+    return r.fulfill(json={'paired':True},headers=headers)
+   if url.endswith('/forget') and auth:enrolled['token']=None
+   if url.endswith('/access/status') and enrolled['offline']:return r.fulfill(status=503,json={},headers=headers)
+   return r.fulfill(json={'configured':True,'authenticated':bool(auth),'models':[]},headers=headers)
+  ctx.route('**/*',mock)
+  return ctx
+ def visit(ctx,pair=False):
+  page=ctx.new_page()
+  page.on('pageerror',lambda e:errors.append(str(e)))
+  page.set_default_timeout(7000)
+  page.goto('https://example.org/'+('#trust='+'a'*64 if pair else ''))
+  return page
+ ctx=profile()
+ a=visit(ctx,True)
+ a.click('#pairConfirm')
+ a.wait_for_function("document.querySelector('#accessState').textContent.includes('تم تسجيل')")
+ assert '#' not in a.url
+ a.close()
+ a=visit(ctx)
+ a.wait_for_function("document.querySelector('#accessState').textContent.includes('تم تسجيل')")
+ assert not a.locator('#accessDialog').is_visible()
+ z=visit(profile())
+ z.wait_for_selector('#accessDialog')
+ z.close()
+ z=visit(profile(),True)
+ z.click('#pairConfirm')
+ z.wait_for_function("document.querySelector('#pairInfo').textContent.includes('مستخدم')")
+ z.close()
+ enrolled['offline']=True
+ a.reload()
+ a.wait_for_function("document.querySelector('#status').textContent.includes('تعذر الاتصال')")
+ assert not a.locator('#accessDialog').is_visible()
+ enrolled['offline']=False
+ a.reload()
+ a.wait_for_function("document.querySelector('#accessState').textContent.includes('تم تسجيل')")
+ a.evaluate("document.querySelector('#logoutAccess').click()")
+ a.wait_for_function("document.querySelector('#accessState').textContent.includes('سجّل')")
+ a.reload()
+ a.wait_for_selector('#accessDialog')
+ assert enrolled['token'] is None and not errors,errors
+ print('PASS device pairing',engine)

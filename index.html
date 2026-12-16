@@ -304,7 +304,12 @@ dialog{border-radius:24px;padding:18px}
   <div id="documentPreview" hidden></div><div class="composer-tools"><button id="engOpen" type="button">البرمجة</button><button id="documentAttach" type="button" title="إرفاق ملف نصي">ملف +</button><input id="documentInput" type="file" accept=".txt,.md,.csv,.tsv,.json,.log,.pdf,.docx,.xlsx,.xls,text/plain,text/csv,application/json,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden><button id="voiceInput" type="button" hidden>🎙 صوت</button><button id="voiceMode" type="button" aria-pressed="false" hidden>وضع المحادثة الصوتية</button><button id="webSearchToggle" type="button" aria-pressed="false" title="بحث بالويب عبر Groq"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg> بحث بالويب</button><span id="searchNote" hidden>Groq · 20 محاولة يوميًا للموقع</span></div>
   <div class="hint">MY AI · قد تختلف دقة الإجابات حسب النموذج</div>
 </div>
-<dialog id="accessDialog"><div class="settings-head"><h2>دخول المالك</h2><button id="closeAccess" class="iconbtn" aria-label="إغلاق">×</button></div><div class="option-card"><p id="accessDialogInfo">أدخل رمز المالك. اختر التذكّر على جوالك الشخصي فقط. أي شخص يستخدم هذا المتصفح يقدر يدخل بعدها.</p><label for="accessPassword">رمز الدخول</label><input id="accessPassword" type="password" maxlength="512" autocomplete="off" placeholder="رمز الدخول الخاص بك"><label style="display:flex;align-items:center;gap:10px;margin:16px 0"><input type="checkbox" id="rememberOwner" style="width:21px;height:21px;accent-color:#179b85">تذكّرني على هذا الجهاز</label><button id="loginAccess" type="button" class="primary">دخول</button><p id="accessResult" role="status"></p></div></dialog>
+<dialog id="pairDialog" style="width:min(94vw,440px);padding:22px;border:1px solid var(--line);border-radius:20px;background:var(--panel);color:var(--text)" aria-labelledby="pairTitle">
+<h2 id="pairTitle">اعتماد هذا المتصفح</h2>
+<p id="pairInfo" role="status">فعّل الدخول التلقائي على آيفونك الشخصي فقط. استخدم سفاري العادي. اعتماد هذا المتصفح يلغي اعتماد المتصفح السابق.</p>
+<button type="button" class="primary" style="width:100%;min-height:48px" id="pairConfirm">اعتماد هذا الآيفون</button>
+<button type="button" id="pairCancel" style="width:100%;margin-top:10px">إلغاء</button></dialog>
+<dialog id="accessDialog"><div class="settings-head"><h2>دخول المالك</h2><button id="closeAccess" class="iconbtn" aria-label="إغلاق">×</button></div><div class="option-card"><p id="accessDialogInfo">هذا المتصفح غير معتمد. أدخل رمز المالك للدخول في هذه الجلسة.</p><label for="accessPassword">رمز الدخول</label><input id="accessPassword" type="password" maxlength="512" autocomplete="off" placeholder="رمز الدخول الخاص بك"><button id="loginAccess" type="button" class="primary">دخول</button><p id="accessResult" role="status"></p></div></dialog>
 <dialog id="pythonDialog"><div class="settings-head"><h2>مختبر Python</h2><button id="closePython" class="iconbtn" aria-label="إغلاق">×</button></div><div class="option-card"><p>يُنفّذ الكود المدخل بعد تأكيدك في جلسة Colab CPU المرتبطة. راجع الكود أولًا؛ لا تلصق كودًا لا تثق به.</p><label for="pythonCode">Python</label><textarea id="pythonCode" rows="8" maxlength="8000" spellcheck="false" dir="ltr">print("Hello, MY AI!")</textarea><button id="runPython" class="primary" type="button">تشغيل الكود</button><button id="copyPythonOutput" type="button">نسخ الناتج</button><pre id="pythonOutput" dir="auto" aria-live="polite"></pre></div></dialog>
 <dialog id="settingsDialog">
   <div class="settings-head"><h2>الإعدادات</h2><button id="closeSettings" class="iconbtn" aria-label="إغلاق">×</button></div>
@@ -1220,25 +1225,61 @@ dialog{border-radius:24px;padding:18px}
     const data=await crypto.subtle.encrypt({name:"AES-GCM",iv},key,new TextEncoder().encode(token));
     await ownerStore("save",{key,iv,data});
   }
+  let invite=location.hash.match(/^#trust=([0-9a-f]{64})$/)?.[1]||"";
+  if(invite)window.history.replaceState(null,"",location.pathname+location.search);
+  const isBrowserToken=t=>/^browser1_[a-f0-9]{64}$/.test(t);
+  async function readOwner(){
+    const item=await ownerStore("read");
+    return item?new TextDecoder().decode(await crypto.subtle.decrypt({name:"AES-GCM",iv:item.iv},item.key,item.data)):"";
+  }
   async function startOwner(){
     $("openAccess").disabled=$("logoutAccess").disabled=true;
     try{
-      try{
-        const item=await ownerStore("read");
-        if(item)accessToken=new TextDecoder().decode(await crypto.subtle.decrypt({name:"AES-GCM",iv:item.iv},item.key,item.data));
-      }catch{accessToken=""}
-      const state=await refreshAccess();
-      if(!state){accessToken="";openAccessDialog();$("accessResult").textContent="تعذر الاتصال. أعد تحميل الصفحة للمحاولة مرة ثانية.";return}
+      if(invite){$("pairDialog").showModal();return}
+      try{accessToken=await readOwner();if(accessToken&&!isBrowserToken(accessToken)){await ownerStore("clear");accessToken=""}}catch{
+        accessToken="";setStatus("تعذر قراءة بيانات هذا المتصفح. أعد تحميل الصفحة أو ادخل من الإعدادات.");return
+      }
+      let state=await refreshAccess();
+      if(!state){await new Promise(resolve=>setTimeout(resolve,900));state=await refreshAccess()}
+      if(!state){accessToken="";setStatus("تعذر الاتصال. بيانات الدخول محفوظة، أعد تحميل الصفحة عند عودة الاتصال.");return}
       if(!state.authenticated){
-        if(accessToken)await ownerStore("clear").catch(()=>{});
         accessToken="";
         if(state.configured){openAccessDialog();return}
       }
       loadModels();loadImageModels();
     }finally{$("openAccess").disabled=$("logoutAccess").disabled=false}
   }
+  let pairing=false;
+  $("pairDialog").oncancel=e=>{e.preventDefault();if(!pairing)$("pairCancel").click()};
+  $("pairCancel").onclick=()=>{if(pairing)return;invite="";$("pairDialog").close();startOwner()};
+  $("pairConfirm").onclick=async()=>{
+    if(!invite||pairing)return;
+    pairing=true;$("pairCancel").disabled=$("pairConfirm").disabled=true;
+    $("pairInfo").textContent="جارٍ التحقق من حفظ الاعتماد…";
+    let previous,device;
+    try{
+      previous=await ownerStore("read");
+      device="browser1_"+Array.from(crypto.getRandomValues(new Uint8Array(32)),v=>v.toString(16).padStart(2,"0")).join("");
+      await rememberOwner(device);
+      if(await readOwner()!==device)throw Error();
+    }catch{
+      $("pairInfo").textContent="تعذر حفظ الاعتماد. افتح رابط الاعتماد في سفاري العادي مع السماح ببيانات الموقع.";
+      pairing=false;$("pairCancel").disabled=$("pairConfirm").disabled=false;return
+    }
+    try{
+      const response=await apiFetch(API_URL.replace("/api/chat","/api/access/pair"),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({invite,device}),signal:AbortSignal.timeout(15000)});
+      if(!response.ok){
+        if(previous)await ownerStore("save",previous);else await ownerStore("clear");
+        $("pairInfo").textContent=response.status===403?"الرابط مستخدم أو منتهي. افتح الرابط العادي إذا سبق اعتمادك.":"تعذر الاعتماد. حاول مرة ثانية.";
+        return
+      }
+      invite="";accessToken=device;$("pairDialog").close();
+      setStatus("تم اعتماد هذا المتصفح للدخول التلقائي.");refreshAccess();loadModels();loadImageModels();
+    }catch{
+      $("pairInfo").textContent="انقطع الاتصال. افتح الموقع العادي للتحقق من الاعتماد قبل إعادة المحاولة.";
+    }finally{pairing=false;$("pairCancel").disabled=$("pairConfirm").disabled=false}
+  };
   function openAccessDialog(){
-    $("rememberOwner").checked=false;
     if($("settingsDialog").open)$("settingsDialog").close();
     $("accessResult").textContent="";$("accessPassword").value="";
     if(!$("accessDialog").open)$("accessDialog").showModal();
@@ -1246,7 +1287,7 @@ dialog{border-radius:24px;padding:18px}
   $("openAccess").addEventListener("click",openAccessDialog);
   $("closeAccess").addEventListener("click",()=>{$("accessPassword").value="";$("accessDialog").close()});
   $("loginAccess").addEventListener("click",async()=>{
-    const remember=$("rememberOwner").checked;const token=$("accessPassword").value.trim();$("accessPassword").value="";
+    const token=$("accessPassword").value.trim();$("accessPassword").value="";
     if(!token){$("accessResult").textContent="أدخل رمز الدخول.";return}
     const b=$("loginAccess");b.disabled=true;accessToken=token;
     try{
@@ -1254,13 +1295,15 @@ dialog{border-radius:24px;padding:18px}
       if(!data){accessToken="";$("accessResult").textContent="تعذر الاتصال، حاول مرة أخرى.";return}
       if(!data.configured){accessToken="";$("accessResult").textContent="لم تُفعّل الحماية في Worker بعد. أضف MYAI_ACCESS_TOKEN أولًا.";return}
       if(!data.authenticated){accessToken="";$("accessResult").textContent="رمز الدخول غير صحيح.";return}
-      try{if(remember)await rememberOwner(token);else await ownerStore("clear")}
-      catch{alert(remember?"تم الدخول، لكن تعذر حفظ الرمز. استخدم سفاري خارج التصفح الخاص.":"تعذر حذف بيانات الدخول السابقة. امسح بيانات الموقع إذا لزم الأمر.")}
       $("accessDialog").close();setStatus("تم تسجيل دخول المالك.");await Promise.all([loadModels(),loadImageModels()]);
     }finally{b.disabled=false}
   });
   $("logoutAccess").addEventListener("click",async()=>{
     if(busy){alert("أنه الطلب الحالي أولًا.");return}
+    if(isBrowserToken(accessToken)){
+      try{const res=await apiFetch(API_URL.replace("/api/chat","/api/access/forget"),{method:"POST"});if(!res.ok)throw Error()}
+      catch{alert("تعذر إلغاء الاعتماد على الخادم. سنحذف بيانات هذا المتصفح محليًا.")}
+    }
     accessToken="";
     try{await ownerStore("clear")}catch{alert("تعذر نسيان الجهاز. امسح بيانات الموقع من المتصفح.")}
     memoryKey=null;clearTimeout(memorySyncTimer);$("memoryStatus").textContent="الذاكرة السحابية مقفلة.";refreshAccess();setStatus("تم تسجيل الخروج من API. المحادثات المحلية باقية على الجهاز.");

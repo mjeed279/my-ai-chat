@@ -1603,6 +1603,17 @@ dialog{border-radius:24px;padding:18px}
       add(box,"p",(job.engine==="cf"?"Workers AI":"Groq")+" · "+job.used+" / "+job.limit+" طلبات");
       const copy=add(box,"button","نسخ سجل المهمة");
       copy.onclick=async()=>{try{await navigator.clipboard.writeText(JSON.stringify(job,null,2));status("نُسخ السجل.")}catch{status("حدّد النص لنسخه يدويًا.")}};
+      if(job.out.review||job.out.build){
+        const remember=add(box,"button","حفظ قرار في الذاكرة");
+        remember.onclick=()=>{
+          const note=window.prompt("اكتب القرار الذي تريده للمهام القادمة. يُحفظ في التخصيص على هذا الجهاز.")?.trim();
+          if(!note)return;
+          const combined=[personalMemory,note].filter(Boolean).join("\n");
+          if(engSecret(note)||combined.length>1200||personalMemory.includes(note)){status("قرار مكرر أو حساس أو يتجاوز سعة الذاكرة.");return}
+          localStorage.setItem("myai_personal_memory_v1",combined);personalMemory=combined;$("personalMemory").value=combined;
+          status("حُفظ القرار. اختر الذاكرة في مهمتك القادمة لاستخدامه.");
+        };
+      }
       for(const k of ["memory",...job.steps]){
         const val=job.out[k];
         if(k==="memory"&&!val)continue;
@@ -1658,8 +1669,8 @@ dialog{border-radius:24px;padding:18px}
     }
     el("Start").onclick=()=>perform(async()=>{
       const text=el("Text").value.trim(),memory=on("Memory")?personalMemory:"";
-      if(!text||engSecret(text+" "+memory))throw Error("اكتب مهمة دون مفاتيح أو أسرار.");
-      if(on("Memory")&&!memory)throw Error("أضف ملاحظة في التخصيص أو ألغِ الذاكرة.");
+      if(!text||engSecret(text+" "+memory)){status("اكتب مهمة دون مفاتيح أو أسرار.");return}
+      if(on("Memory")&&!memory){status("أضف ملاحظة في التخصيص أو ألغِ الذاكرة.");return}
       job=await api("create",{text,memory,engine:el("Engine").value,plan:on("Plan"),web:on("Web"),review:on("Review"),test:on("Test"),parallel:on("Parallel"),limit:+el("Limit").value});
       renderTeam();await history(job.id);await advance();
     });

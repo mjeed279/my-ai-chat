@@ -2,7 +2,7 @@ name: Engineering Studio
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/engineering-studio.yml', 'index.html']
+    paths: ['.github/workflows/engineering-studio.yml', 'index.html', 'tests/engineering_mobile.py', 'openspec/**']
   workflow_dispatch:
 permissions:
   contents: read
@@ -28,7 +28,7 @@ jobs:
         run: |
           for repo in bmad-code-org/BMAD-METHOD Fission-AI/OpenSpec automazeio/ccpm coleam00/context-engineering-intro Wirasm/prp disler/claude-code-hooks-mastery karanb192/claude-code-hooks carlrannaberg/claudekit disler/claude-code-hooks-multi-agent-observability Piebald-AI/tweakcc kbwo/ccmanager Dicklesworthstone/claude_code_agent_farm dagger/container-use ryanmac/code-conductor edspencer/herdctl yamadashy/repomix coderamp-labs/gitingest zilliztech/claude-context BeehiveInnovations/pal-mcp-server peterkrueck/Claude-Code-Development-Kit basicmachines-co/basic-memory mem0ai/mem0 zilliztech/memsearch PrefectHQ/fastmcp modelcontextprotocol/inspector hangwin/mcp-chrome d-kimuson/claude-code-viewer sugyan/claude-code-webui jhlee0409/omnilogue Owloops/claude-powerline punkpeye/awesome-mcp-servers coder/agentapi humanlayer/humanlayer giuseppe-trisciuoglio/developer-kit humanlayer/12-factor-agents; do
             file="bundle/guides/${repo//\//_}.txt"
-            if ! curl --proto '=https' --proto-redir '=https' -fsSL --max-time 7 --max-filesize 1000000 "https://raw.githubusercontent.com/$repo/HEAD/README.md" -o "$file"; then
+            if ! curl --proto '=https' --proto-redir '=https' -fsSL --max-time 7 --max-filesize 10000000 "https://raw.githubusercontent.com/$repo/HEAD/README.md" -o "$file"; then
               rm -f "$file"
               echo "$repo" >> bundle/missing.txt
             fi
@@ -39,3 +39,25 @@ jobs:
           name: engineering-context
           path: bundle/
           retention-days: 3
+      - name: Verify source and all 35 guides
+        run: |
+          test -s bundle/project.md
+          find bundle/guides -type f | wc -l
+          test "$(find bundle/guides -type f | wc -l)" -eq 35
+  acceptance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npx --yes @fission-ai/openspec@1.2.0 validate --specs --strict
+        env:
+          OPENSPEC_TELEMETRY: "0"
+      - run: |
+          python -m pip install playwright==1.51.0
+          python -m playwright install chromium
+          python tests/engineering_mobile.py

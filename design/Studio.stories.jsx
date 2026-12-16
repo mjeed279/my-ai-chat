@@ -6,7 +6,7 @@ import {motion,useReducedMotion} from 'motion/react'
 import {Toaster,toast} from 'sonner'
 import {PencilRuler,Info,Check} from 'lucide-react'
 import {useFloating,autoUpdate,flip,shift,offset,useClick,useDismiss,useInteractions} from '@floating-ui/react'
-import './theme.css'
+import './compiled.css'
 function Studio({initial=false}){
  const [on,toggle]=useState(initial),[open,change]=useState(false)
  const reduce=useReducedMotion()

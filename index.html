@@ -943,7 +943,9 @@ dialog{border-radius:24px;padding:18px}
     const b=$("refreshMonitor");b.disabled=true;
     try{await loadModels();const response=await apiFetch(API_URL.replace("/api/chat","/api/kaggle/status"),{cache:"no-store",signal:AbortSignal.timeout(10000)});const data=await response.json();$("monitorKaggle").textContent=response.ok?(data.connected?"Kaggle: متصل بالجسر":"Kaggle: غير متصل بالجسر"):"Kaggle: تعذر التحقق."}catch{$("monitorKaggle").textContent="Kaggle: تعذر التحقق."}finally{b.disabled=false}
   });
+  const coderId="@cf/qwen/qwen2.5-coder-32b-instruct";
   function chooseModel(text){
+    if(selectedModel===coderId)return selectedModel;
     if(!preferences.autoModel||webSearchEnabled||pendingImages.length)return selectedModel;
     if(/(colab|كولاب|python|بايثون|execute|نفذ|نفّذ|شغل|شغّل)/i.test(text))return selectedModel;
     const available=catalogModels.filter(m=>["inferway","unlid"].includes(m.provider)&&typeof m.id==="string");
@@ -1255,7 +1257,7 @@ dialog{border-radius:24px;padding:18px}
     let timedOut=false;
     const timer=setTimeout(()=>{timedOut=true;controller.abort()},180000);
     $("send").disabled=true;$("attach").disabled=true;updateRequestActions();
-    setStatus(request.webSearch?"يجري البحث في الإنترنت عبر Groq...":request.hasImages?"يراجع الصور عبر Groq...":"يجري تجهيز الإجابة...");
+    setStatus(request.webSearch?"يجري البحث في الإنترنت عبر Groq...":request.hasImages?"يراجع الصور عبر Groq...":request.model===coderId?"جارٍ إعداد الكود ومراجعته على مرحلتين…":"يجري تجهيز الإجابة...");
     $("webSearchToggle").disabled=true;
     try{
       const now=new Date();
@@ -1280,7 +1282,7 @@ dialog{border-radius:24px;padding:18px}
         const alternative=catalogModels.find(m=>["inferway","unlid"].includes(m.provider)&&m.id!==actualModel&&m.provider!==source);
         if(alternative){try{await response.body?.cancel()}catch{}actualModel=alternative.id;payload.model=actualModel;setStatus("المزوّد غير متاح · تجربة مزوّد مجاني بديل مرة واحدة...");response=await fetchChat()}
       }
-      let answer;
+      let answer,reviewStatus="";
       if(response.ok&&(response.headers.get("Content-Type")||"").includes("text/event-stream")){
         liveReply={chatId:request.chatId,text:""};
         answer=await readReplyStream(response,controller.signal);
@@ -1290,6 +1292,8 @@ dialog{border-radius:24px;padding:18px}
           const detail=data?.error?.message||data?.message||(typeof data?.error==="string"?data.error:"HTTP "+response.status);
           throw new Error(detail);
         }
+        if(data.reviewed===true)reviewStatus="مراجعة ثانية مكتملة · لم يُشغّل الكود";
+        if(data.reviewed===false)reviewStatus="مسودة بلا مراجعة ثانية";
         answer=data?.choices?.[0]?.message?.content;
         if(Array.isArray(answer))answer=answer.map(part=>part.text||"").join("");
       }
@@ -1299,7 +1303,7 @@ dialog{border-radius:24px;padding:18px}
       const target=chats.find(c=>c.id===request.chatId);
       if(target){target.messages.push({role:"assistant",content:answer.trim()});save();if(activeId===target.id)render()}
       const seconds=((performance.now()-started)/1000).toFixed(1);$("monitorLatency").textContent="آخر إجابة: "+seconds+" ثانية.";
-      setStatus("تم الرد · "+seconds+" ث · "+(request.webSearch?"بحث Groq":request.hasImages?"Groq Qwen":actualModel));
+      setStatus("تم الرد · "+seconds+" ث · "+(request.webSearch?"بحث Groq":request.hasImages?"Groq Qwen":reviewStatus||actualModel));
       if(request.voice&&voiceMode&&activeId===request.chatId&&"speechSynthesis" in window){try{const u=new SpeechSynthesisUtterance(answer.slice(0,5000));u.lang=/[\u0600-\u06ff]/.test(answer)?"ar-SA":"en-US";window.speechSynthesis.speak(u)}catch{}}
       if(!request.document&&!request.hasImages&&!request.webSearch)maybeSuggestMemory(request.userText);
     }catch(err){

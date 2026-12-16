@@ -274,6 +274,30 @@ dialog{border-radius:24px;padding:18px}
 #teamResults summary{cursor:pointer;font-weight:600}
 #teamResults pre{font:inherit;font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.7;max-height:50dvh;overflow:auto}
 #panel-agents [hidden]{display:none!important}
+#studioMotion{width:min(96vw,580px);max-height:96dvh;padding:12px;overflow:hidden;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:22px}
+#studioMotion iframe{width:100%;height:min(76dvh,750px);border:none;display:block;border-radius:15px}
+#studioMotion h2{font-size:17px;margin:0}
+#studioMotion::backdrop{background:#0009}
+#launchArt,#launchArtSide{display:block;width:100%;margin:8px 0;min-height:44px}
+#motionPref{accent-color:var(--accent);width:auto}
+#teamMeter{height:7px;width:100%;accent-color:var(--accent)}
+#teamTrack{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+#teamTrack span{border-radius:14px;padding:4px 9px;font-size:12px;background:var(--field);border:1px solid var(--line)}
+#teamTrack .done{color:var(--accent)}
+#teamTrack .activeRole{border-color:var(--accent)}
+#teamTrack .bad{border-color:#f08073}
+#status.waiting:before,#teamTrack .activeRole:before{content:"";display:inline-block;height:6px;width:6px;margin:0 6px 1px 18px;border-radius:100%;background:var(--accent);box-shadow:-7px 0 currentColor,-14px 0 var(--accent)}
+@keyframes riseIn{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+@keyframes chatIn{from{opacity:.4;transform:translateX(11px)}to{opacity:1;transform:none}}
+@keyframes pulseDot{50%{opacity:.4;transform:translateY(-2px)}}
+@media(prefers-reduced-motion:no-preference){
+ :root:not(.still) .freshMsg,:root:not(.still) dialog[open],:root:not(.still) .settings-panel.active{animation:riseIn .19s ease-out}
+ :root:not(.still) #messages.switched,:root:not(.still) #sideBackdrop.show{animation:chatIn .17s ease-out}
+ :root:not(.still) #status.waiting:before,:root:not(.still) #teamTrack .activeRole:before{animation:pulseDot .95s ease-in-out infinite}
+ :root:not(.still) button svg{transition:transform .15s}
+ :root:not(.still) button:active svg{transform:scale(.83) rotate(-6deg)}
+}
+.still *,.still *::before{animation:none!important;transition:none!important;scroll-behavior:auto!important}
 </style>
 </head>
 <body>
@@ -283,7 +307,7 @@ dialog{border-radius:24px;padding:18px}
   <button id="sideNewChat" class="primary"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg> محادثة جديدة</button>
   <input id="historySearch" type="search" placeholder="البحث في المحادثات" aria-label="البحث في المحادثات" autocomplete="off"><label for="projectFilter">المشاريع</label><select id="projectFilter" aria-label="تصفية المحادثات بحسب المشروع"><option value="">جميع المشاريع</option></select><div class="history-label">المحادثات السابقة</div>
   <div id="historyList"></div>
-  <button id="sideSettings"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m10 3-.6 2.5-2 .9-2.3-1.2-2 3.5 1.8 1.8v2.2l-1.8 1.8 2 3.5 2.3-1.2 2 .9.6 2.5h4l.6-2.5 2-.9 2.3 1.2 2-3.5-1.8-1.8v-2.2l1.8-1.8-2-3.5-2.3 1.2-2-.9L14 3z"/></svg> الإعدادات</button>
+  <button id="launchArtSide">محرر الصور والحركة</button><button id="sideSettings"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m10 3-.6 2.5-2 .9-2.3-1.2-2 3.5 1.8 1.8v2.2l-1.8 1.8 2 3.5 2.3-1.2 2 .9.6 2.5h4l.6-2.5 2-.9 2.3 1.2 2-3.5-1.8-1.8v-2.2l1.8-1.8-2-3.5-2.3 1.2-2-.9L14 3z"/></svg> الإعدادات</button>
   <div class="small" style="text-align:center;margin-top:10px">MY AI · مساحة محادثاتك</div>
 </aside>
 <header><div class="actions head-brand"><button class="iconbtn" id="sidebarToggle" title="المحادثات" aria-label="المحادثات"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h12M4 18h16"/></svg></button><div class="brand"><span class="ai-mark" aria-hidden="true"><svg viewBox="0 0 48 48" fill="none"><path d="M24 4c0 12 8 20 20 20-12 0-20 8-20 20 0-12-8-20-20-20C16 24 24 16 24 4Z" fill="currentColor"/><circle cx="37" cy="11" r="3" fill="currentColor"/></svg></span><span>MY AI</span></div></div><button id="modelShortcut" type="button" title="اختيار النموذج"><span id="modelLabel">النموذج</span><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><div class="actions head-tools"><button class="iconbtn" id="newChat" title="محادثة جديدة" aria-label="محادثة جديدة"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7M15 5l4 4M10 14l1-4 7-7 4 4-7 7-5 1z"/></svg></button><button class="iconbtn" id="imageStudioOpen" title="مولد الصور" aria-label="مولد الصور"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m3 17 6-6 4 4 3-3 5 5"/></svg></button><button class="iconbtn" id="settings" title="الإعدادات" aria-label="الإعدادات"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m10 3-.6 2.5-2 .9-2.3-1.2-2 3.5 1.8 1.8v2.2l-1.8 1.8 2 3.5 2.3-1.2 2 .9.6 2.5h4l.6-2.5 2-.9 2.3 1.2 2-3.5-1.8-1.8v-2.2l1.8-1.8-2-3.5-2.3 1.2-2-.9L14 3z"/></svg></button></div></header>
@@ -346,10 +370,10 @@ dialog{border-radius:24px;padding:18px}
   <select id="teamHistory" aria-label="آخر 50 مهمة"><option value="">اختر مهمة محفوظة</option></select>
   <div class="teamActions"><button id="teamReload">تحديث السجل</button><button id="teamNext" hidden>استئناف</button><button id="teamPause" hidden>توقف بعد المرحلة</button><button id="teamDelete" hidden>حذف</button></div>
   <p id="teamStatus" role="status"></p>
-  <div id="teamResults"></div>
+  <div id="teamProgress" hidden><progress id="teamMeter" aria-label="مراحل مكتملة"></progress><p id="teamCount"></p><div id="teamTrack"></div></div><div id="teamResults"></div>
  </div>
 </section>
-<section class="settings-panel active" id="panel-general"><div class="option-card"><strong>مظهر التطبيق</strong><p>اختر المظهر الذي يناسبك.</p><button id="themeToggle" type="button" style="width:100%;margin-top:10px">تبديل المظهر</button></div>
+<section class="settings-panel active" id="panel-general"><div class="option-card"><strong>مظهر التطبيق</strong><label><input id="motionPref" type="checkbox"> إيقاف حركات الواجهة</label><p>يحترم التطبيق إعداد تقليل الحركة في جهازك تلقائيًا.</p><p>اختر المظهر الذي يناسبك.</p><button id="themeToggle" type="button" style="width:100%;margin-top:10px">تبديل المظهر</button></div>
     <div class="option-card"><strong>تجربة MY AI</strong><p>واجهة عربية، محادثات محفوظة على هذا الجهاز، وإمكانية إرفاق الصور.</p></div>
     <div class="option-card"><strong>حفظ المحادثات</strong><p>تُحفظ محادثاتك في متصفح Safari على هذا الجهاز. لن تظهر تلقائيًا على جهاز آخر.</p></div>
     <div class="option-card"><strong>إدارة المحادثات</strong><p>افتح محادثاتك السابقة أو أنشئ محادثة جديدة أو احذف محادثة محددة.</p></div>
@@ -405,11 +429,12 @@ dialog{border-radius:24px;padding:18px}
     <div class="option-card"><strong>مهم عند استخدام جهاز آخر</strong><p>احتفظ برمز الاستعادة في مكان آمن. ستحتاج إليه مع كلمة المرور لفتح الذاكرة على جهاز آخر. فقدان كلمة المرور يعني تعذّر فك تشفير النسخة السحابية.</p></div>
   </section>
 </dialog>
+<dialog id="studioMotion" aria-labelledby="artTitle"><div class="settings-head"><h2 id="artTitle">محرر الصور والحركة</h2><button id="artClose" class="iconbtn" aria-label="إغلاق المحرر">×</button></div></dialog>
 <dialog id="imageStudioDialog">
   <div class="settings-head"><h2>استوديو الصور</h2><button id="closeImageStudio" class="iconbtn" aria-label="إغلاق">×</button></div>
   <div class="option-card">
     <div class="studio-field">
-      <label for="imageModelSelect">اختر مولّد الصور</label>
+      <button id="launchArt">فتح محرر الصور والحركة</button><label for="imageModelSelect">اختر مولّد الصور</label>
       <select id="imageModelSelect" disabled><option>جارٍ تحميل النماذج...</option></select>
     </div>
     <div class="studio-field">
@@ -611,6 +636,52 @@ dialog{border-radius:24px;padding:18px}
       }
     }catch(error){memoryKey=null;$("memoryStatus").textContent="تعذر فتح الذاكرة: "+(error.message||"تعذر فك التشفير. تحقق من كلمة المرور ورمز الاستعادة.");}
   }
+  const reduceFX=matchMedia("(prefers-reduced-motion: reduce)");
+  const fxPref=$("motionPref");
+  fxPref.checked=localStorage.getItem("studio.still")==="1";
+  function applyFX(){document.documentElement.classList.toggle("still",fxPref.checked||reduceFX.matches)}
+  applyFX();
+  fxPref.onchange=()=>{applyFX();localStorage.setItem("studio.still",fxPref.checked?"1":"0")};
+  reduceFX.addEventListener?.("change",applyFX);
+  let shownChat,shownCount=0;
+  function transitionChat(root,chat){
+    const count=chat?.messages.length||0;
+    root.classList.remove("switched");
+    if(shownChat&&shownChat!==chat?.id){void root.offsetWidth;root.classList.add("switched")}
+    else if(count>shownCount&&shownChat===chat?.id)root.lastElementChild?.classList.add("freshMsg");
+    shownChat=chat?.id;shownCount=count;
+  }
+  // Start inside the browser's native edge gesture zone, leaving the edge itself alone.
+  let gesture=null;
+  document.addEventListener("touchstart",e=>{
+    gesture=null;
+    if(e.touches.length!==1||innerWidth>=850||document.querySelector("dialog[open]")||e.target.closest("input,textarea,select,pre,button,a"))return;
+    const t=e.touches[0],open=$("sidebar").classList.contains("open");
+    if(open||innerWidth-t.clientX>=20&&innerWidth-t.clientX<=72)gesture={x:t.clientX,y:t.clientY,open};
+  },{passive:true});
+  document.addEventListener("touchcancel",()=>gesture=null);
+  document.addEventListener("touchend",e=>{
+    const g=gesture;gesture=null;if(!g||!e.changedTouches.length)return;
+    const t=e.changedTouches[0],dx=t.clientX-g.x;
+    if(Math.abs(dx)<55||Math.abs(dx)<1.8*Math.abs(t.clientY-g.y))return;
+    if(g.open&&dx>0)closeSidebar();else if(!g.open&&dx<0)openSidebar();
+  },{passive:true});
+  const art=$("studioMotion");
+  function showArt(source){
+    if(art.open)return;
+    const frame=document.createElement("iframe");
+    frame.sandbox="allow-scripts allow-downloads";
+    frame.title="تحرير الصور والحركة";
+    frame.referrerPolicy="no-referrer";
+    frame.onload=()=>frame.contentWindow.postMessage({kind:"studioStart",still:document.documentElement.classList.contains("still"),source},"*");
+    frame.src="./motion-studio.html?v=1";
+    art.append(frame);art.showModal();
+  }
+  $("launchArtSide").onclick=()=>{closeSidebar();showArt("")};
+  $("launchArt").onclick=()=>showArt(generatedImageData);
+  $("artClose").onclick=()=>art.close();
+  art.onclose=()=>art.querySelector("iframe")?.remove();
+
   function renderHistory(){
     const box=$("historyList");if(!box)return;box.innerHTML="";
     refreshProjects();
@@ -781,7 +852,7 @@ dialog{border-radius:24px;padding:18px}
     engSync();
     const root=$("messages");root.innerHTML="";
     const chat=current();
-    if(!chat||!chat.messages.length){root.innerHTML="<div class=\"welcome\" id=\"welcome\"><div class=\"hero-mark\"><span class=\"ai-mark\" aria-hidden=\"true\"><svg viewBox=\"0 0 48 48\" fill=\"none\"><path d=\"M24 4c0 12 8 20 20 20-12 0-20 8-20 20 0-12-8-20-20-20C16 24 24 16 24 4Z\" fill=\"currentColor\"/><circle cx=\"37\" cy=\"11\" r=\"3\" fill=\"currentColor\"/></svg></span></div><div class=\"welcome-kicker\">MY AI <span></span> STUDIO</div><h1>مساحة لأفكارك.</h1><p>من السؤال الأول إلى الفكرة الأخيرة.<br>كيف أقدر أساعدك اليوم؟</p><div class=\"quick-grid\"><button type=\"button\" class=\"quick-card\" data-starter=\"write\"><span class=\"quick-icon violet\"><svg class=\"ui-icon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m13 6 5 5M4 20l5-1 12-12-5-5L4 14z\"/></svg></span><span><strong>اكتب وصغ</strong><small>رسائل، نصوص وأفكار</small></span></button><button type=\"button\" class=\"quick-card\" data-starter=\"learn\"><span class=\"quick-icon mint\"><svg class=\"ui-icon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 5v16M3 4c4-1 7 0 9 2 2-2 5-3 9-2v15c-4-1-7 0-9 2-2-2-5-3-9-2z\"/></svg></span><span><strong>تعلّم واكتشف</strong><small>شرح وفهم المواضيع</small></span></button><button type=\"button\" class=\"quick-card\" data-starter=\"code\"><span class=\"quick-icon blue\"><svg class=\"ui-icon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18\"/></svg></span><span><strong>برمج وطوّر</strong><small>أكواد وحلول تقنية</small></span></button><button type=\"button\" class=\"quick-card\" data-starter=\"image\"><span class=\"quick-icon amber\"><svg class=\"ui-icon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"3\" y=\"3\" width=\"18\" height=\"18\" rx=\"4\"/><circle cx=\"8.5\" cy=\"8.5\" r=\"1.5\"/><path d=\"m3 17 6-6 4 4 3-3 5 5\"/></svg></span><span><strong>استوديو الصور</strong><small>حوّل وصفك إلى صورة</small></span></button></div><div class=\"hero-note\"><svg class=\"ui-icon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m12 2 2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5z\"/></svg> مساعدك الشخصي متعدد النماذج</div></div>";return}
+    if(!chat||!chat.messages.length){transitionChat(root,chat);root.innerHTML="<div class=\"welcome\" id=\"welcome\"><div class=\"hero-mark\"><span class=\"ai-mark\" aria-hidden=\"true\"><svg viewBox=\"0 0 48 48\" fill=\"none\"><path d=\"M24 4c0 12 8 20 20 20-12 0-20 8-20 20 0-12-8-20-20-20C16 24 24 16 24 4Z\" fill=\"currentColor\"/><circle cx=\"37\" cy=\"11\" r=\"3\" fill=\"currentColor\"/></svg></span></div><div class=\"welcome-kicker\">MY AI <span></span> STUDIO</div><h1>مساحة لأفكارك.</h1><p>من السؤال الأول إلى الفكرة الأخيرة.<br>كيف أقدر أساعدك اليوم؟</p><div class=\"quick-grid\"><button type=\"button\" class=\"quick-card\" data-starter=\"write\"><span class=\"quick-icon violet\"><svg class=\"ui-icon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m13 6 5 5M4 20l5-1 12-12-5-5L4 14z\"/></svg></span><span><strong>اكتب وصغ</strong><small>رسائل، نصوص وأفكار</small></span></button><button type=\"button\" class=\"quick-card\" data-starter=\"learn\"><span class=\"quick-icon mint\"><svg class=\"ui-icon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 5v16M3 4c4-1 7 0 9 2 2-2 5-3 9-2v15c-4-1-7 0-9 2-2-2-5-3-9-2z\"/></svg></span><span><strong>تعلّم واكتشف</strong><small>شرح وفهم المواضيع</small></span></button><button type=\"button\" class=\"quick-card\" data-starter=\"code\"><span class=\"quick-icon blue\"><svg class=\"ui-icon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18\"/></svg></span><span><strong>برمج وطوّر</strong><small>أكواد وحلول تقنية</small></span></button><button type=\"button\" class=\"quick-card\" data-starter=\"image\"><span class=\"quick-icon amber\"><svg class=\"ui-icon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"3\" y=\"3\" width=\"18\" height=\"18\" rx=\"4\"/><circle cx=\"8.5\" cy=\"8.5\" r=\"1.5\"/><path d=\"m3 17 6-6 4 4 3-3 5 5\"/></svg></span><span><strong>استوديو الصور</strong><small>حوّل وصفك إلى صورة</small></span></button></div><div class=\"hero-note\"><svg class=\"ui-icon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m12 2 2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5z\"/></svg> مساعدك الشخصي متعدد النماذج</div></div>";return}
     for(const m of chat.messages){
       const el=document.createElement("div");el.className="msg "+(m.role==="user"?"user":"assistant");
       const role=document.createElement("div");role.className="role";role.textContent=m.role==="user"?"أنت":"MY AI";if(m.role!=="user"){const avatar=document.createElement("span");avatar.className="reply-avatar";avatar.textContent="✦";role.prepend(avatar);}
@@ -806,12 +877,14 @@ dialog{border-radius:24px;padding:18px}
       }
       root.appendChild(el);
     }
+    transitionChat(root,chat);
     showLiveReply();
     $("main").scrollTop=$("main").scrollHeight;
   }
   function addMessage(role,content){const c=current()||makeChat();c.messages.push({role,content});if(c.title==="محادثة جديدة"&&role==="user")c.title=content.slice(0,36);save();render()}
   function setStatus(t){$("status").textContent=t}
   function updateRequestActions(){
+    $("status").classList.toggle("waiting",busy);
     $("requestActions").hidden=!busy&&!failedRequest;
     $("stopRequest").hidden=!busy;
     $("retryRequest").hidden=busy||!failedRequest;
@@ -1665,7 +1738,20 @@ dialog{border-radius:24px;padding:18px}
       el("Reload").disabled=el("History").disabled=busyTeam;
       estimate();
     }
+    function track(active=[]){
+      el("Progress").hidden=!job;
+      if(!job)return;
+      const n=job.steps.filter(k=>job.out[k]).length;
+      el("Meter").max=job.steps.length;el("Meter").value=n;
+      el("Count").textContent="المراحل المكتملة "+n+" من "+job.steps.length;
+      el("Track").replaceChildren(...job.steps.map(k=>{
+        const node=document.createElement("span");
+        node.className=job.out[k]?"done":active.includes(k)?"activeRole":job.errors[k]?"bad":"";
+        node.textContent=(job.out[k]?"✓ ":node.className==="bad"?"! ":"")+labels[k];return node;
+      }));
+    }
     function renderTeam(){
+      track();
       controls();
       const box=el("Results");box.replaceChildren();
       if(!job)return;
@@ -1726,12 +1812,13 @@ dialog{border-radius:24px;padding:18px}
     async function perform(fn){
       if(busyTeam)return;
       busyTeam=true;paused=false;controls();status("جارٍ الاتصال…");
-      try{await fn()}catch(e){status(e.message+" حدّث السجل قبل إعادة المحاولة.")}finally{busyTeam=false;controls()}
+      try{await fn()}catch(e){status(e.message+" حدّث السجل قبل إعادة المحاولة.")}finally{busyTeam=false;controls();track()}
     }
     async function advance(){
       while(!paused){
         const next=job.steps.find(k=>!job.out[k]);
         if(!next)break;
+        track(job.parallel&&next==="research"&&!job.out.build&&job.limit>job.used+1?[next,"build"]:[next]);
         status("يعمل الآن · "+labels[next]+(job.parallel&&next==="research"&&!job.out.build?" + المبرمج":""));
         job=await api("step",{id:job.id,rev:job.rev});renderTeam();
         if(Object.keys(job.errors).length||!on("Auto"))break;

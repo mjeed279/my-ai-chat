@@ -8,11 +8,21 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
  p.on('dialog',d=>d.accept());p.setDefaultTimeout(3300);
  await p.route('**/*',async r=>{
  const url=r.request().url();
+ if(url.includes('/motion-studio.html'))return r.fulfill({contentType:'text/html',body:fs.readFileSync('motion-studio.html')});
+ if(url.includes('cdn.jsdelivr.net'))return r.abort();
  if(url.endsWith('/my-ai-chat/'))return r.fulfill({contentType:'text/html',body:fs.readFileSync('index.html')});
  const [status,json]=url.endsWith('/api/agents')&&r.request().method()==='POST'?await call(r.request().postDataJSON()):[200,{authenticated:true,configured:true,models:[]}];
  return r.fulfill({status,json,headers:{'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'*'}});
  });
  await p.goto('https://mjeed279.github.io/my-ai-chat/');
+ await p.click('#sidebarToggle');await p.click('#launchArtSide');
+ const f=p.frameLocator('#studioMotion iframe');
+ await f.locator('#label').fill('اختبار');
+ await f.locator('#gif').click();await f.locator('#output').waitFor({state:'visible',timeout:9000});
+ assert.equal(await f.locator('#output').getAttribute('download'),'MY-AI.gif');
+ await f.locator('#png').click();await f.locator('a[download="MY-AI.png"]').waitFor();
+ await p.click('#artClose');await p.click('#settings');await p.check('#motionPref');await p.click('#closeSettings');
+ assert(await p.locator('html.still').count());
  async function open(){await p.click('#settings');await p.click('[data-tab=agents]');await p.waitForSelector('#teamStart:enabled')}
  await open();await p.fill('#teamText','تجربة');await p.check('#teamTest');await p.uncheck('#teamAuto');await p.click('#teamStart');await p.waitForSelector('#teamNext:visible');
  await p.reload();await open();await p.selectOption('#teamHistory',{index:1});await p.check('#teamAuto');await p.click('#teamNext');await p.waitForSelector('#teamResults textarea');

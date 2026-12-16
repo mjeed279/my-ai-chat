@@ -1,0 +1,190 @@
+<!doctype html><html lang="ar" dir="rtl"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' https://cdn.jsdelivr.net; style-src 'unsafe-inline'; img-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>محرر الصور والحركة</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#0e171c;color:#edf6f5;font:15px system-ui;--a:#7de6c8;color-scheme:dark;padding:12px}
+.row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:8px 0}.row>*{flex:1;min-width:0}
+button,select,input,.pick,a{font:inherit;color:inherit;border-radius:12px;padding:10px;border:1px solid #36474e;background:#19282e;min-height:44px;cursor:pointer;text-align:center}
+button:active,.pick:active{background:#30594f}input,select{width:100%;font-size:16px}input[type=color]{padding:4px;max-width:55px}
+input[type=range]{padding:0;accent-color:var(--a);min-height:30px}fieldset{border:none;min-width:0;padding:0;margin:0}
+.primary,a{background:var(--a);color:#09231c;font-weight:700;text-decoration:none}
+#art{position:relative;touch-action:none;margin:auto;overflow:hidden;border-radius:16px;background:#163331;max-width:100%;cursor:grab}
+canvas{display:block;width:100%;height:100%}p{color:#aac0c6;font-size:13px;line-height:1.65;margin:6px 0}
+#pulse{width:32px;height:32px;flex:none;display:grid;place-items:center;color:var(--a)}
+#output{display:block;text-align:center;margin:8px 0}#output[hidden],[hidden]{display:none!important}
+#outImage{display:block;max-width:100%;max-height:230px;border-radius:10px;margin:8px auto}
+#outImage[hidden]{display:none}#label{flex:3;text-align:start}
+</style></head><body>
+<fieldset id="controls">
+<div class="row"><label class="pick" for="source" tabindex="0">＋ اختيار صورة</label><input type="file" id="source" accept="image/png,image/jpeg,image/webp,image/heic,image/avif" hidden>
+<select id="ratio" aria-label="المقاس"><option value="1">مربع ١:١</option><option value="0.5625">قصة ٩:١٦</option><option value="1.77778">أفقي ١٦:٩</option></select></div>
+<div id="art" aria-label="معاينة التصميم"><canvas id="scene"></canvas></div>
+<div class="row"><span id="pulse" aria-hidden="true">✦</span><p>اسحب النص لتغيير مكانه. اختر «الصورة» لتحريك الخلفية.</p></div>
+<div class="row"><input id="label" aria-label="النص" maxlength="65" value="أهلًا بالعالم" placeholder="أضف نصًا" dir="auto"><input type="color" id="ink" aria-label="لون النص" value="#ffffff"></div>
+<div class="row"><select id="target" aria-label="العنصر"><option value="text">النص</option><option value="photo">الصورة</option></select><label>الحجم<input id="scale" type="range" min="3" max="19" value="9" step=".5"></label><button id="rotate">تدوير ↻</button></div>
+<div class="row"><select id="effect" aria-label="تأثير الحركة"><option value="float">طفو النص</option><option value="fade">تلاشي النص</option><option value="zoom">تقريب المشهد</option></select><button id="play">معاينة الحركة</button></div>
+<div class="row"><button id="png">تصدير PNG</button><button id="gif" class="primary">تصدير GIF</button></div>
+<button id="reset" style="width:100%">إعادة ضبط التصميم</button></fieldset>
+<p id="note" role="status">يعمل التحرير على جهازك. احفظ تصميمك قبل الإغلاق.</p>
+<a id="output" hidden>حفظ الملف</a><img id="outImage" hidden alt="النتيجة المصدّرة">
+<script>
+"use strict";
+const by=id=>document.getElementById(id),art=by("art"),scene=by("scene"),ctx=scene.getContext("2d");
+let photo=null,stage,layer,surface,playing=0,drag,outputURL,still=true,icon,encoder,loading=0;
+const initial=()=>({text:{x:.5,y:.5,r:0,size:9},photo:{x:.5,y:.5,r:0,size:100}});
+let state=initial();
+const active=()=>state[by("target").value];
+const say=s=>by("note").textContent=s;
+function layout(){
+ const ratio=Number(by("ratio").value);
+ scene.width=Math.round(1080*Math.min(ratio,1));scene.height=Math.round(1080/Math.max(ratio,1));
+ const w=Math.floor(Math.min(document.body.clientWidth-24,Math.max(220,innerHeight*.49)*ratio));
+ art.style.width=w+"px";art.style.height=Math.round(w/ratio)+"px";
+ if(stage){stage.size({width:w,height:Math.round(w/ratio)});surface.size(stage.size())}
+ paint();
+}
+function paint(t=0){
+ const w=scene.width,h=scene.height,p=state.photo,l=state.text,mode=by("effect").value;
+ const wave=(1-Math.cos(t*2*Math.PI))/2;
+ ctx.save();ctx.translate(w/2,h/2);
+ const z=mode==="zoom"?1+.13*wave:1;
+ ctx.scale(z,z);ctx.translate(-w/2,-h/2);
+ const g=ctx.createLinearGradient(0,0,w,h);g.addColorStop(0,"#11313c");g.addColorStop(.5,"#276c69");g.addColorStop(1,"#151933");ctx.fillStyle=g;ctx.fillRect(0,0,w,h);
+ if(photo){
+   const inv=p.r%180!==0,k=Math.max((inv?h:w)/photo.width,(inv?w:h)/photo.height)*p.size/100;
+   ctx.save();ctx.translate(p.x*w,p.y*h);ctx.rotate(p.r*Math.PI/180);ctx.scale(k,k);ctx.drawImage(photo,-photo.width/2,-photo.height/2);ctx.restore();
+ }else{
+   ctx.strokeStyle="#abf7db44";ctx.lineWidth=2;
+   for(let i=0;i<20;i++){ctx.beginPath();ctx.ellipse(w*.9,h*.1+i*h*.014,w*.59,h*.44,-.55,0,2*Math.PI);ctx.stroke()}
+ }
+ ctx.translate(l.x*w,l.y*h-(mode==="float"?Math.sin(t*2*Math.PI)*h*.06:0));ctx.rotate(l.r*Math.PI/180);
+ ctx.globalAlpha=mode==="fade"?1-wave*.85:1;ctx.fillStyle=by("ink").value;ctx.font="bold "+w*l.size/100+"px system-ui";
+ ctx.textAlign="center";ctx.textBaseline="middle";ctx.direction="inherit";ctx.shadowColor="#0009";ctx.shadowBlur=12;ctx.shadowOffsetY=4;
+ ctx.fillText(by("label").value,0,0,w*.94);ctx.restore();
+ if(layer)layer.batchDraw();
+}
+function invalidate(){
+ if(outputURL)URL.revokeObjectURL(outputURL);outputURL=null;
+ by("output").hidden=by("outImage").hidden=true;by("outImage").removeAttribute("src");
+}
+function stop(){cancelAnimationFrame(playing);playing=0;by("play").textContent="معاينة الحركة";paint()}
+function edit(){invalidate();stop();say("احفظ التصميم قبل إغلاق المحرر.")}
+function resizeScale(){
+ const image=by("target").value==="photo";
+ Object.assign(by("scale"),{min:image?40:3,max:image?300:19,step:image?1:.5,value:active().size});
+}
+by("play").onclick=()=>{
+ if(playing)return stop();
+ const start=performance.now();by("play").textContent="إيقاف المعاينة";
+ function frame(now){if(now-start>4000)return stop();paint((now-start)/2000);playing=requestAnimationFrame(frame)}
+ playing=requestAnimationFrame(frame);
+};
+by("target").onchange=resizeScale;
+by("scale").oninput=e=>{active().size=+e.target.value;edit()};
+by("rotate").onclick=()=>{active().r=(active().r+(by("target").value==="photo"?90:15))%360;edit()};
+by("ratio").onchange=()=>{edit();layout()};
+for(const id of ["ink","label","effect"])by(id).oninput=edit;
+art.onpointerdown=e=>{
+ if(by("controls").disabled)return;
+ edit();art.setPointerCapture(e.pointerId);drag={id:e.pointerId,x:e.clientX,y:e.clientY,a:active().x,b:active().y};
+};
+art.onpointermove=e=>{
+ if(!drag||drag.id!==e.pointerId)return;
+ const clamp=v=>Math.min(1,Math.max(0,v));
+ active().x=clamp(drag.a+(e.clientX-drag.x)/art.clientWidth);active().y=clamp(drag.b+(e.clientY-drag.y)/art.clientHeight);paint();
+};
+art.onlostpointercapture=()=>drag=null;
+function loadPhoto(src){
+ const token=++loading,img=new Image(),release=()=>{if(src.startsWith("blob:"))URL.revokeObjectURL(src)};
+ img.onload=()=>{release();if(token!==loading)return;photo=img;state.photo=initial().photo;resizeScale();edit()};
+ img.onerror=()=>{release();say("تعذرت قراءة الصورة. جرّب JPEG أو PNG.")};img.src=src;
+}
+by("source").onchange=e=>{const f=e.target.files[0];e.target.value="";if(!f)return;if(f.size>18000000)return say("اختر صورة أصغر من 18 ميغابايت.");loadPhoto(URL.createObjectURL(f))};
+document.querySelector(".pick").onkeydown=e=>{if(e.key==="Enter"||e.key===" ")by("source").click()};
+by("reset").onclick=()=>{loading++;photo=null;state=initial();by("label").value="أهلًا بالعالم";by("ink").value="#ffffff";by("target").value="text";by("ratio").value="1";by("effect").value="float";resizeScale();edit();layout()};
+function deliver(blob,ext){
+ if(!blob)throw Error();
+ invalidate();outputURL=URL.createObjectURL(blob);
+ const a=by("output");a.href=outputURL;a.download="MY-AI."+ext;a.textContent="حفظ "+ext.toUpperCase()+" · "+Math.ceil(blob.size/1024)+" KB";a.hidden=false;
+ if(!still||ext==="png"){by("outImage").src=outputURL;by("outImage").hidden=false}
+ say("الملف جاهز. اضغط للحفظ أو اضغط مطولًا على النتيجة.");
+ a.scrollIntoView({block:"nearest"});
+}
+by("png").onclick=()=>{stop();scene.toBlob(b=>b?deliver(b,"png"):say("تعذر التصدير."),"image/png")};
+// Offline GIF89a encoder. Clear before the dictionary grows beyond 9-bit codes.
+function simpleGIF(w,h){
+ const parts=[],word=n=>[n&255,n>>8],ascii=s=>Array.from(s,c=>c.charCodeAt(0));
+ const add=a=>parts.push(Uint8Array.from(a));
+ add([...ascii("GIF89a"),...word(w),...word(h),247,0,0]);
+ for(let i=0;i<256;i++)add([Math.round((i>>5)*255/7),Math.round((i>>2&7)*255/7),(i&3)*85]);
+ add([33,255,11,...ascii("NETSCAPE2.0"),3,1,0,0,0]);
+ return {frame(data){
+   add([33,249,4,4,10,0,0,0,44,0,0,0,0,...word(w),...word(h),0,8]);
+   let bits=0,n=0,block=[],count=0;
+   function byte(x){block.push(x&255);if(block.length===255){add([255,...block]);block=[]}}
+   function code(c){bits|=c<<n;n+=9;while(n>=8){byte(bits);bits>>>=8;n-=8}}
+   for(let i=0;i<data.length;i+=4){
+     if(count++%240===0)code(256);
+     code((data[i]&224)|((data[i+1]>>3)&28)|(data[i+2]>>6));
+   }
+   code(257);if(n)byte(bits);add([block.length,...block]);if(block.length)add([0]);
+ },finish(){add([59]);return new Blob(parts,{type:"image/gif"})}};
+}
+async function exportGIF(lib){
+ const w=Math.round(scene.width/3),h=Math.round(scene.height/3);
+ const temp=document.createElement("canvas");temp.width=w;temp.height=h;
+ const c=temp.getContext("2d",{willReadFrequently:true});
+ const enc=lib?lib.GIFEncoder():simpleGIF(w,h);
+ let palette;
+ for(let i=0;i<20;i++){
+  paint(i/20);c.drawImage(scene,0,0,w,h);
+  const data=c.getImageData(0,0,w,h).data;
+  if(lib){palette??=lib.quantize(data,256);enc.writeFrame(lib.applyPalette(data,palette),w,h,{palette,delay:100,repeat:0})}
+  else enc.frame(data);
+  say("تجهيز الحركة · "+(i+1)+" / 20");await new Promise(resolve=>setTimeout(resolve,5));
+ }
+ if(!lib)return enc.finish();
+ enc.finish();return new Blob([enc.bytes()],{type:"image/gif"});
+}
+by("gif").onclick=async()=>{
+ stop();invalidate();by("controls").disabled=true;
+ try{
+   let file;try{file=await exportGIF(encoder)}catch{file=await exportGIF(null)}
+   deliver(file,"gif");
+ }catch{say("تعذّر إنشاء GIF. جرّب صورة أصغر.")}finally{by("controls").disabled=false;paint()}
+};
+window.addEventListener("resize",layout);layout();
+function lib(url,ready){
+ const script=document.createElement("script");script.referrerPolicy="no-referrer";script.crossOrigin="anonymous";
+ script.src="https://cdn.jsdelivr.net/npm/"+url;script.onload=ready;document.head.appendChild(script);
+}
+lib("konva@9.3.18/konva.min.js",()=>{
+ if(!window.Konva)return;
+ const mount=document.createElement("div");mount.style.cssText="position:absolute;inset:0;pointer-events:none";art.append(mount);
+ const s=new Konva.Stage({container:mount,width:art.clientWidth,height:art.clientHeight});
+ const l=new Konva.Layer({listening:false}),image=new Konva.Image({image:scene,width:art.clientWidth,height:art.clientHeight});
+ l.add(image);s.add(l);stage=s;surface=image;layer=l;scene.style.visibility="hidden";layout();
+});
+import("https://cdn.jsdelivr.net/npm/gifenc@1.0.3/+esm").then(m=>encoder=m).catch(()=>{});
+function animateUI(){
+ if(still)return;
+ lib("motion@12.23.12/dist/motion.js",()=>{
+   if(!window.Motion?.animate)return;
+   Motion.animate(art,{opacity:[.7,1],scale:[.985,1]},{duration:.25});
+   by("controls").addEventListener("click",e=>{if(e.target.matches("button"))Motion.animate(e.target,{scale:[.97,1]},{duration:.17})});
+ });
+ lib("lottie-web@5.12.2/build/player/lottie_light.min.js",()=>{
+   if(!window.lottie)return;
+   const val=k=>({a:0,k});
+   const layers=[0,1,2].map(i=>({ty:4,ind:i+1,ip:0,op:60,st:0,sr:1,ks:{o:val(100),r:val(0),a:val([0,0,0]),s:val([100,100,100]),p:{a:1,k:[0,15,30,45,60].map((t,j)=>({t,s:[10+i*16,24+Math.sin((j+i)*Math.PI/2)*8,0],i:{x:[.6],y:[1]},o:{x:[.4],y:[0]},to:[0,0,0],ti:[0,0,0]}))}},shapes:[{ty:"el",p:val([0,0]),s:val([10,10]),d:1},{ty:"fl",c:val([.49,.9,.78,1]),o:val(100),r:1}]}));
+   by("pulse").replaceChildren();icon=lottie.loadAnimation({container:by("pulse"),renderer:"svg",loop:2,autoplay:true,animationData:{v:"5.12.2",fr:30,ip:0,op:60,w:52,h:48,assets:[],layers}});
+ });
+}
+window.addEventListener("message",e=>{
+ if(e.source!==parent||e.data?.kind!=="studioStart")return;
+ still=!!e.data.still;animateUI();
+ if(typeof e.data.source==="string"&&/^data:image\/(png|jpeg|webp);base64,/.test(e.data.source))loadPhoto(e.data.source);
+});
+if(parent===window){still=matchMedia("(prefers-reduced-motion: reduce)").matches;animateUI()}
+</script></body></html>

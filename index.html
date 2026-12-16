@@ -307,6 +307,28 @@ dialog{border-radius:24px;padding:18px}
 #panel-live video,#panel-live img{max-height:35dvh;width:100%;object-fit:contain;border-radius:12px}
 #panel-live .liveRow{display:flex;gap:6px}#panel-live .liveRow>*{flex:1;min-width:0}#panel-live #lvAnswer{font-size:16px;color:var(--text)}
 </style>
+<style>
+@media(max-width:620px){.composer-tools{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:thin;padding-bottom:2px}.composer-tools>*{flex-shrink:0}.composer-wrap{max-height:57dvh;overflow:auto}}
+#workModes,#workOptions,.fileBar{display:flex;align-items:center;max-width:780px;margin:5px auto;gap:4px}
+#workModes{padding:3px;background:var(--panel);border:1px solid var(--line);border-radius:16px}
+#workModes button{border:0;background:transparent;color:var(--muted);flex:1;padding:4px 1px;min-height:38px;font:600 13px system-ui;border-radius:12px}
+#workModes button[data-task=design]{flex:1.42}
+#workModes button[aria-pressed=true]{background:var(--accent);color:#10252b}
+#workModes #directArt{color:var(--accent)}
+#workOptions{justify-content:space-between;flex-wrap:wrap;color:var(--muted);font-size:12px}
+#workOptions[hidden]{display:none}
+#workOptions input,#imageStudioDialog input[type=checkbox]{width:auto;accent-color:var(--accent)}
+.fileBar{flex-wrap:wrap;direction:rtl;margin:5px 0 14px}
+.fileBar button,#designView button,#rewritePrompt,#undoPrompt{font:600 13px system-ui;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:9px 13px;min-height:40px}
+.fileBar button:first-child,#rewritePrompt{color:var(--accent)}
+#designView{width:min(96vw,1150px);height:89dvh;padding:10px;background:var(--panel);border:1px solid var(--line);border-radius:20px;color:var(--text)}
+#designView[open]{display:flex;flex-direction:column;gap:8px}
+#designView iframe{background:white;min-height:0;flex:1;border:0;width:100%;margin:auto;border-radius:12px}
+#designView small,#artNote{display:block;color:var(--muted);font-size:13px}
+#artSeed{width:100%;padding:10px;font-size:16px}
+#workOptions label{display:flex;align-items:center}
+#workOptions label input{margin:0 3px}
+</style>
 </head>
 <body>
 <div id="sideBackdrop"></div>
@@ -327,6 +349,13 @@ dialog{border-radius:24px;padding:18px}
 <div class="composer-wrap">
   <div id="status" role="status" aria-live="polite"></div><div id="requestActions" hidden><button id="retryRequest" type="button" hidden>إعادة المحاولة</button><button id="stopRequest" type="button" hidden>إيقاف الانتظار</button></div>
   <div id="imagePreview" aria-live="polite"></div>
+<div id="workModes" aria-label="نوع المهمة">
+  <button type="button" data-task="">دردشة</button>
+  <button type="button" data-task="design">تصميم واجهة</button>
+  <button type="button" data-task="code">مبرمج</button>
+  <button type="button" id="directArt">صور ↗</button>
+</div>
+<div id="workOptions" hidden><span>GPT-OSS 120B · Groq · نص وملفات</span><label><input type="checkbox" id="secondPass"> مراجعة ثانية (+طلب)</label></div>
   <div class="composer">
     <button id="attach" type="button" title="إضافة صور" aria-label="إضافة صور"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
     <input id="imageInput" type="file" accept="image/*" multiple hidden>
@@ -482,6 +511,7 @@ dialog{border-radius:24px;padding:18px}
   </section>
 </dialog>
 <dialog id="studioMotion" aria-labelledby="artTitle"><div class="settings-head"><h2 id="artTitle">محرر الصور والحركة</h2><button id="artClose" class="iconbtn" aria-label="إغلاق المحرر">×</button></div></dialog>
+<dialog id="designView" aria-label="معاينة التصميم"><div class="settings-head"><strong>معاينة التصميم</strong><button id="phoneWidth">عرض الجوال</button><button id="closeDesign">إغلاق</button></div><small>معاينة محلية بدون تشغيل السكربتات أو تحميل موارد خارجية. راجع الكود قبل تشغيل الملف الكامل.</small></dialog>
 <dialog id="imageStudioDialog">
   <div class="settings-head"><h2>استوديو الصور</h2><button id="closeImageStudio" class="iconbtn" aria-label="إغلاق">×</button></div>
   <div class="option-card">
@@ -498,6 +528,10 @@ dialog{border-radius:24px;padding:18px}
       <textarea id="imagePrompt" placeholder="اكتب وصف الصورة التي تريد إنشاءها..."></textarea>
     </div>
     <div class="studio-field">
+      <button type="button" id="rewritePrompt">تحسين الوصف عبر Groq</button> <button type="button" id="undoPrompt" hidden>استرجاع الأصل</button>
+      <small id="artNote"></small>
+      <div id="lucidControls" hidden><label for="artSeed">بذرة اختيارية</label><input id="artSeed" type="number" inputmode="numeric" min="0" max="2147483647" placeholder="عشوائية"><label><input type="checkbox" id="artDetail"> تفاصيل أعلى · ٣٦ خطوة بدل ٢٤</label></div>
+      <p>تحسين الوصف يرسل النص فقط. التوليد يستهلك حصة المزوّد وقد تُحتسب رسوم حسب خطتك.</p>
       <label for="imageSizeSelect">أبعاد الصورة</label>
       <select id="imageSizeSelect">
         <option value="square">مربعة · 1:1</option>
@@ -515,7 +549,7 @@ dialog{border-radius:24px;padding:18px}
       <button id="clearGeneratedImage">مسح النتيجة</button>
     </div>
   </div>
-  <div class="option-card"><strong>حول النماذج والتكلفة</strong><p>FLUX.2 Klein 4B هو الخيار الاقتصادي الافتراضي. FLUX.2 Dev يستهلك أكثر للحصول على تفاصيل أعلى. Z-Image Turbo يعمل عبر رصيد Cloudflare AI Gateway وقد تكون له تكلفة لكل صورة. حصة Workers AI المجانية محدودة يوميًا.</p></div>
+  <div class="option-card"><strong>حول النماذج والتكلفة</strong><p>Lucid Origin للتصاميم الإعلانية وتنسيق المنتجات. FLUX.2 Klein 4B هو الخيار الاقتصادي الافتراضي. FLUX.2 Dev يستهلك أكثر للحصول على تفاصيل أعلى. Z-Image Turbo يعمل عبر رصيد Cloudflare AI Gateway وقد تكون له تكلفة لكل صورة. حصة Workers AI المجانية محدودة يوميًا.</p></div>
   <div class="option-card"><strong>Qwen Image 2.1 Turbo</strong><p>أُضيف إلى قائمة الخيارات، لكن تشغيله يحتاج مفتاح API خارجيًا؛ لذلك سيبقى غير متاح حتى ربط مزود الخدمة.</p></div>
 </dialog>
 <style>
@@ -771,7 +805,79 @@ dialog{border-radius:24px;padding:18px}
   }
   const engRepos=["bmad-code-org/BMAD-METHOD","Fission-AI/OpenSpec","automazeio/ccpm","coleam00/context-engineering-intro","Wirasm/prp","disler/claude-code-hooks-mastery","karanb192/claude-code-hooks","carlrannaberg/claudekit","disler/claude-code-hooks-multi-agent-observability","Piebald-AI/tweakcc","kbwo/ccmanager","Dicklesworthstone/claude_code_agent_farm","dagger/container-use","ryanmac/code-conductor","edspencer/herdctl","yamadashy/repomix","coderamp-labs/gitingest","zilliztech/claude-context","BeehiveInnovations/pal-mcp-server","peterkrueck/Claude-Code-Development-Kit","basicmachines-co/basic-memory","mem0ai/mem0","zilliztech/memsearch","PrefectHQ/fastmcp","modelcontextprotocol/inspector","hangwin/mcp-chrome","d-kimuson/claude-code-viewer","sugyan/claude-code-webui","jhlee0409/omnilogue","Owloops/claude-powerline","punkpeye/awesome-mcp-servers","coder/agentapi","humanlayer/humanlayer","giuseppe-trisciuoglio/developer-kit","humanlayer/12-factor-agents"];
   let engineeringId,engFiles=[],engSeq=0;
+  const taskMode=()=>["design","code"].includes(current()?.specialty)?current().specialty:"";
+  function paintModes(){
+    const mode=taskMode();
+    for(const b of $("workModes").querySelectorAll("[data-task]"))b.setAttribute("aria-pressed",String(b.dataset.task===mode));
+    $("workOptions").hidden=!mode;
+    $("secondPass").checked=!!current()?.secondPass;
+    $("prompt").placeholder=mode==="design"?"صف الموقع وألوانه ومحتواه…":mode==="code"?"وش نبرمج أو نصلح؟":"اكتب رسالتك هنا...";
+  }
+  $("workModes").onclick=e=>{
+    const b=e.target.closest("[data-task]");if(!b||busy)return;
+    const c=current()||makeChat();c.specialty=b.dataset.task;c.secondPass=false;save();paintModes();
+    setStatus(c.specialty?"يستخدم هذا الوضع حصة Groq عند الإرسال.":"رجعت إلى نموذج المحادثة.");
+  };
+  $("secondPass").onchange=()=>{current().secondPass=$("secondPass").checked;save()};
+  $("directArt").onclick=()=>$("imageStudioOpen").click();
+  $("closeDesign").onclick=()=>$("designView").close();
+  $("designView").onclose=()=>$("designView").querySelector("iframe")?.remove();
+  $("phoneWidth").onclick=()=>{
+    const frame=$("designView").querySelector("iframe");
+    if(frame)frame.style.maxWidth=frame.style.maxWidth?"":"390px";
+  };
+  function fileTools(body,source,lang){
+    const html=/^html?$/i.test(lang)||/^\s*(?:<!doctype html|<html)/i.test(source);
+    const ext=html?"html":({javascript:"js",typescript:"ts",python:"py",markdown:"md",bash:"sh"})[lang]||(/^(css|js|tsx?|jsx|json|py|sql|md|sh|swift|java|cpp|rs|go|php|vue|dart|yaml|xml)$/.test(lang)?lang:"txt");
+    const bar=document.createElement("div");bar.className="fileBar";
+    function action(name,fn){const b=document.createElement("button");b.type="button";b.textContent=name;b.onclick=()=>fn(b);bar.append(b)}
+    if(html)action("معاينة التصميم",()=>{
+      const d=$("designView"),frame=document.createElement("iframe");
+      d.querySelector("iframe")?.remove();frame.title="معاينة معزولة";frame.setAttribute("sandbox","");frame.referrerPolicy="no-referrer";
+      frame.srcdoc=`<!doctype html><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; font-src data:; form-action 'none'; base-uri 'none'; frame-src 'none'"><meta name="viewport" content="width=device-width, initial-scale=1">`+source;
+      d.append(frame);d.showModal()
+    });
+    action("حفظ ."+ext,()=>{
+      const a=document.createElement("a"),url=URL.createObjectURL(new Blob([source],{type:html?"text/html;charset=utf-8":"text/plain;charset=utf-8"}));
+      a.href=url;a.download=(html?"index":"source")+"."+ext;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),30000)
+    });
+    action("نسخ الكود",async b=>{try{await navigator.clipboard.writeText(source);b.textContent="تم النسخ"}catch{setStatus("حدّد نص الكود لنسخه.")}});
+    body.append(bar)
+  }
+  let oldBrief="";
+  $("rewritePrompt").onclick=async()=>{
+    const input=$("imagePrompt"),original=input.value.trim(),b=$("rewritePrompt"),status=$("imageStudioStatus");
+    if(!original||original.length>6000){status.textContent="اكتب وصفًا من ١ إلى ٦٠٠٠ حرف.";return}
+    if(b.disabled||studioPending)return;
+    b.disabled=true;status.textContent="جارٍ تحسين الوصف فقط…";
+    try{
+      const res=await apiFetch(API_URL,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({specialty:"brief",messages:[{role:"user",content:original}]}),signal:AbortSignal.timeout(85000)});
+      const data=await res.json(),value=data.choices?.[0]?.message?.content;
+      if(!res.ok||!value||value.length>6000)throw Error(data.error?.message||data.error||"تعذر تحسين الوصف.");
+      if(original!==input.value.trim()||studioPending){status.textContent="تغيّر الوصف، احتفظت بتعديلاتك.";return}
+      oldBrief=original;input.value=value;$("undoPrompt").hidden=false;status.textContent="راجع الوصف ثم اضغط إنشاء الصورة."
+    }catch(e){status.textContent=e.message}finally{b.disabled=false}
+  };
+  $("undoPrompt").onclick=()=>{$("imagePrompt").value=oldBrief;$("undoPrompt").hidden=true};
+  function artOptions(){
+    const id=$("imageModelSelect").value;
+    $("lucidControls").hidden=id!=="lucid-origin";
+    $("artNote").textContent=id==="lucid-origin"?"للإعلانات والمنتجات من وصف نصي. البذرة اختيارية لتقريب النتيجة عند تكرار الإعدادات.":id.startsWith("flux")?"يدعم تعديل الصور أو دمجها. اختر Dev للتفاصيل أو Klein للسرعة.":"تحقّق من رصيد المزوّد قبل التوليد.";
+  }
+  $("imagePrompt").addEventListener("input",()=>{$("undoPrompt").hidden=true});
+  $("imageModelSelect").addEventListener("change",artOptions);
+  function recentMessages(list){
+    const out=[];let len=0;
+    for(let i=list.length-1;i>=0&&out.length<50;i--){
+      const m=list[i],n=m.content?.length||0;
+      if(n>20000||len+n>42000)break;
+      out.unshift({role:m.role,content:m.content});len+=n;
+    }
+    if(out[0]?.role==="assistant")out.shift();
+    return out;
+  }
   function engSync(){
+    paintModes();
     const c=current();
     if(engineeringId!==c?.id){
       engineeringId=c?.id;engReset();$("engExcerpt").value="";
@@ -916,6 +1022,7 @@ dialog{border-radius:24px;padding:18px}
         body.append(document.createTextNode(raw.slice(cursor,match.index)));
         const pre=document.createElement("pre"),code=document.createElement("code");
         code.textContent=match[1];pre.append(code);body.append(pre);cursor=fence.lastIndex;
+        if(m.role==="assistant")fileTools(body,match[1],match[0].slice(3).split(/\s/)[0].toLowerCase());
       }
       body.append(document.createTextNode(raw.slice(cursor)));
       el.append(role,body);
@@ -1055,8 +1162,8 @@ dialog{border-radius:24px;padding:18px}
       });
       const preferred=localStorage.getItem("myai_selected_image_model_v1")||data.defaultModel||"flux-klein-4b";
       select.value=data.models.some(m=>m.id===preferred&&m.enabled)?preferred:(data.defaultModel||"flux-klein-4b");
-      select.disabled=false;
-      select.addEventListener("change",()=>localStorage.setItem("myai_selected_image_model_v1",select.value));
+      select.disabled=false;artOptions();
+      select.onchange=()=>localStorage.setItem("myai_selected_image_model_v1",select.value);
     }catch(error){
       select.innerHTML='<option value="">تعذر تحميل مولدات الصور</option>';
       select.disabled=true;
@@ -1117,6 +1224,9 @@ dialog{border-radius:24px;padding:18px}
     if(!prompt){$("imageStudioStatus").textContent="اكتب وصف الصورة أولًا.";return}
     if(!model){$("imageStudioStatus").textContent="اختر مولّد صور متاحًا.";return}
     if(studioRefs.length&&!["flux-klein-4b","flux-2-dev"].includes(model)){$("imageStudioStatus").textContent="اختر FLUX.2 لتعديل الصور.";return}
+    const lucid=model==="lucid-origin",seed=lucid&&$("artSeed").value!==""?Number($("artSeed").value):undefined;
+    if(lucid&&!$("artSeed").checkValidity()){$("imageStudioStatus").textContent="اختر عددًا صحيحًا من صفر إلى 2147483647.";return}
+    if(!confirm("قد يُخصم من حصة المزوّد أو رصيدك حسب الخطة. توليد صورة واحدة؟"))return;
     studioPending=true;drawStudioRefs();
     const button=$("generateImage");
     button.disabled=true;
@@ -1126,7 +1236,7 @@ dialog{border-radius:24px;padding:18px}
       const response=await apiFetch(API_URL.replace("/api/chat","/api/image"),{
         method:"POST",
         headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({prompt,model,references:studioRefs,size:$("imageSizeSelect").value})
+        body:JSON.stringify({prompt,model,seed,detail:lucid&&$("artDetail").checked,references:studioRefs,size:$("imageSizeSelect").value})
       });
       const data=await response.json().catch(()=>({}));
       if(!response.ok)throw new Error(data.error||("HTTP "+response.status));
@@ -1289,6 +1399,7 @@ dialog{border-radius:24px;padding:18px}
     const card=e.target.closest("[data-starter]");
     if(!card||busy)return;
     if(card.dataset.starter==="image"){$("imageStudioOpen").click();return}
+    $("workModes").querySelector(card.dataset.starter==="code"?'[data-task="code"]':'[data-task=""]').click();
     const templates={write:"ساعدني في كتابة ",learn:"اشرح لي ",code:"ساعدني في برمجة "};
     const p=$("prompt");if(!p.value.trim())p.value=templates[card.dataset.starter]||"";
     p.dispatchEvent(new Event("input"));p.focus();p.setSelectionRange(p.value.length,p.value.length);
@@ -1669,14 +1780,16 @@ dialog{border-radius:24px;padding:18px}
     if(!current())makeChat();
     const images=hasImages?pendingImages.slice():[];
     const userText=text||(hasImages?"صف الصور المرفقة.":pendingDocument?"حلل الملف المرفق.":"");
-    const engPrefix=engPrepare(userText);
-    if(engPrefix&&engPrefix.length+userText.length>19000){setStatus("قلل النص أو ملفات البرمجة قبل الإرسال.");return}
+    const specialty=taskMode();
+    if(specialty&&(hasImages||webSearchEnabled)){setStatus("اختر دردشة للصور والبحث أو أوقف البحث وأزل الصورة.");return}
+    const engPrefix=specialty==="design"?uiGuide(current()?.engineering?.ui):engPrepare(userText);
+    if(engPrefix.length+userText.length>19000){setStatus("قلل النص أو ملفات البرمجة قبل الإرسال.");return}
     const document=pendingDocument;
     addMessage("user",userText+(hasImages?"\n[صور مرفقة]":"")+(document?"\n[ملف مرفق: "+document.name+"]":""));
     $("prompt").value="";$("prompt").style.height="auto";pendingImages=[];pendingDocument=null;showDocument();renderImagePreview();
     const chat=current();
-    const request={chatId:chat.id,model:chooseModel(userText),webSearch:webSearchEnabled,hasImages,images,userText,document,voice:voiceMode,allowFallback:fallbackEnabled,personalMemory:!hasImages&&!webSearchEnabled&&!/(colab|كولاب|python|بايثون|execute|نفذ|نفّذ|شغل|شغّل|اختبر|run|test|احسب|ارسم|compute|calculate|plot)/i.test(userText)?personalMemory:"",preferences:{...preferences},messages:chat.messages.map(m=>({role:m.role,content:m.content}))};
-    if(engPrefix){request.engineeringMode=chat.engineering.mode;request.messages.at(-1).content=engPrefix+request.messages.at(-1).content;$("engExcerpt").value="";request.allowFallback=false;}
+    const request={chatId:chat.id,specialty,review:!!specialty&&!!chat.secondPass,model:specialty?"openai/gpt-oss-120b":chooseModel(userText),webSearch:webSearchEnabled,hasImages,images,userText,document,voice:voiceMode,allowFallback:!specialty&&fallbackEnabled,personalMemory:!hasImages&&!webSearchEnabled&&!/(colab|كولاب|python|بايثون|execute|نفذ|نفّذ|شغل|شغّل|اختبر|run|test|احسب|ارسم|compute|calculate|plot)/i.test(userText)?personalMemory:"",preferences:{...preferences},messages:recentMessages(chat.messages)};
+    if(engPrefix){request.engineeringMode=chat.engineering?.mode;request.messages.at(-1).content=engPrefix+request.messages.at(-1).content;$("engExcerpt").value="";request.allowFallback=false;}
     await runRequest(request);
   }
   function showLiveReply(){
@@ -1732,7 +1845,7 @@ dialog{border-radius:24px;padding:18px}
     let timedOut=false;
     const timer=setTimeout(()=>{timedOut=true;controller.abort()},180000);
     $("send").disabled=true;$("attach").disabled=true;updateRequestActions();
-    setStatus(request.webSearch?"يجري البحث في الإنترنت عبر Groq...":request.hasImages?"يراجع الصور عبر Groq...":request.model===coderId?"جارٍ إعداد الكود ومراجعته على مرحلتين…":"يجري تجهيز الإجابة...");
+    setStatus(request.specialty?(request.specialty==="design"?"جارٍ تصميم الصفحة…":"جارٍ إعداد الكود…"):request.webSearch?"يجري البحث في الإنترنت عبر Groq...":request.hasImages?"يراجع الصور عبر Groq...":request.model===coderId?"جارٍ إعداد الكود ومراجعته على مرحلتين…":"يجري تجهيز الإجابة...");
     $("webSearchToggle").disabled=true;
     try{
       const now=new Date();
@@ -1749,7 +1862,7 @@ dialog{border-radius:24px;padding:18px}
         last.content=context+"\n"+style+" "+language+"\n\n"+last.content;
       }
       let actualModel=request.model;
-      const payload={messages:request.webSearch?[{role:"user",content:context+"\n\n"+request.userText}]:messages,model:actualModel,webSearch:request.webSearch===true,document:request.document||undefined,personalMemory:request.personalMemory||undefined,stream:!request.webSearch};
+      const payload={specialty:request.specialty||undefined,review:request.review,messages:request.webSearch?[{role:"user",content:context+"\n\n"+request.userText}]:messages,model:actualModel,webSearch:request.webSearch===true,document:request.document||undefined,personalMemory:request.personalMemory||undefined,stream:!request.webSearch};
       const fetchChat=()=>apiFetch(API_URL,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload),signal:controller.signal});
       let response=await fetchChat();
       if(!response.ok&&[429,503].includes(response.status)&&request.model!==q30Id&&request.allowFallback&&!request.webSearch&&!request.hasImages&&!request.document&&!controller.signal.aborted&&!/(colab|كولاب|python|بايثون|execute|نفذ|نفّذ|شغل|شغّل|اختبر|run|test|احسب|ارسم|compute|calculate|plot)/i.test(request.userText)){
@@ -1768,7 +1881,7 @@ dialog{border-radius:24px;padding:18px}
           throw new Error(detail);
         }
         if(data.reviewed===true)reviewStatus="مراجعة ثانية مكتملة · لم يُشغّل الكود";
-        if(data.reviewed===false)reviewStatus="مسودة بلا مراجعة ثانية";
+        if(data.reviewed===false&&(!request.specialty||request.review))reviewStatus="مسودة بلا مراجعة ثانية";
         answer=data?.choices?.[0]?.message?.content;
         if(Array.isArray(answer))answer=answer.map(part=>part.text||"").join("");
       }

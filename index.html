@@ -288,7 +288,7 @@ dialog{border-radius:24px;padding:18px}
   <div id="documentPreview" hidden></div><div class="composer-tools"><button id="documentAttach" type="button" title="إرفاق ملف نصي">ملف +</button><input id="documentInput" type="file" accept=".txt,.md,.csv,.tsv,.json,.log,.pdf,.docx,.xlsx,.xls,text/plain,text/csv,application/json,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden><button id="voiceInput" type="button" hidden>🎙 صوت</button><button id="voiceMode" type="button" aria-pressed="false" hidden>وضع المحادثة الصوتية</button><button id="webSearchToggle" type="button" aria-pressed="false" title="بحث بالويب عبر Groq"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg> بحث بالويب</button><span id="searchNote" hidden>Groq · 20 محاولة يوميًا للموقع</span></div>
   <div class="hint">MY AI · قد تختلف دقة الإجابات حسب النموذج</div>
 </div>
-<dialog id="accessDialog"><div class="settings-head"><h2>دخول المالك</h2><button id="closeAccess" class="iconbtn" aria-label="إغلاق">×</button></div><div class="option-card"><p id="accessDialogInfo">بعد إعداد MYAI_ACCESS_TOKEN في أسرار Worker، أدخل الرمز هنا. يبقى في ذاكرة الصفحة فقط ولا يُحفظ في GitHub أو سجل المحادثات.</p><label for="accessPassword">رمز الدخول</label><input id="accessPassword" type="password" maxlength="512" autocomplete="off" placeholder="رمز الدخول الخاص بك"><button id="loginAccess" type="button" class="primary">دخول</button><p id="accessResult" role="status"></p></div></dialog>
+<dialog id="accessDialog"><div class="settings-head"><h2>دخول المالك</h2><button id="closeAccess" class="iconbtn" aria-label="إغلاق">×</button></div><div class="option-card"><p id="accessDialogInfo">أدخل رمز المالك. اختر التذكّر على جوالك الشخصي فقط. أي شخص يستخدم هذا المتصفح يقدر يدخل بعدها.</p><label for="accessPassword">رمز الدخول</label><input id="accessPassword" type="password" maxlength="512" autocomplete="off" placeholder="رمز الدخول الخاص بك"><label style="display:flex;align-items:center;gap:10px;margin:16px 0"><input type="checkbox" id="rememberOwner" style="width:21px;height:21px;accent-color:#179b85">تذكّرني على هذا الجهاز</label><button id="loginAccess" type="button" class="primary">دخول</button><p id="accessResult" role="status"></p></div></dialog>
 <dialog id="pythonDialog"><div class="settings-head"><h2>مختبر Python</h2><button id="closePython" class="iconbtn" aria-label="إغلاق">×</button></div><div class="option-card"><p>يُنفّذ الكود المدخل بعد تأكيدك في جلسة Colab CPU المرتبطة. راجع الكود أولًا؛ لا تلصق كودًا لا تثق به.</p><label for="pythonCode">Python</label><textarea id="pythonCode" rows="8" maxlength="8000" spellcheck="false" dir="ltr">print("Hello, MY AI!")</textarea><button id="runPython" class="primary" type="button">تشغيل الكود</button><button id="copyPythonOutput" type="button">نسخ الناتج</button><pre id="pythonOutput" dir="auto" aria-live="polite"></pre></div></dialog>
 <dialog id="settingsDialog">
   <div class="settings-head"><h2>الإعدادات</h2><button id="closeSettings" class="iconbtn" aria-label="إغلاق">×</button></div>
@@ -310,7 +310,7 @@ dialog{border-radius:24px;padding:18px}
 <div class="option-card"><strong>أسلوب المساعد</strong><label for="answerStyle">طول الإجابة</label><select id="answerStyle"><option value="balanced">متوازن</option><option value="brief">مختصر ومباشر</option><option value="detailed">شرح مفصل</option></select><label for="answerLanguage">لغة الإجابة</label><select id="answerLanguage"><option value="auto">لغة السؤال</option><option value="ar">العربية</option><option value="en">English</option></select><button id="savePreferences" type="button" class="primary">حفظ التفضيلات</button></div>
 <div class="option-card"><strong>ذاكرتي الشخصية</strong><p>معلومات عامة تختار حفظها بنفسك، تُخزّن على هذا الجهاز دون تشفير وتُرسل مع الأسئلة النصية العادية. لا تحفظ كلمات مرور أو أسرارًا. لا تُرسل في وضع الصور أو البحث؛ لا تُفعّل تنفيذ الكود عند استخدامها.</p><textarea id="personalMemory" rows="4" maxlength="1200" placeholder="تفضيلاتي العامة…"></textarea><label class="auto-option"><input id="autoMemory" type="checkbox"> اقتراح حفظ التفضيلات الواضحة تلقائيًا (لا تُحفظ إلا بعد موافقتك)</label><button id="saveMemoryNotes" type="button" class="primary">حفظ الذاكرة الشخصية</button><button id="clearMemoryNotes" type="button">مسح الذاكرة الشخصية</button></div><div class="option-card"><strong>المشروع الحالي</strong><p>ضع المحادثة داخل مشروع لتسهيل الوصول إليها من القائمة الجانبية.</p><button id="assignProject" type="button">تعيين اسم المشروع</button><p id="projectStatus"></p></div>
 </section>
-<section class="settings-panel" id="panel-monitor"><div class="option-card"><strong>حماية حساب المالك</strong><p id="accessState">لم تُفحص الحماية بعد.</p><button id="openAccess" type="button" class="primary">تسجيل الدخول / إعداد الحماية</button><button id="logoutAccess" type="button">تسجيل الخروج</button></div><div class="option-card"><strong>مختبر Python</strong><p>تشغيل الكود الذي تكتبه وتوافق عليه فقط عبر Colab CPU. يلزم تفعيل حماية المالك وربط Colab. لا تُشغّل كودًا غير موثوق.</p><button id="openPython" type="button">فتح المختبر</button></div><div class="option-card"><strong>لوحة حالة MY AI</strong><p id="monitorModels">لم تُحمّل قائمة النماذج بعد.</p><p id="monitorKaggle">لم يتم فحص Kaggle.</p><p id="monitorLatency">لا توجد استجابة في هذه الجلسة.</p><button id="refreshMonitor" type="button" class="primary">تحديث حالة الاتصال</button></div><div class="option-card"><strong>تثبيت على الآيفون</strong><p>من Safari افتح قائمة المشاركة، ثم اختر إضافة إلى الشاشة الرئيسية. يعمل الموقع عند الاتصال بالإنترنت.</p></div></section>
+<section class="settings-panel" id="panel-monitor"><div class="option-card"><strong>حماية حساب المالك</strong><p id="accessState">لم تُفحص الحماية بعد.</p><button id="openAccess" type="button" class="primary">تسجيل الدخول / إعداد الحماية</button><button id="logoutAccess" type="button">تسجيل الخروج ونسيان هذا الجهاز</button></div><div class="option-card"><strong>مختبر Python</strong><p>تشغيل الكود الذي تكتبه وتوافق عليه فقط عبر Colab CPU. يلزم تفعيل حماية المالك وربط Colab. لا تُشغّل كودًا غير موثوق.</p><button id="openPython" type="button">فتح المختبر</button></div><div class="option-card"><strong>لوحة حالة MY AI</strong><p id="monitorModels">لم تُحمّل قائمة النماذج بعد.</p><p id="monitorKaggle">لم يتم فحص Kaggle.</p><p id="monitorLatency">لا توجد استجابة في هذه الجلسة.</p><button id="refreshMonitor" type="button" class="primary">تحديث حالة الاتصال</button></div><div class="option-card"><strong>تثبيت على الآيفون</strong><p>من Safari افتح قائمة المشاركة، ثم اختر إضافة إلى الشاشة الرئيسية. يعمل الموقع عند الاتصال بالإنترنت.</p></div></section>
 <section class="settings-panel" id="panel-models">
     <div class="option-card"><strong>نموذج المحادثات النصية</strong><p>تظهر هنا النماذج المجانية من Unlid وInferway، وتُضاف نماذج Token Harbor المجانية عند ربط حسابه.</p>
       <label for="textModelSelect">اختر النموذج النصي</label>
@@ -907,7 +907,48 @@ dialog{border-radius:24px;padding:18px}
       personalMemory=(personalMemory?personalMemory+"\n":"")+note;$("personalMemory").value=personalMemory;localStorage.setItem("myai_personal_memory_v1",personalMemory);
     }
   }
+  async function ownerStore(action,value){
+    const db=await new Promise((resolve,reject)=>{
+      const req=indexedDB.open("my-ai-chat-owner-v1",1);
+      req.onupgradeneeded=()=>req.result.createObjectStore("session");
+      req.onsuccess=()=>resolve(req.result);
+      req.onerror=req.onblocked=()=>reject(new Error("storage"));
+    });
+    try{
+      return await new Promise((resolve,reject)=>{
+        const tx=db.transaction("session",action==="read"?"readonly":"readwrite");
+        const store=tx.objectStore("session");
+        const req=action==="read"?store.get("owner"):action==="save"?store.put(value,"owner"):store.delete("owner");
+        tx.oncomplete=()=>resolve(req.result);
+        tx.onabort=()=>reject(tx.error);
+      });
+    }finally{db.close()}
+  }
+  async function rememberOwner(token){
+    const key=await crypto.subtle.generateKey({name:"AES-GCM",length:256},false,["encrypt","decrypt"]);
+    const iv=crypto.getRandomValues(new Uint8Array(12));
+    const data=await crypto.subtle.encrypt({name:"AES-GCM",iv},key,new TextEncoder().encode(token));
+    await ownerStore("save",{key,iv,data});
+  }
+  async function startOwner(){
+    $("openAccess").disabled=$("logoutAccess").disabled=true;
+    try{
+      try{
+        const item=await ownerStore("read");
+        if(item)accessToken=new TextDecoder().decode(await crypto.subtle.decrypt({name:"AES-GCM",iv:item.iv},item.key,item.data));
+      }catch{accessToken=""}
+      const state=await refreshAccess();
+      if(!state){accessToken="";openAccessDialog();$("accessResult").textContent="تعذر الاتصال. أعد تحميل الصفحة للمحاولة مرة ثانية.";return}
+      if(!state.authenticated){
+        if(accessToken)await ownerStore("clear").catch(()=>{});
+        accessToken="";
+        if(state.configured){openAccessDialog();return}
+      }
+      loadModels();loadImageModels();
+    }finally{$("openAccess").disabled=$("logoutAccess").disabled=false}
+  }
   function openAccessDialog(){
+    $("rememberOwner").checked=false;
     if($("settingsDialog").open)$("settingsDialog").close();
     $("accessResult").textContent="";$("accessPassword").value="";
     if(!$("accessDialog").open)$("accessDialog").showModal();
@@ -915,19 +956,24 @@ dialog{border-radius:24px;padding:18px}
   $("openAccess").addEventListener("click",openAccessDialog);
   $("closeAccess").addEventListener("click",()=>{$("accessPassword").value="";$("accessDialog").close()});
   $("loginAccess").addEventListener("click",async()=>{
-    const token=$("accessPassword").value.trim();$("accessPassword").value="";
+    const remember=$("rememberOwner").checked;const token=$("accessPassword").value.trim();$("accessPassword").value="";
     if(!token){$("accessResult").textContent="أدخل رمز الدخول.";return}
     const b=$("loginAccess");b.disabled=true;accessToken=token;
     try{
       const data=await refreshAccess();
-      if(!data?.configured){accessToken="";$("accessResult").textContent="لم تُفعّل الحماية في Worker بعد. أضف MYAI_ACCESS_TOKEN أولًا.";return}
+      if(!data){accessToken="";$("accessResult").textContent="تعذر الاتصال، حاول مرة أخرى.";return}
+      if(!data.configured){accessToken="";$("accessResult").textContent="لم تُفعّل الحماية في Worker بعد. أضف MYAI_ACCESS_TOKEN أولًا.";return}
       if(!data.authenticated){accessToken="";$("accessResult").textContent="رمز الدخول غير صحيح.";return}
+      try{if(remember)await rememberOwner(token);else await ownerStore("clear")}
+      catch{alert(remember?"تم الدخول، لكن تعذر حفظ الرمز. استخدم سفاري خارج التصفح الخاص.":"تعذر حذف بيانات الدخول السابقة. امسح بيانات الموقع إذا لزم الأمر.")}
       $("accessDialog").close();setStatus("تم تسجيل دخول المالك.");await Promise.all([loadModels(),loadImageModels()]);
     }finally{b.disabled=false}
   });
-  $("logoutAccess").addEventListener("click",()=>{
+  $("logoutAccess").addEventListener("click",async()=>{
     if(busy){alert("أنه الطلب الحالي أولًا.");return}
-    accessToken="";memoryKey=null;clearTimeout(memorySyncTimer);$("memoryStatus").textContent="الذاكرة السحابية مقفلة.";refreshAccess();setStatus("تم تسجيل الخروج من API. المحادثات المحلية باقية على الجهاز.");
+    accessToken="";
+    try{await ownerStore("clear")}catch{alert("تعذر نسيان الجهاز. امسح بيانات الموقع من المتصفح.")}
+    memoryKey=null;clearTimeout(memorySyncTimer);$("memoryStatus").textContent="الذاكرة السحابية مقفلة.";refreshAccess();setStatus("تم تسجيل الخروج من API. المحادثات المحلية باقية على الجهاز.");
   });
   $("openPython").addEventListener("click",()=>{$("settingsDialog").close();$("pythonDialog").showModal()});
   $("closePython").addEventListener("click",()=>{$("pythonDialog").close()});
@@ -1080,7 +1126,7 @@ dialog{border-radius:24px;padding:18px}
   $("retryRequest").addEventListener("click",()=>{if(!busy&&failedRequest)runRequest(failedRequest)});
   renderHistory();
   renderSettingsChats();
-  refreshAccess().then(data=>{if(data?.configured&&!data.authenticated){openAccessDialog();return}loadModels();loadImageModels()});
+  startOwner();
   async function send(){
     const text=$("prompt").value.trim();
     if((!text&&!pendingImages.length&&!pendingDocument)||busy)return;

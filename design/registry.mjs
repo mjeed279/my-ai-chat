@@ -5,5 +5,5 @@ for(const [name,url] of Object.entries({button:'https://ui.shadcn.com/r/styles/n
  const json=await res.json()
  if(json.name!==name) throw Error(name)
  const src=json.files.find(f=>f.path.endsWith(name+'.tsx')).content.replace(/from ["'](?:cn|@\/lib\/utils)["']/g,'from "./utils"')
- await writeFile(name+'.tsx',src)
+ await writeFile(name+'.tsx',(name==='number-ticker'?'import * as React from "react";\n':'')+src)
 }

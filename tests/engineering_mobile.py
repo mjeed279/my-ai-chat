@@ -47,6 +47,27 @@ with sync_playwright() as w:
  p.evaluate("document.querySelector('#newChat').click()")
  send();assert len(req)==2 and 'Impeccable' not in req[-1]['messages'][-1]['content'] and 'mobile' not in req[-1]['messages'][-1]['content']
  assert not errors,errors
+
+ # Verify 30B setup and selection with a synthetic Colab and no network traffic.
+ qid='huihui-qwen3-coder-30b-a3b-abliterated-colab'
+ calls=[]
+ def qr(r):
+  calls.append(r.request.method)
+  return r.fulfill(json={'state':'building' if r.request.method=='POST' else 'ready'},headers={'access-control-allow-origin':'*'})
+ p.route('**/api/colab/qwen30',qr)
+ p.route('**/api/models',lambda r:r.fulfill(json={'models':[{'id':qid,'provider':'colab','label':'Qwen3-Coder 30B'}],'defaultModel':qid},headers={'access-control-allow-origin':'*'}))
+ p.evaluate("document.querySelector('#modelShortcut').click()")
+ click('refreshModels')
+ p.wait_for_selector('#q30Start')
+ click('q30Start')
+ p.wait_for_function("document.getElementById('q30State').textContent.includes('جارٍ التجهيز')")
+ click('q30Check')
+ p.wait_for_function("document.getElementById('q30State').textContent.includes('جاهز')")
+ assert calls==['POST','GET'],calls
+ click('closeSettings')
+ send()
+ assert req[-1]['model']==qid and not errors,errors
+ print('PASS Qwen3-Coder routing',engine)
  print('PASS') # Separate browser profiles and a one-use synthetic enrollment, never live secrets
  enrolled={'token':None,'used':False,'offline':False}
  def profile():

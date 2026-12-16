@@ -341,7 +341,7 @@ dialog{border-radius:24px;padding:18px}
 <p id="pairInfo" role="status">فعّل الدخول التلقائي على آيفونك الشخصي فقط. استخدم سفاري العادي. يبقى آخر متصفحين اعتمدتهما مسجّلين. إذا فتحت الرابط داخل تطبيق آخر، انسخ الرابط الأصلي والصقه في سفاري قبل التأكيد.</p>
 <button type="button" class="primary" style="width:100%;min-height:48px" id="pairConfirm">اعتماد هذا الآيفون</button>
 <button type="button" id="pairCancel" style="width:100%;margin-top:10px">إلغاء</button></dialog>
-<dialog id="accessDialog"><div class="settings-head"><h2>دخول المالك</h2><button id="closeAccess" class="iconbtn" aria-label="إغلاق">×</button></div><div class="option-card"><p id="accessDialogInfo">هذا المتصفح غير معتمد. أدخل رمز المالك للدخول في هذه الجلسة.</p><label for="accessPassword">رمز الدخول</label><input id="accessPassword" type="password" maxlength="512" autocomplete="off" placeholder="رمز الدخول الخاص بك"><button id="loginAccess" type="button" class="primary">دخول</button><p id="accessResult" role="status"></p></div></dialog>
+<dialog id="accessDialog"><div class="settings-head"><h2>دخول المالك</h2><button id="closeAccess" class="iconbtn" aria-label="إغلاق">×</button></div><div class="option-card"><p id="accessDialogInfo">للدخول التلقائي، الصق رابط الاعتماد الخاص بك كاملًا هنا واضغط «متابعة». يمكنك أيضًا استخدام رمز المالك لجلسة واحدة.</p><label for="accessPassword">رابط الاعتماد أو رمز الدخول</label><input id="accessPassword" type="password" maxlength="512" autocomplete="off" placeholder="الصق رابط الاعتماد هنا"><button id="loginAccess" type="button" class="primary">متابعة</button><p id="accessResult" role="status"></p></div></dialog>
 <dialog id="pythonDialog"><div class="settings-head"><h2>مختبر Python</h2><button id="closePython" class="iconbtn" aria-label="إغلاق">×</button></div><div class="option-card"><p>يُنفّذ الكود المدخل بعد تأكيدك في جلسة Colab CPU المرتبطة. راجع الكود أولًا؛ لا تلصق كودًا لا تثق به.</p><label for="pythonCode">Python</label><textarea id="pythonCode" rows="8" maxlength="8000" spellcheck="false" dir="ltr">print("Hello, MY AI!")</textarea><button id="runPython" class="primary" type="button">تشغيل الكود</button><button id="copyPythonOutput" type="button">نسخ الناتج</button><pre id="pythonOutput" dir="auto" aria-live="polite"></pre></div></dialog>
 <dialog id="settingsDialog">
   <div class="settings-head"><h2>الإعدادات</h2><button id="closeSettings" class="iconbtn" aria-label="إغلاق">×</button></div>
@@ -1378,8 +1378,27 @@ dialog{border-radius:24px;padding:18px}
     const data=await crypto.subtle.encrypt({name:"AES-GCM",iv},key,new TextEncoder().encode(token));
     await ownerStore("save",{key,iv,data});
   }
-  let invite=location.hash.match(/^#trust=([0-9a-f]{64})$/)?.[1]||"";
-  if(invite)window.history.replaceState(null,"",location.pathname+location.search);
+  function parseTrustLink(value){
+    try{
+      const u=new URL(value);
+      if(u.origin!==location.origin||u.username||u.password||!/^\/my-ai-chat\/(index\.html)?$/.test(u.pathname))return "";
+      return u.hash.match(/^#trust=([0-9a-f]{64})$/)?.[1]||"";
+    }catch{return ""}
+  }
+  function takeTrustLink(){
+    const code=parseTrustLink(location.href);
+    if(code)window.history.replaceState(null,"",location.pathname+location.search);
+    return code;
+  }
+  let invite=takeTrustLink();
+  window.addEventListener("hashchange",()=>{
+    const code=takeTrustLink();
+    if(!code||pairing)return;
+    invite=code;
+    $("accessDialog").close();
+    $("accessPassword").value="";
+    if(!$("pairDialog").open)startOwner();
+  });
   const isBrowserToken=t=>/^browser1_[a-f0-9]{64}$/.test(t);
   async function readOwner(){
     const item=await ownerStore("read");
@@ -1410,7 +1429,7 @@ dialog{border-radius:24px;padding:18px}
       if(!state){accessToken="";setStatus("تعذر الاتصال. بيانات الدخول محفوظة، أعد تحميل الصفحة عند عودة الاتصال.");return}
       if(!state.authenticated){
         accessToken="";
-        if(state.configured){openAccessDialog();return}
+        if(state.configured&&!invite&&!$("pairDialog").open){openAccessDialog();return}
       }
       loadModels();loadImageModels();
     }finally{$("openAccess").disabled=$("logoutAccess").disabled=false}
@@ -1454,7 +1473,18 @@ dialog{border-radius:24px;padding:18px}
   $("closeAccess").addEventListener("click",()=>{$("accessPassword").value="";$("accessDialog").close()});
   $("loginAccess").addEventListener("click",async()=>{
     const token=$("accessPassword").value.trim();$("accessPassword").value="";
-    if(!token){$("accessResult").textContent="أدخل رمز الدخول.";return}
+    if(!token){$("accessResult").textContent="الصق رابط الاعتماد أو أدخل رمز الدخول.";return}
+    const code=parseTrustLink(token);
+    if(code){
+      invite=code;
+      $("accessDialog").close();
+      await startOwner();
+      return
+    }
+    if(/^(https?:|#trust=)/i.test(token)||token.includes("#trust=")){
+      $("accessResult").textContent="الرابط غير مكتمل. انسخ رابط الاعتماد من الرسالة الأصلية كاملًا.";
+      return
+    }
     const b=$("loginAccess");b.disabled=true;accessToken=token;
     try{
       const data=await refreshAccess();

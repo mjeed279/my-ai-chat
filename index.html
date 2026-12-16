@@ -298,6 +298,14 @@ dialog{border-radius:24px;padding:18px}
  :root:not(.still) button:active svg{transform:scale(.83) rotate(-6deg)}
 }
 .still *,.still *::before{animation:none!important;transition:none!important;scroll-behavior:auto!important}
+#lvSide{color:var(--accent);min-height:44px;margin-top:8px}#panel-live{overflow-wrap:anywhere}
+#panel-live summary{cursor:pointer;font-weight:650}#panel-live p,#panel-live li{font-size:14px;line-height:1.8;margin:7px 0}
+#panel-live a{color:var(--accent)}#panel-live ol{padding-inline-start:20px}
+#panel-live button,#panel-live textarea,#lvHost{width:100%;margin:5px 0;box-sizing:border-box;min-height:44px}
+#panel-live textarea,#lvHost{padding:10px;font-size:16px;border-radius:12px;background:var(--field);color:var(--text);border:1px solid var(--line)}
+#panel-live [hidden]{display:none!important}#lvVoice{width:auto}
+#panel-live video,#panel-live img{max-height:35dvh;width:100%;object-fit:contain;border-radius:12px}
+#panel-live .liveRow{display:flex;gap:6px}#panel-live .liveRow>*{flex:1;min-width:0}#panel-live #lvAnswer{font-size:16px;color:var(--text)}
 </style>
 </head>
 <body>
@@ -307,7 +315,7 @@ dialog{border-radius:24px;padding:18px}
   <button id="sideNewChat" class="primary"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg> محادثة جديدة</button>
   <input id="historySearch" type="search" placeholder="البحث في المحادثات" aria-label="البحث في المحادثات" autocomplete="off"><label for="projectFilter">المشاريع</label><select id="projectFilter" aria-label="تصفية المحادثات بحسب المشروع"><option value="">جميع المشاريع</option></select><div class="history-label">المحادثات السابقة</div>
   <div id="historyList"></div>
-  <button id="launchArtSide">محرر الصور والحركة</button><button id="sideSettings"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m10 3-.6 2.5-2 .9-2.3-1.2-2 3.5 1.8 1.8v2.2l-1.8 1.8 2 3.5 2.3-1.2 2 .9.6 2.5h4l.6-2.5 2-.9 2.3 1.2 2-3.5-1.8-1.8v-2.2l1.8-1.8-2-3.5-2.3 1.2-2-.9L14 3z"/></svg> الإعدادات</button>
+  <button id="lvSide" type="button">◉ MY AI Live · مرشدي</button><button id="launchArtSide">محرر الصور والحركة</button><button id="sideSettings"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m10 3-.6 2.5-2 .9-2.3-1.2-2 3.5 1.8 1.8v2.2l-1.8 1.8 2 3.5 2.3-1.2 2 .9.6 2.5h4l.6-2.5 2-.9 2.3 1.2 2-3.5-1.8-1.8v-2.2l1.8-1.8-2-3.5-2.3 1.2-2-.9L14 3z"/></svg> الإعدادات</button>
   <div class="small" style="text-align:center;margin-top:10px">MY AI · مساحة محادثاتك</div>
 </aside>
 <header><div class="actions head-brand"><button class="iconbtn" id="sidebarToggle" title="المحادثات" aria-label="المحادثات"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h12M4 18h16"/></svg></button><div class="brand"><span class="ai-mark" aria-hidden="true"><svg viewBox="0 0 48 48" fill="none"><path d="M24 4c0 12 8 20 20 20-12 0-20 8-20 20 0-12-8-20-20-20C16 24 24 16 24 4Z" fill="currentColor"/><circle cx="37" cy="11" r="3" fill="currentColor"/></svg></span><span>MY AI</span></div></div><button id="modelShortcut" type="button" title="اختيار النموذج"><span id="modelLabel">النموذج</span><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><div class="actions head-tools"><button class="iconbtn" id="newChat" title="محادثة جديدة" aria-label="محادثة جديدة"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7M15 5l4 4M10 14l1-4 7-7 4 4-7 7-5 1z"/></svg></button><button class="iconbtn" id="imageStudioOpen" title="مولد الصور" aria-label="مولد الصور"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m3 17 6-6 4 4 3-3 5 5"/></svg></button><button class="iconbtn" id="settings" title="الإعدادات" aria-label="الإعدادات"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m10 3-.6 2.5-2 .9-2.3-1.2-2 3.5 1.8 1.8v2.2l-1.8 1.8 2 3.5 2.3-1.2 2 .9.6 2.5h4l.6-2.5 2-.9 2.3 1.2 2-3.5-1.8-1.8v-2.2l1.8-1.8-2-3.5-2.3 1.2-2-.9L14 3z"/></svg></button></div></header>
@@ -339,11 +347,54 @@ dialog{border-radius:24px;padding:18px}
   <div class="settings-head"><h2>الإعدادات</h2><button id="closeSettings" class="iconbtn" aria-label="إغلاق">×</button></div>
   <div class="settings-tabs">
     <button class="active" data-tab="general">عام</button>
-    <button data-tab="agents">فريق الوكلاء</button><button data-tab="colab">Google Colab</button>
+    <button data-tab="live">مرشدي Live</button><button data-tab="agents">فريق الوكلاء</button><button data-tab="colab">Google Colab</button>
     <button data-tab="models">النماذج</button>
     <button data-tab="memory">الذاكرة السحابية</button><button data-tab="personal">التخصيص</button><button data-tab="monitor">حالة النظام</button>
   </div>
-  <section class="settings-panel" id="panel-agents">
+  <section id="panel-live" class="settings-panel">
+ <div class="option-card">
+  <strong><bdi>MY AI Live</bdi> · مرشد الخطوة التالية</strong>
+  <p>اختر الطريقة التي تناسبك. لا تُرسل كلمات السر أو رموز التحقق أو صفحات الدفع. لا يحفظ المرشد الصور أو الأسئلة في سجل المحادثات.</p>
+  <div class="liveRow"><button id="lvRevoke">إلغاء كل جلسات المرشد</button><button id="lvQuiet">إسكات الصوت</button></div>
+  <p role="status" id="lvState"></p>
+ </div>
+ <details class="option-card" open><summary>١ · مرافق Safari</summary>
+  <p>يقرأ أسماء الأزرار والروابط الظاهرة على الموقع الذي تختاره. يعرضها قبل الإرسال إلى Groq ثم ينطق خطوة واحدة. بعض الصفحات لا تسمح بالقراءة.</p>
+  <ol><li>ثبّت <a href="https://apps.apple.com/sa/app/userscripts/id1463298887" target="_blank" rel="noopener">Userscripts</a> وافتحه واختر مجلد السكربتات.</li>
+  <li><a download="my-ai-live.user.js" href="./my-ai-live.user.js">نزّل ملف المرشد</a> واحفظه في نفس المجلد بصيغة ‎.user.js.</li>
+  <li>فعّل الإضافة في إعدادات Safari واسمح لها على موقع MY AI والموقع المطلوب فقط. حدّث هذه الصفحة.</li></ol>
+  <label for="lvHost">اسم الموقع كما في شريط العنوان</label><input id="lvHost" type="url" value="www.kaggle.com" dir="ltr" autocomplete="off" autocapitalize="none">
+  <button class="primary" id="lvPair">تجهيز اقتران لمدة ٢٠ دقيقة</button>
+  <button id="liveBind" hidden>تأكيد الربط عبر Userscripts</button>
+  <p id="lvPairInfo" role="status"></p>
+  <p>بعد التأكيد افتح الموقع وحدّثه واضغط «مرشدي». اكتب هدفك أو أمله بلوحة المفاتيح. المتابعة التلقائية اختيارية لخمس نقرات، وتتوقف عند إخفاء الصفحة أو تصغير اللوحة.</p>
+ </details>
+ <div class="option-card">
+  <strong>٢ · توجيه من لقطة أو بث</strong>
+  <label for="lvGoal">وش تبي تسوي؟</label><textarea id="lvGoal" rows="2" maxlength="500" placeholder="مثال: وين أختار GPU في Kaggle؟"></textarea>
+  <div class="liveRow"><button id="lvMic">إملاء صوتي</button><button id="lvSelect">اختيار لقطة شاشة</button></div>
+  <input id="lvFile" hidden type="file" accept="image/*">
+  <video id="lvVideo" playsinline muted hidden></video><img id="lvStill" hidden alt="اللقطة التي سترسلها">
+  <p>تُرسل لقطة واحدة مع هدفك وآخر توجيه إلى Groq عند طلب الإرشاد. راجع اللقطة قبل إرسالها. الحد الداخلي ٤٠ طلبًا يوميًا وقد يطبّق المزود حدًا أقل.</p>
+  <label><input type="checkbox" id="lvVoice" checked> قراءة الخطوة بالعربية</label>
+  <div class="liveRow"><button id="lvAsk" class="primary">أرشدني الآن</button><button id="lvClear">مسح اللقطة والرد</button></div>
+  <p id="lvAnswer" role="status"></p><button id="lvReplay" hidden>استماع مجددًا</button>
+ </div>
+ <details class="option-card"><summary>٣ · بث مباشر تجريبي</summary>
+  <p>إذا كان المتصفح يدعم مشاركة الشاشة استخدم الزر المباشر. على الآيفون جرّب <a href="https://apps.apple.com/sa/app/id1477313005" target="_blank" rel="noopener">Larix Screencaster</a> عبر WHIP. قد تنطبق قيود التطبيق أو يتوقف Safari في الخلفية. لا تشترِ اشتراكًا للتجربة.</p>
+  <button id="lvDisplay">مشاركة شاشة المتصفح</button>
+  <p>في Larix اختر WHIP وفيديو H.264 دون صوت، واستخدم عنوان البث ورمز Bearer المؤقت. ابدأ بث الشاشة ثم ارجع هنا مباشرة لإتمام الاتصال. لا تشارك الرمز.</p>
+  <button id="lvStart">تجهيز استقبال Larix</button>
+  <div class="liveRow"><button id="lvURL">نسخ عنوان WHIP</button><button id="lvToken" disabled>نسخ رمز البث</button></div>
+  <p id="lvSignal" role="status"></p>
+  <p>بعد ظهور المعاينة أعلاه، تستطيع تشغيل نافذة عائمة إذا كانت مدعومة ثم تفعيل المتابعة. قد يظهر تكرار للشاشة أثناء عرضها على نفس الجهاز.</p>
+  <div class="liveRow"><button id="lvPip">نافذة عائمة</button><button id="lvAuto">متابعة ٥ لقطات</button></div>
+  <button id="lvStop">إيقاف الاستقبال والمتابعة</button>
+  <p>أوقف البث أيضًا من مركز التحكم في الآيفون. أغلقه قبل عرض أي معلومات خاصة.</p>
+ </details>
+ <details class="option-card"><summary>الضغط بصوتك على الآيفون</summary><p>افتح الإعدادات ← تسهيلات الاستخدام ← التحكم بالصوت. اختر لغة مدعومة واعرض أرقام العناصر. بعد سماع التوجيه، انطق أمر الضغط مع الرقم باللغة المختارة. أنت تتحكم بالنقرات.</p></details>
+</section>
+<section class="settings-panel" id="panel-agents">
  <div class="option-card">
   <strong>فريق المهام</strong>
   <p>اكتب طلبك وتابع مراحل العمل. تُحفظ النتائج مشفّرة في D1 برمز المالك. صدّرها قبل تغييره. تجنّب إدخال الأسرار.</p>
@@ -1401,6 +1452,10 @@ dialog{border-radius:24px;padding:18px}
   });
   $("logoutAccess").addEventListener("click",async()=>{
     if(busy){alert("أنه الطلب الحالي أولًا.");return}
+    if(accessToken){
+      try{const r=await apiFetch(new URL("/api/live",API_URL),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action:"revoke"}),signal:AbortSignal.timeout(4000)});if(!r.ok)throw Error()}
+      catch{alert("تعذر إلغاء جلسات المرشد. ستنتهي تلقائيًا خلال ٢٠ دقيقة.")}
+    }
     if(isBrowserToken(accessToken)){
       try{const res=await apiFetch(API_URL.replace("/api/chat","/api/access/forget"),{method:"POST"});if(!res.ok)throw Error()}
       catch{alert("تعذر إلغاء الاعتماد على الخادم. سنحذف بيانات هذا المتصفح محليًا.")}
@@ -1695,6 +1750,164 @@ dialog{border-radius:24px;padding:18px}
   $("prompt").addEventListener("keydown",e=>{if(e.key==="Enter"&&!e.shiftKey&&!e.isComposing){e.preventDefault();send()}});
   $("prompt").addEventListener("input",()=>{$("prompt").style.height="auto";$("prompt").style.height=Math.min($("prompt").scrollHeight,150)+"px"});
   if(!current())makeChat();else render();
+  (()=>{
+    const L=n=>$("lv"+n),video=L("Video"),note=t=>L("State").textContent=t,signal=t=>L("Signal").textContent=t;
+    const endpoint=new URL("/api/live",API_URL);
+    let secret="",peer=null,cycle=0,expiry,poll,auto,remaining=0,mic,controller,image="",previous="",mediaSeq=0,sessionSeq=0;
+    async function api(action,body={},abort){
+      const r=await apiFetch(endpoint,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({action,...body}),signal:abort||AbortSignal.timeout(30000)});
+      const d=await r.json();if(!r.ok)throw Error(d.error||"تعذر الاتصال.");return d;
+    }
+    const guard=fn=>async e=>{try{await fn(e)}catch(err){note(err.message||"تعذر تنفيذ الطلب.")}};
+    function quiet(){window.speechSynthesis?.cancel()}
+    function speak(t){
+      if(!t||!window.speechSynthesis)return;
+      quiet();const u=new SpeechSynthesisUtterance(t);u.lang="ar-SA";u.rate=.98;speechSynthesis.speak(u)
+    }
+    function prime(){if(L("Voice").checked)speak("حاضر")}
+    L("Voice").onchange=()=>{if(!L("Voice").checked)quiet()};
+    L("Quiet").onclick=()=>{quiet();L("Voice").checked=false};
+    L("Replay").onclick=()=>speak(previous);
+    L("Side").onclick=()=>{closeSidebar();openSettings("live")};
+    L("Pair").onclick=guard(async()=>{
+      const seq=++sessionSeq;
+      let host=L("Host").value.trim().toLowerCase().replace(/^https:\/\//,"").split("/")[0];
+      if(!/^[a-z0-9.-]+\.[a-z]{2,}$/.test(host))return note("اكتب اسم نطاق صحيحًا.");
+      const d=await api("issue",{kind:"page",host});if(seq!==sessionSeq)return;
+      const b=$("liveBind");Object.assign(b.dataset,{host:d.host,key:d.secret,expires:String(d.expires)});
+      b.hidden=b.disabled=false;b.textContent="تأكيد الربط عبر Userscripts";
+      L("PairInfo").textContent="اضغط تأكيد الربط لهذا الموقع فقط · "+host;
+      setTimeout(()=>{if(b.dataset.expires===String(d.expires)){delete b.dataset.key;b.hidden=true;L("PairInfo").textContent="انتهت مهلة الاقتران."}},1200000);
+    });
+    $("liveBind").onclick=()=>setTimeout(()=>{if(!$("liveBind").disabled)L("PairInfo").textContent="لم تستجب الإضافة. تأكد من حفظ الملف وتفعيل Userscripts والسماح لهذا الموقع، ثم حدّث الصفحة."},1800);
+    L("Mic").onclick=guard(()=>{
+      if(!SpeechRecognition)return note("استخدم زر الإملاء في لوحة المفاتيح.");
+      if(mic){mic.stop();return}
+      const r=mic=new SpeechRecognition();r.lang="ar-SA";r.onresult=e=>{if(mic===r)L("Goal").value=e.results[0][0].transcript};
+      r.onend=()=>{mic=null;L("Mic").textContent="إملاء صوتي"};
+      r.onerror=()=>note("جرّب الإملاء من لوحة المفاتيح.");r.start();L("Mic").textContent="إيقاف الإملاء"
+    });
+    function snapshot(src){
+      const w=src.videoWidth||src.naturalWidth,h=src.videoHeight||src.naturalHeight;
+      if(!w||!h)throw Error("انتظر ظهور الشاشة.");
+      const scale=Math.min(1,1280/Math.max(w,h)),c=document.createElement("canvas");
+      c.width=Math.round(w*scale);c.height=Math.round(h*scale);c.getContext("2d").drawImage(src,0,0,c.width,c.height);
+      return c.toDataURL("image/jpeg",.74)
+    }
+    function halt(){
+      remaining=0;clearTimeout(auto);L("Auto").textContent="متابعة ٥ لقطات";controller?.abort();controller=null;L("Ask").disabled=false;
+    }
+    function stop(){
+      cycle++;halt();clearTimeout(expiry);clearTimeout(poll);secret="";L("Token").disabled=true;
+      peer?.close();peer=null;
+      video.srcObject?.getTracks().forEach(t=>t.stop());video.srcObject=null;video.hidden=true;signal("تم إيقاف الاستقبال هنا. أوقف بث الآيفون أيضًا.");
+    }
+    function clear(){
+      mediaSeq++;halt();image=previous="";L("Still").removeAttribute("src");L("Still").hidden=L("Replay").hidden=true;
+      L("Answer").textContent="";quiet()
+    }
+    L("Clear").onclick=clear;
+    L("Select").onclick=()=>L("File").click();
+    L("File").onchange=guard(async e=>{
+      const f=e.target.files[0];e.target.value="";if(!f)return;
+      stop();clear();const seq=mediaSeq;
+      const src=new Image(),url=URL.createObjectURL(f);src.src=url;
+      try{await src.decode();if(seq!==mediaSeq)return;image=snapshot(src);L("Still").src=image;L("Still").hidden=false;note("لم تُرسل اللقطة بعد.")}finally{URL.revokeObjectURL(url)}
+    });
+    async function guide(){
+      if(controller)return;
+      const goal=L("Goal").value.trim();
+      if(!goal||!image&&!video.srcObject){halt();L("Answer").textContent="اكتب هدفك واختر لقطة أو ابدأ البث.";return}
+      const ctrl=controller=new AbortController(),timeout=setTimeout(()=>ctrl.abort(),32000);
+      L("Ask").disabled=true;L("Answer").textContent="أراجع الخطوة…";
+      try{
+        const d=await api("guide",{goal,previous,image:image||snapshot(video)},ctrl.signal);
+        if(controller!==ctrl)return;
+        previous=d.answer;L("Answer").textContent=previous;L("Replay").hidden=false;
+        if(L("Voice").checked)speak(previous);
+        note("متبقي اليوم للمرشد · "+d.left);
+        if(remaining>0&&--remaining>0){L("Auto").textContent="إيقاف المتابعة · "+remaining;auto=setTimeout(guide,12000)}
+        else L("Auto").textContent="متابعة ٥ لقطات";
+      }catch(err){if(controller===ctrl){halt();L("Answer").textContent=err.name==="AbortError"?"انتهت المهلة.":err.message}}
+      finally{clearTimeout(timeout);if(controller===ctrl){controller=null;L("Ask").disabled=false}}
+    }
+    L("Ask").onclick=()=>{halt();prime();guide()};
+    L("Auto").onclick=()=>{
+      if(remaining){halt();signal("توقفت المتابعة.");return}
+      if(!video.srcObject||video.readyState<2)return signal("انتظر ظهور الفيديو أولًا.");
+      if(!confirm("إرسال حتى خمس لقطات من شاشتك إلى Groq، بفاصل ١٢ ثانية بعد كل رد؟ أغلق الصفحات الحساسة أولًا."))return;
+      halt();prime();remaining=5;L("Auto").textContent="إيقاف المتابعة";guide()
+    };
+    function preview(stream){
+      video.srcObject=stream;video.hidden=false;video.play().catch(()=>video.controls=true);
+      stream.getVideoTracks()[0].onended=()=>{if(video.srcObject===stream)stop()};
+      video.onplaying=()=>signal("البث متصل. لن تُرسل لقطات للتحليل حتى تختار الإرشاد.");
+    }
+    L("Display").onclick=guard(async()=>{
+      if(!navigator.mediaDevices?.getDisplayMedia)return signal("المتصفح لا يتيح مشاركة الشاشة. استخدم مرشد Safari أو Larix.");
+      stop();clear();const id=cycle;
+      const stream=await navigator.mediaDevices.getDisplayMedia({video:true,audio:false});
+      if(id!==cycle)return stream.getTracks().forEach(t=>t.stop());preview(stream);
+    });
+    L("Pip").onclick=guard(async()=>{
+      if(!video.srcObject)return signal("ابدأ الاستقبال أولًا.");
+      if(video.requestPictureInPicture)await video.requestPictureInPicture();
+      else if(video.webkitSetPresentationMode)video.webkitSetPresentationMode("picture-in-picture");
+      else signal("النافذة العائمة غير مدعومة هنا.")
+    });
+    L("URL").onclick=guard(async()=>{await navigator.clipboard.writeText(endpoint.href+"/whip");signal("تم نسخ عنوان WHIP.")});
+    L("Token").onclick=guard(async()=>{if(!secret)return;await navigator.clipboard.writeText(secret);signal("نُسخ رمز البث. ألصقه في خانة Bearer في Larix فقط.")});
+    L("Stop").onclick=()=>{stop();quiet()};
+    L("Start").onclick=guard(async()=>{
+      if(!window.RTCPeerConnection)return signal("WebRTC غير متاح.");
+      stop();clear();const serial=cycle;
+      const grant=await api("issue",{kind:"whip"});if(serial!==cycle)return;
+      secret=grant.secret;L("Token").disabled=false;
+      expiry=setTimeout(()=>{if(serial===cycle)stop()},1200000);
+      signal("جاهز لمدة ٢٠ دقيقة. انسخ العنوان والرمز وابدأ البث ثم ارجع هنا.");
+      let id,offset=0,joined=false;
+      async function check(){
+        if(serial!==cycle)return;
+        try{
+          let d=await api("signal",{secret,id,offset});
+          if(serial!==cycle)return;
+          if(d.offer){
+            peer?.close();const pc=peer=new RTCPeerConnection({iceServers:[]});
+            pc.ontrack=e=>{if(e.track.kind==="video"&&serial===cycle)preview(new MediaStream([e.track]))};
+            pc.onconnectionstatechange=()=>{if(pc!==peer)return;if(pc.connectionState==="failed"){stop();signal("فشل الاتصال المباشر. استخدم مرشد Safari.")}else if(pc.connectionState==="connected")joined=true};
+            signal("جارٍ ربط الفيديو…");
+            await pc.setRemoteDescription({type:"offer",sdp:d.offer});
+            for(const t of pc.getTransceivers())if(t.receiver.track.kind==="audio")t.direction="inactive";
+            await pc.setLocalDescription(await pc.createAnswer());
+            if(pc.iceGatheringState!=="complete")await new Promise(resolve=>{pc.onicegatheringstatechange=()=>{if(pc.iceGatheringState==="complete")resolve()};setTimeout(resolve,2500)});
+            if(serial!==cycle)return;
+            id=d.id;offset=0;d=await api("signal",{secret,id,answer:pc.localDescription.sdp,offset});
+          }
+          if(serial!==cycle)return;
+          if(d.waiting&&id){stop();return}
+          for(const frag of d.candidates||[]){
+            let mid="0";for(const line of frag.split(/\r?\n/)){
+              if(line.startsWith("a=mid:"))mid=line.slice(6);
+              if(line.startsWith("a=candidate:"))await peer.addIceCandidate({sdpMid:mid,candidate:line.slice(2)}).catch(()=>{});
+            }
+          }
+          offset=d.offset||0;
+          if(serial===cycle)poll=setTimeout(check,joined?5000:1800);
+        }catch(e){if(serial===cycle){stop();signal("تعذر استقبال البث. "+e.message)}}
+      }
+      check()
+    });
+    function leave(){
+      stop();clear();mic?.abort();mic=null;L("Goal").value="";sessionSeq++;
+      delete $("liveBind").dataset.key;$("liveBind").hidden=true;
+    }
+    L("Revoke").onclick=guard(async()=>{leave();await api("revoke");note("ألغيت صلاحيات المرشد والبث.");L("PairInfo").textContent=""});
+    $("logoutAccess").addEventListener("click",leave);
+    $("settingsDialog").addEventListener("close",leave);
+    document.querySelectorAll('[data-tab]').forEach(b=>b.addEventListener("click",()=>{if(b.dataset.tab!=="live")leave()}));
+    window.addEventListener("pagehide",leave);
+  })();
+
   // Agent controls share the application's owner session, never a provider key.
   (()=>{
     const el=id=>$("team"+id);

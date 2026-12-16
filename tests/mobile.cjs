@@ -15,6 +15,11 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
  return r.fulfill({status,json,headers:{'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'*'}});
  });
  await p.goto('https://mjeed279.github.io/my-ai-chat/');
+ await p.click('#sidebarToggle');await p.click('#lvSide');
+ await p.waitForSelector('#panel-live:visible');
+ await p.click('#lvAsk');
+ assert((await p.locator('#lvAnswer').textContent()).includes('اكتب هدفك'));
+ await p.click('#closeSettings');
  await p.click('#sidebarToggle');await p.click('#launchArtSide');
  const f=p.frameLocator('#studioMotion iframe');
  await f.locator('#label').fill('اختبار');

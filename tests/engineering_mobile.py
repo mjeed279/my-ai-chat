@@ -92,7 +92,7 @@ with sync_playwright() as w:
   page=ctx.new_page()
   page.on('pageerror',lambda e:errors.append(str(e)))
   page.set_default_timeout(7000)
-  page.goto('https://example.org/'+('#trust='+'a'*64 if pair else ''))
+  page.goto('https://example.org/my-ai-chat/'+('#trust='+'a'*64 if pair else ''))
   return page
  ctx=profile()
  a=visit(ctx,True)

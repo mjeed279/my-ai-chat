@@ -471,6 +471,7 @@ dialog{border-radius:24px;padding:18px}
     <div class="option-card"><strong>نموذج المحادثات النصية</strong><p>تظهر هنا النماذج المجانية من Unlid وInferway، وتُضاف نماذج Token Harbor المجانية عند ربط حسابه.</p>
       <label for="textModelSelect">اختر النموذج النصي</label>
       <select id="textModelSelect" style="width:100%;border:1px solid var(--line);border-radius:12px;background:#101218;color:var(--text);padding:12px;font:inherit" disabled><option>جارٍ تحميل النماذج...</option></select>
+      <p id="ouStatus" role="status">DeepSeek V4.1 Flash 1214 Uncensored · جارٍ التحقق من الربط</p>
       <div id="q30Box" hidden style="margin:10px 0">
         <p class="small">تُنزّل نسخة Q3_K_S بحجم 13.3 جيجابايت على جلسة Colab المؤقتة. يلزم توفر T4، وقد تحتاج لإعادة التجهيز بعد انتهاء الجلسة. تجنّب تشغيل DeepSeek على نفس البطاقة أثناء التجهيز.</p>
         <button id="q30Start" class="primary">تجهيز Qwen3-Coder على Colab</button>
@@ -633,6 +634,7 @@ dialog{border-radius:24px;padding:18px}
   let fallbackEnabled = localStorage.getItem("myai_fallback_v2")==="1";
   let autoMemoryEnabled = localStorage.getItem("myai_auto_memory_v1")==="1";
   let projectFilter = "";
+  const ou1214Id="deepseek-v4.1-flash-1214-uncensored";
   let catalogModels = [];
   let preferences = load("myai_preferences_v1",{style:"balanced",language:"auto",autoModel:false});
   let selectedModel = localStorage.getItem("myai_selected_text_model_v1") || "deepseek-v4.1-flash-abliterated:free";
@@ -1084,6 +1086,7 @@ dialog{border-radius:24px;padding:18px}
         option.textContent=model.label||model.id;
         select.appendChild(option);
       });
+      $("ouStatus").textContent="DeepSeek V4.1 Flash 1214 Uncensored · "+(data.openUncensoredReady?"المفتاح مضاف · مدفوع عند الاختيار":"يلزم إضافة OU_API_KEY إلى أسرار my-ai-secure في Cloudflare");
       catalogModels=data.models.slice();$("monitorModels").textContent="النماذج في القائمة: "+catalogModels.length+" (الحصص غير مؤكدة).";
       if(!data.models.some(model=>model.id===selectedModel))selectedModel=data.defaultModel||data.models[0].id;
       select.value=selectedModel;
@@ -1445,7 +1448,7 @@ dialog{border-radius:24px;padding:18px}
   });
   const coderId="@cf/qwen/qwen2.5-coder-32b-instruct";
   function chooseModel(text){
-    if(selectedModel===coderId||selectedModel===q30Id)return selectedModel;
+    if(selectedModel===ou1214Id||selectedModel===coderId||selectedModel===q30Id)return selectedModel;
     if(!preferences.autoModel||webSearchEnabled||pendingImages.length)return selectedModel;
     if(/(colab|كولاب|python|بايثون|execute|نفذ|نفّذ|شغل|شغّل)/i.test(text))return selectedModel;
     const available=catalogModels.filter(m=>["inferway","unlid"].includes(m.provider)&&typeof m.id==="string");
@@ -1813,6 +1816,10 @@ dialog{border-radius:24px;padding:18px}
     const images=hasImages?pendingImages.slice():[];
     const userText=text||(hasImages?"صف الصور المرفقة.":pendingDocument?"حلل الملف المرفق.":"");
     const specialty=taskMode();
+    if(!specialty&&selectedModel===ou1214Id){
+      if(hasImages||pendingDocument||webSearchEnabled){setStatus("اختر محادثة نصية بدون ملفات أو بحث لاستخدام DeepSeek 1214.");return}
+      if(!confirm("هذا طلب مدفوع. سيُرسل النص وسجل المحادثة إلى OpenUncensored ويُخصم من رصيدك. متابعة؟"))return;
+    }
     if(specialty&&(hasImages||webSearchEnabled)){setStatus("اختر دردشة للصور والبحث أو أوقف البحث وأزل الصورة.");return}
     const engPrefix=specialty==="design"?uiGuide(current()?.engineering?.ui):engPrepare(userText);
     if(engPrefix.length+userText.length>19000){setStatus("قلل النص أو ملفات البرمجة قبل الإرسال.");return}
@@ -1822,7 +1829,7 @@ dialog{border-radius:24px;padding:18px}
     const chat=current();
     const request={chatId:chat.id,specialty,review:!!specialty&&!!chat.secondPass,model:specialty?"openai/gpt-oss-120b":chooseModel(userText),webSearch:webSearchEnabled,hasImages,images,userText,document,voice:voiceMode,allowFallback:!specialty&&fallbackEnabled,personalMemory:!hasImages&&!webSearchEnabled&&!/(colab|كولاب|python|بايثون|execute|نفذ|نفّذ|شغل|شغّل|اختبر|run|test|احسب|ارسم|compute|calculate|plot)/i.test(userText)?personalMemory:"",preferences:{...preferences},messages:recentMessages(chat.messages)};
     if(engPrefix){request.engineeringMode=chat.engineering?.mode;request.messages.at(-1).content=engPrefix+request.messages.at(-1).content;$("engExcerpt").value="";request.allowFallback=false;}
-    await runRequest(request);
+    await runRequest(request,request.model===ou1214Id);
   }
   function showLiveReply(){
     if(!liveReply||liveReply.chatId!==activeId)return;
@@ -1868,7 +1875,8 @@ dialog{border-radius:24px;padding:18px}
       return answer;
     }finally{try{await reader.cancel()}catch{}reader.releaseLock()}
   }
-  async function runRequest(request){
+  async function runRequest(request,paidConfirmed=false){
+    if(request.model===ou1214Id&&!paidConfirmed&&!confirm("إعادة الإرسال إلى OpenUncensored طلب مدفوع يشمل سجل المحادثة. متابعة؟"))return;
     if(busy)return;
     if(!chats.some(c=>c.id===request.chatId)){failedRequest=null;updateRequestActions();setStatus("المحادثة الأصلية غير موجودة.");return}
     busy=true;failedRequest=null;activeRequest=new AbortController();
@@ -1894,7 +1902,7 @@ dialog{border-radius:24px;padding:18px}
         last.content=context+"\n"+style+" "+language+"\n\n"+last.content;
       }
       let actualModel=request.model;
-      const payload={specialty:request.specialty||undefined,review:request.review,messages:request.webSearch?[{role:"user",content:context+"\n\n"+request.userText}]:messages,model:actualModel,webSearch:request.webSearch===true,document:request.document||undefined,personalMemory:request.personalMemory||undefined,stream:!request.webSearch};
+      const payload={confirmPaid:actualModel===ou1214Id||undefined,specialty:request.specialty||undefined,review:request.review,messages:request.webSearch?[{role:"user",content:context+"\n\n"+request.userText}]:messages,model:actualModel,webSearch:request.webSearch===true,document:request.document||undefined,personalMemory:actualModel===ou1214Id?undefined:request.personalMemory||undefined,stream:!request.webSearch};
       const fetchChat=()=>apiFetch(API_URL,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload),signal:controller.signal});
       let response=await fetchChat();
       if(!response.ok&&[429,502,503,504].includes(response.status)&&request.model!==q30Id&&request.allowFallback&&!request.personalMemory&&!request.webSearch&&!request.hasImages&&!request.document&&!controller.signal.aborted&&!/(colab|كولاب|python|بايثون|execute|نفذ|نفّذ|شغل|شغّل|اختبر|run|test|احسب|ارسم|compute|calculate|plot)/i.test(request.userText)){

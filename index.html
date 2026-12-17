@@ -329,6 +329,64 @@ dialog{border-radius:24px;padding:18px}
 #workOptions label{display:flex;align-items:center}
 #workOptions label input{margin:0 3px}
 </style>
+<style>
+/* Conversation first */
+header{background:var(--bg);border:0;height:62px}
+#imageStudioOpen,.brand .ai-mark{display:none}
+#modelShortcut{max-width:min(41vw,240px);padding:7px 12px;font-size:13px;min-height:40px;background:var(--panel);border-radius:22px}
+#modelLabel{direction:ltr}
+main{background:none}
+#messages:has(.welcome){min-height:100%;justify-content:center}
+#main:has(.welcome){background:radial-gradient(ellipse at 50% 38%,var(--halo),transparent 56%)}
+.welcome{max-width:430px;padding:20px 0 36px}
+.hero-mark .ai-mark{width:61px;height:61px;border-radius:21px;box-shadow:0 0 0 7px color-mix(in srgb,var(--accent) 7%,transparent)}
+.hero-mark svg{width:40px;height:40px}
+.welcome h1{font-size:clamp(24px,6.5vw,34px);letter-spacing:0;margin:22px auto 26px}
+.quick-grid{gap:10px;margin:0 auto;max-width:390px}
+.quick-card{align-items:center;flex-direction:row;padding:10px;min-height:60px;gap:9px;border-radius:17px;background:color-mix(in srgb,var(--panel) 78%,transparent)}
+.quick-card:hover,.footbar button:hover{border-color:var(--accent);background:var(--field)}
+.quick-card strong{font-weight:550;font-size:14px}
+.quick-icon{flex:none}
+.composer-wrap{padding:6px 13px 5px}
+.composer{box-shadow:0 3px 16px #0001;padding:7px;background:var(--panel);border:1px solid var(--line)}
+.composer:focus-within{border-color:var(--accent)}
+#toolsToggle{display:grid;place-items:center;background:var(--field);border:none;color:var(--text);width:44px;height:44px;flex:none;padding:0;border-radius:50%}
+#toolsToggle[aria-expanded=true] svg{transform:rotate(45deg)}
+#send{border-radius:50%}
+.footbar{display:flex;gap:4px;align-items:center;max-width:780px;margin:3px auto 0;flex-wrap:wrap}
+.footbar button,#engOpen{background:none;border:1px solid transparent;color:var(--muted);font-size:13px;padding:4px 10px;min-height:40px;border-radius:14px}
+#modeName:after{content:"⌃";margin-inline-start:7px}
+#modeName[aria-expanded=true]:after{content:"⌄"}
+#activeSearch,#engOpen[aria-pressed=true],#modeName[aria-expanded=true]{color:var(--accent);background:var(--field)}
+#modelCost{margin-inline-start:auto;font-size:12px;color:var(--muted);padding-inline:6px}
+#toolShelf{max-width:780px;background:var(--panel);border:1px solid var(--line);border-radius:22px;padding:10px;margin:0 auto 8px}
+#toolShelf[hidden],.composer-wrap [hidden],#returnDefault[hidden]{display:none!important}
+#toolShelf #workModes,.composer-tools{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:0;padding:0;border:none}
+#toolShelf .composer-tools{grid-template-columns:repeat(auto-fit,minmax(115px,1fr));margin-top:8px;overflow:visible}
+#toolShelf button,#toolShelf .composer-tools button{font:500 13px system-ui;display:flex;justify-content:center;align-items:center;gap:5px;min-height:43px;height:auto;width:100%;min-width:0;padding:4px;border-radius:12px;background:var(--field);color:var(--text);border:1px solid transparent;white-space:normal}
+#toolShelf button[aria-pressed=true],#toolShelf .composer-tools button[aria-pressed=true]{background:var(--accent);color:var(--onaccent)}
+#toolShelf #attach svg{width:18px;height:18px}
+#searchNote{grid-column:1/-1}
+#settingsDialog{width:min(94vw,630px);max-height:89dvh;padding:14px}
+#settingsDialog .settings-head{position:sticky;top:-14px;background:var(--panel);z-index:2;padding-block:4px}
+.settings-tabs{display:grid;grid-template-columns:repeat(4,1fr);overflow:visible;padding:8px 0}
+.settings-tabs button{border-radius:12px;padding:5px 1px;min-height:40px;font-size:13px}
+#settingsDialog .option-card p{font-size:13px;line-height:1.7}
+#textModelSelect{background:var(--field)!important;color:var(--text)!important;max-width:100%;font-size:16px!important}
+.advanced summary{cursor:pointer;color:var(--text);padding:10px 0;font-size:14px}
+#ouStatus{padding:9px 0}
+#panel-models details{border-top:1px solid var(--line)}
+#returnDefault{margin-top:8px;color:var(--accent)}
+#sidebar{overflow-y:auto;max-width:92vw}
+#historyList{min-height:88px}
+@media(max-width:360px){.brand{display:none}.quick-card{padding:7px;gap:6px}.quick-card strong,.settings-tabs button,#toolShelf button{font-size:12px}.quick-grid{gap:7px}}
+@media(max-height:510px){.hero-mark,.quick-grid{display:none}.welcome{padding:0}.welcome h1{font-size:21px}.composer-wrap{max-height:66dvh;overflow:auto}}
+#toolShelf #webSearchToggle{grid-column:1/-1}
+#toolShelf #workModes #directArt{color:var(--text)}
+#modelShortcut{max-width:min(47vw,240px)}
+#prompt::placeholder{color:var(--muted)}
+#modelShortcut:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+</style>
 </head>
 <body>
 <div id="sideBackdrop"></div>
@@ -343,27 +401,28 @@ dialog{border-radius:24px;padding:18px}
 <header><div class="actions head-brand"><button class="iconbtn" id="sidebarToggle" title="المحادثات" aria-label="المحادثات"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h16M4 12h12M4 18h16"/></svg></button><div class="brand"><span class="ai-mark" aria-hidden="true"><svg viewBox="0 0 48 48" fill="none"><path d="M24 4c0 12 8 20 20 20-12 0-20 8-20 20 0-12-8-20-20-20C16 24 24 16 24 4Z" fill="currentColor"/><circle cx="37" cy="11" r="3" fill="currentColor"/></svg></span><span>MY AI</span></div></div><button id="modelShortcut" type="button" title="اختيار النموذج"><span id="modelLabel">النموذج</span><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></button><div class="actions head-tools"><button class="iconbtn" id="newChat" title="محادثة جديدة" aria-label="محادثة جديدة"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7M15 5l4 4M10 14l1-4 7-7 4 4-7 7-5 1z"/></svg></button><button class="iconbtn" id="imageStudioOpen" title="مولد الصور" aria-label="مولد الصور"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m3 17 6-6 4 4 3-3 5 5"/></svg></button><button class="iconbtn" id="settings" title="الإعدادات" aria-label="الإعدادات"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="m10 3-.6 2.5-2 .9-2.3-1.2-2 3.5 1.8 1.8v2.2l-1.8 1.8 2 3.5 2.3-1.2 2 .9.6 2.5h4l.6-2.5 2-.9 2.3 1.2 2-3.5-1.8-1.8v-2.2l1.8-1.8-2-3.5-2.3 1.2-2-.9L14 3z"/></svg></button></div></header>
 <main id="main">
   <section id="messages">
-    <div class="welcome" id="welcome"><div class="hero-mark"><span class="ai-mark" aria-hidden="true"><svg viewBox="0 0 48 48" fill="none"><path d="M24 4c0 12 8 20 20 20-12 0-20 8-20 20 0-12-8-20-20-20C16 24 24 16 24 4Z" fill="currentColor"/><circle cx="37" cy="11" r="3" fill="currentColor"/></svg></span></div><div class="welcome-kicker">MY AI <span></span> STUDIO</div><h1>مساحة لأفكارك.</h1><p>من السؤال الأول إلى الفكرة الأخيرة.<br>كيف أقدر أساعدك اليوم؟</p><div class="quick-grid"><button type="button" class="quick-card" data-starter="write"><span class="quick-icon violet"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m13 6 5 5M4 20l5-1 12-12-5-5L4 14z"/></svg></span><span><strong>اكتب وصغ</strong><small>رسائل، نصوص وأفكار</small></span></button><button type="button" class="quick-card" data-starter="learn"><span class="quick-icon mint"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v16M3 4c4-1 7 0 9 2 2-2 5-3 9-2v15c-4-1-7 0-9 2-2-2-5-3-9-2z"/></svg></span><span><strong>تعلّم واكتشف</strong><small>شرح وفهم المواضيع</small></span></button><button type="button" class="quick-card" data-starter="code"><span class="quick-icon blue"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18"/></svg></span><span><strong>برمج وطوّر</strong><small>أكواد وحلول تقنية</small></span></button><button type="button" class="quick-card" data-starter="image"><span class="quick-icon amber"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m3 17 6-6 4 4 3-3 5 5"/></svg></span><span><strong>استوديو الصور</strong><small>حوّل وصفك إلى صورة</small></span></button></div><div class="hero-note"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 2 2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5z"/></svg> مساعدك الشخصي متعدد النماذج</div></div>
+    <div class="welcome" id="welcome"><div class="hero-mark"><span class="ai-mark" aria-hidden="true"><svg viewBox="0 0 48 48" fill="none"><path d="M24 4c0 12 8 20 20 20-12 0-20 8-20 20 0-12-8-20-20-20C16 24 24 16 24 4Z" fill="currentColor"/><circle cx="37" cy="11" r="3" fill="currentColor"/></svg></span></div><h1>وش بخاطرك اليوم؟</h1><div class="quick-grid"><button type="button" class="quick-card" data-starter="write"><span class="quick-icon violet"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m13 6 5 5M4 20l5-1 12-12-5-5L4 14z"/></svg></span><span><strong>كتابة نص</strong></span></button><button type="button" class="quick-card" data-starter="learn"><span class="quick-icon mint"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v16M3 4c4-1 7 0 9 2 2-2 5-3 9-2v15c-4-1-7 0-9 2-2-2-5-3-9-2z"/></svg></span><span><strong>شرح موضوع</strong></span></button><button type="button" class="quick-card" data-starter="code"><span class="quick-icon blue"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18"/></svg></span><span><strong>كتابة كود</strong></span></button><button type="button" class="quick-card" data-starter="image"><span class="quick-icon amber"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="4"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="m3 17 6-6 4 4 3-3 5 5"/></svg></span><span><strong>إنشاء صورة</strong></span></button></div></div>
   </section>
   </main>
 <div class="composer-wrap">
   <div id="status" role="status" aria-live="polite"></div><div id="requestActions" hidden><button id="retryRequest" type="button" hidden>إعادة المحاولة</button><button id="stopRequest" type="button" hidden>إيقاف الانتظار</button></div>
   <div id="imagePreview" aria-live="polite"></div>
-<div id="workModes" aria-label="نوع المهمة">
+<div id="toolShelf" hidden><div id="workModes" aria-label="نوع المهمة">
   <button type="button" data-task="">دردشة</button>
   <button type="button" data-task="design">تصميم واجهة</button>
   <button type="button" data-task="code">مبرمج</button>
-  <button type="button" id="directArt">صور ↗</button>
+  <button type="button" id="directArt">إنشاء صورة</button>
 </div>
+<div class="composer-tools"><button id="attach" type="button" title="إضافة صور" aria-label="إضافة صور"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg> إرفاق صورة</button><button id="documentAttach" type="button" title="إرفاق ملف نصي">إرفاق ملف</button><input id="documentInput" type="file" accept=".txt,.md,.csv,.tsv,.json,.log,.pdf,.docx,.xlsx,.xls,text/plain,text/csv,application/json,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden><button id="voiceInput" type="button" hidden>إملاء صوتي</button><button id="voiceMode" type="button" aria-pressed="false" hidden>محادثة صوتية</button><button id="webSearchToggle" type="button" aria-pressed="false" title="بحث بالويب عبر Groq"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg> بحث بالويب</button><span id="searchNote" hidden>Groq · 20 محاولة يوميًا للموقع</span></div></div>
 <div id="workOptions" hidden><span>GPT-OSS 120B · Groq · نص وملفات</span><label><input type="checkbox" id="secondPass"> مراجعة ثانية (+طلب)</label></div>
   <div class="composer">
-    <button id="attach" type="button" title="إضافة صور" aria-label="إضافة صور"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+    <button id="toolsToggle" type="button" aria-controls="toolShelf" aria-expanded="false" aria-label="فتح الأدوات"><svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
     <input id="imageInput" type="file" accept="image/*" multiple hidden>
-    <textarea id="prompt" rows="1" placeholder="اكتب رسالتك هنا..." aria-label="رسالتك"></textarea>
+    <textarea id="prompt" rows="1" placeholder="اكتب رسالتك…" aria-label="رسالتك"></textarea>
     <button id="send" title="إرسال الرسالة" aria-label="إرسال الرسالة"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
   </div>
-  <div id="documentPreview" hidden></div><div class="composer-tools"><button id="engOpen" type="button">البرمجة</button><button id="documentAttach" type="button" title="إرفاق ملف نصي">ملف +</button><input id="documentInput" type="file" accept=".txt,.md,.csv,.tsv,.json,.log,.pdf,.docx,.xlsx,.xls,text/plain,text/csv,application/json,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden><button id="voiceInput" type="button" hidden>🎙 صوت</button><button id="voiceMode" type="button" aria-pressed="false" hidden>وضع المحادثة الصوتية</button><button id="webSearchToggle" type="button" aria-pressed="false" title="بحث بالويب عبر Groq"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg> بحث بالويب</button><span id="searchNote" hidden>Groq · 20 محاولة يوميًا للموقع</span></div>
-  <div class="hint">MY AI · قد تختلف دقة الإجابات حسب النموذج</div>
+  <div id="documentPreview" hidden></div>
+  <div class="footbar"><button id="modeName" type="button" aria-controls="toolShelf" aria-expanded="false">الأدوات</button><button id="engOpen" type="button">البرمجة</button><button id="activeSearch" hidden>إيقاف البحث ×</button><span id="modelCost"></span></div>
 </div>
 <dialog id="pairDialog" style="width:min(94vw,440px);padding:22px;border:1px solid var(--line);border-radius:20px;background:var(--panel);color:var(--text)" aria-labelledby="pairTitle">
 <h2 id="pairTitle">اعتماد هذا المتصفح</h2>
@@ -374,12 +433,7 @@ dialog{border-radius:24px;padding:18px}
 <dialog id="pythonDialog"><div class="settings-head"><h2>مختبر Python</h2><button id="closePython" class="iconbtn" aria-label="إغلاق">×</button></div><div class="option-card"><p>يُنفّذ الكود المدخل بعد تأكيدك في جلسة Colab CPU المرتبطة. راجع الكود أولًا؛ لا تلصق كودًا لا تثق به.</p><label for="pythonCode">Python</label><textarea id="pythonCode" rows="8" maxlength="8000" spellcheck="false" dir="ltr">print("Hello, MY AI!")</textarea><button id="runPython" class="primary" type="button">تشغيل الكود</button><button id="copyPythonOutput" type="button">نسخ الناتج</button><pre id="pythonOutput" dir="auto" aria-live="polite"></pre></div></dialog>
 <dialog id="settingsDialog">
   <div class="settings-head"><h2>الإعدادات</h2><button id="closeSettings" class="iconbtn" aria-label="إغلاق">×</button></div>
-  <div class="settings-tabs">
-    <button class="active" data-tab="general">عام</button>
-    <button data-tab="live">مرشدي Live</button><button data-tab="agents">فريق الوكلاء</button><button data-tab="colab">Google Colab</button>
-    <button data-tab="models">النماذج</button>
-    <button data-tab="memory">الذاكرة السحابية</button><button data-tab="personal">التخصيص</button><button data-tab="monitor">حالة النظام</button>
-  </div>
+  <div class="settings-tabs"><button type="button" data-tab="general">عام</button><button type="button" data-tab="models">النماذج</button><button type="button" data-tab="personal">التخصيص</button><button type="button" data-tab="memory">الذاكرة</button><button type="button" data-tab="live">المرشد</button><button type="button" data-tab="agents">الوكلاء</button><button type="button" data-tab="colab">Colab</button><button type="button" data-tab="monitor">الحساب</button></div>
   <section id="panel-live" class="settings-panel">
  <div class="option-card">
   <strong><bdi>MY AI Live</bdi> · مرشد الخطوة التالية</strong>
@@ -455,7 +509,7 @@ dialog{border-radius:24px;padding:18px}
  </div>
 </section>
 <section class="settings-panel active" id="panel-general"><div class="option-card"><strong>مظهر التطبيق</strong><label><input id="motionPref" type="checkbox"> إيقاف حركات الواجهة</label><p>يحترم التطبيق إعداد تقليل الحركة في جهازك تلقائيًا.</p><p>اختر المظهر الذي يناسبك.</p><button id="themeToggle" type="button" style="width:100%;margin-top:10px">تبديل المظهر</button></div>
-    <div class="option-card"><strong>تجربة MY AI</strong><p>واجهة عربية، محادثات محفوظة على هذا الجهاز، وإمكانية إرفاق الصور.</p></div>
+
     <div class="option-card"><strong>حفظ المحادثات</strong><p>تُحفظ محادثاتك في متصفح Safari على هذا الجهاز. لن تظهر تلقائيًا على جهاز آخر.</p></div>
     <div class="option-card"><strong>إدارة المحادثات</strong><p>افتح محادثاتك السابقة أو أنشئ محادثة جديدة أو احذف محادثة محددة.</p></div>
     <button id="exportChat" type="button" style="width:100%;margin:5px 0">تصدير المحادثة الحالية</button><button id="renameChat" type="button" style="width:100%;margin:5px 0">تغيير اسم المحادثة الحالية</button><div class="option-card"><strong>نسخة احتياطية محلية</strong><p>احفظ المحادثات النصية في ملف JSON أو استورد نسخة سابقة دون استبدال محادثاتك. الملف غير مشفّر؛ لا تشاركه مع الآخرين. لا يحتوي على مفاتيح API أو رمز استعادة الذاكرة، ولا يتضمن ملفات الصور الأصلية.</p><button id="backupExport" type="button" style="width:100%;margin:10px 0 5px">تنزيل النسخة الاحتياطية</button><button id="backupImport" type="button" style="width:100%">استيراد نسخة احتياطية</button><input id="backupFile" type="file" accept=".json,application/json" hidden><p id="backupStatus" role="status" style="margin-top:8px"></p></div><button id="settingsNewChat" class="primary" style="width:100%;margin:5px 0 10px">＋ بدء محادثة جديدة</button>
@@ -468,25 +522,22 @@ dialog{border-radius:24px;padding:18px}
 </section>
 <section class="settings-panel" id="panel-monitor"><div class="option-card"><strong>حماية حساب المالك</strong><p id="accessState">لم تُفحص الحماية بعد.</p><button id="openAccess" type="button" class="primary">تسجيل الدخول / إعداد الحماية</button><button id="logoutAccess" type="button">تسجيل الخروج ونسيان هذا الجهاز</button></div><div class="option-card"><strong>مختبر Python</strong><p>تشغيل الكود الذي تكتبه وتوافق عليه فقط عبر Colab CPU. يلزم تفعيل حماية المالك وربط Colab. لا تُشغّل كودًا غير موثوق.</p><button id="openPython" type="button">فتح المختبر</button></div><div class="option-card"><strong>لوحة حالة MY AI</strong><p id="monitorModels">لم تُحمّل قائمة النماذج بعد.</p><p id="monitorKaggle">لم يتم فحص Kaggle.</p><p id="monitorLatency">لا توجد استجابة في هذه الجلسة.</p><button id="refreshMonitor" type="button" class="primary">تحديث حالة الاتصال</button></div><div class="option-card"><strong>تثبيت على الآيفون</strong><p>من Safari افتح قائمة المشاركة، ثم اختر إضافة إلى الشاشة الرئيسية. يعمل الموقع عند الاتصال بالإنترنت.</p></div></section>
 <section class="settings-panel" id="panel-models">
-    <div class="option-card"><strong>نموذج المحادثات النصية</strong><p>تظهر هنا النماذج المجانية من Unlid وInferway، وتُضاف نماذج Token Harbor المجانية عند ربط حسابه.</p>
+    <div class="option-card"><strong>نموذج المحادثات النصية</strong><p>النموذج الأساسي هو <bdi>DeepSeek V4.1 Flash 1214 Uncensored</bdi>. تقدر تغيّره هنا، ونحفظ اختيارك على هذا الجهاز.</p>
       <label for="textModelSelect">اختر النموذج النصي</label>
       <select id="textModelSelect" style="width:100%;border:1px solid var(--line);border-radius:12px;background:#101218;color:var(--text);padding:12px;font:inherit" disabled><option>جارٍ تحميل النماذج...</option></select>
-      <p id="ouStatus" role="status">DeepSeek V4.1 Flash 1214 Uncensored · جارٍ التحقق من الربط</p>
+      <button type="button" hidden id="returnDefault">العودة للنموذج الأساسي</button><p id="ouStatus" role="status">DeepSeek V4.1 Flash 1214 Uncensored · جارٍ التحقق من الربط</p>
       <div id="q30Box" hidden style="margin:10px 0">
         <p class="small">تُنزّل نسخة Q3_K_S بحجم 13.3 جيجابايت على جلسة Colab المؤقتة. يلزم توفر T4، وقد تحتاج لإعادة التجهيز بعد انتهاء الجلسة. تجنّب تشغيل DeepSeek على نفس البطاقة أثناء التجهيز.</p>
         <button id="q30Start" class="primary">تجهيز Qwen3-Coder على Colab</button>
         <button id="q30Check">حالة التجهيز</button>
         <p id="q30State" class="small" role="status">يحتاج إلى تجهيز قبل المحادثة النصية.</p>
       </div>
-      <label class="auto-option"><input id="autoModel" type="checkbox"> اختيار نموذج سحابي من القائمة المجانية للرسائل النصية العادية</label><label class="auto-option"><input id="autoFallback" type="checkbox"> التبديل مرة واحدة عند HTTP 429 أو 502 أو 503 أو 504 إلى مزود مجاني آخر. قد يُرسل السؤال والسجل والتفضيلات إليه؛ لا يعمل عند رفض محتوى السؤال أو عند إرفاق ملف أو تضمين الذاكرة الشخصية.</label><button id="refreshModels" type="button" style="width:100%;margin-top:8px">تحديث قائمة النماذج</button>
-      <button id="probeModels" type="button" style="width:100%;margin-top:8px">اختبار نماذج النص المجانية</button>
+      <details class="advanced"><summary>الاختيار والتبديل التلقائي</summary><label class="auto-option"><input id="autoModel" type="checkbox"> اختيار نموذج سحابي من القائمة المجانية للرسائل النصية العادية</label><label class="auto-option"><input id="autoFallback" type="checkbox"> التبديل مرة واحدة عند تعذّر الاتصال أو بلوغ حد الطلبات إلى مزود مجاني آخر. قد يُرسل السؤال والسجل والتفضيلات إليه؛ لا يعمل عند رفض محتوى السؤال أو عند إرفاق ملف أو تضمين الذاكرة الشخصية.</label></details><button id="refreshModels" type="button" style="width:100%;margin-top:8px">تحديث قائمة النماذج</button>
+      <details class="advanced"><summary>فحص المزوّدين وحالة النماذج</summary><button id="probeModels" type="button" style="width:100%;margin-top:8px">اختبار نماذج النص المجانية</button>
       <div id="probeReport" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:14rem;overflow:auto"></div>
-      <p id="modelCatalogStatus" style="margin-top:8px">يتم التحقق من النماذج المجانية.</p>
+      <p id="modelCatalogStatus" style="margin-top:8px">يتم التحقق من النماذج.</p></details>
     </div>
-    <div class="option-card"><strong>فهم الصور</strong><p>Qwen عبر Groq API. يتم استخدامه تلقائيًا عند إرفاق صورة، ويمكنك إرفاق حتى 3 صور.</p></div>
-    <div class="option-card"><strong>Inferway</strong><p>تمت إضافة نماذج Qwen Uncensored بحصص مجانية يومية. يعمل الاتصال حاليًا بوضع الضيف؛ إضافة مفتاح حساب مجاني قد ترفع الحصة.</p></div>
-    <div class="option-card"><strong>Token Harbor</strong><p>جاهز للربط بعد إنشاء حساب مجاني وإضافة مفتاح API إلى أسرار Worker باسم TOKEN_HARBOR_API_KEY. يوفر رصيدًا تجريبيًا قدره 5 دولارات لمدة 7 أيام، والنماذج المجانية تظهر بحصة أسبوعية.</p><p><a href="https://tokenharbor.ai" target="_blank" rel="noopener" style="color:var(--accent)">فتح Token Harbor وإنشاء حساب</a></p></div>
-    <div class="option-card"><strong>التكلفة والقيود</strong><p>تعرض القائمة النماذج المجانية فقط. تظهر علامة Uncensored عند توفر هذا التصنيف من المزود؛ وقد تتغير الحصص والتوفر، ولا يعني التصنيف انعدام الرفض أو القيود بالكامل.</p></div>
+    <details class="option-card advanced"><summary>الصور والبحث والتكلفة</summary><p>للصور والبحث اختر نموذجًا آخر من القائمة. تُعالج هذه الطلبات عبر Groq. أوضاع التصميم والبرمجة تستخدم حصتها الخاصة. يعتمد توفر كل نموذج على رصيد المزوّد.</p></details>
   </section>
   <section class="settings-panel" id="panel-colab">
     <div class="option-card"><strong>Google Colab Agent</strong><p>شغّل مهام Python من داخل المحادثة. اكتب مثلًا: «نفّذ في Colab كودًا يحسب المتوسط ويرسم مخططًا». يستخدم MY AI جلسة Google المتصلة ويعيد نتيجة التنفيذ إلى المحادثة.</p>
@@ -637,7 +688,8 @@ dialog{border-radius:24px;padding:18px}
   const ou1214Id="deepseek-v4.1-flash-1214-uncensored";
   let catalogModels = [];
   let preferences = load("myai_preferences_v1",{style:"balanced",language:"auto",autoModel:false});
-  let selectedModel = localStorage.getItem("myai_selected_text_model_v1") || "deepseek-v4.1-flash-abliterated:free";
+  const selectionKey="myai_selected_text_model_v2";
+  let selectedModel=localStorage.getItem(selectionKey)||"deepseek-v4.1-flash-abliterated:free";
   let memoryKey = null;
   let memoryVaultId = localStorage.getItem("myai_memory_vault_id_v1") || "";
   let memorySyncTimer = null;
@@ -803,7 +855,18 @@ dialog{border-radius:24px;padding:18px}
   }
   function openSidebar(){$("sidebar").classList.add("open");$("sideBackdrop").classList.add("show")}
   function closeSidebar(){$("sidebar").classList.remove("open");$("sideBackdrop").classList.remove("show")}
+  function shelf(open){
+    $("toolShelf").hidden=!open;
+    for(const id of ["toolsToggle","modeName"])$(id).setAttribute("aria-expanded",String(open));
+    $("toolsToggle").setAttribute("aria-label",open?"إغلاق الأدوات":"فتح الأدوات");
+  }
+  $("toolsToggle").onclick=$("modeName").onclick=()=>shelf($("toolShelf").hidden);
+  $("toolShelf").addEventListener("click",e=>{if(e.target.closest("button"))shelf(false)});
+  $("activeSearch").onclick=()=>$("webSearchToggle").click();
+  document.addEventListener("pointerdown",e=>{if(!e.target.closest("#toolShelf,#toolsToggle,#modeName"))shelf(false)});
+  document.addEventListener("keydown",e=>{if(e.key==="Escape"&&!$("toolShelf").hidden){shelf(false);$("toolsToggle").focus()}});
   function showSettingsTab(name){
+    $("settingsDialog").scrollTop=0;
     document.querySelectorAll("[data-tab]").forEach(b=>b.classList.toggle("active",b.dataset.tab===name));
     document.querySelectorAll(".settings-panel").forEach(p=>p.classList.toggle("active",p.id==="panel-"+name));
   }
@@ -814,8 +877,10 @@ dialog{border-radius:24px;padding:18px}
     const mode=taskMode();
     for(const b of $("workModes").querySelectorAll("[data-task]"))b.setAttribute("aria-pressed",String(b.dataset.task===mode));
     $("workOptions").hidden=!mode;
+    $("modeName").textContent=mode==="design"?"تصميم":mode==="code"?"كود":"الأدوات";
+    $("modelCost").hidden=!!mode;
     $("secondPass").checked=!!current()?.secondPass;
-    $("prompt").placeholder=mode==="design"?"صف الموقع وألوانه ومحتواه…":mode==="code"?"وش نبرمج أو نصلح؟":"اكتب رسالتك هنا...";
+    $("prompt").placeholder=mode==="design"?"صف الموقع وألوانه ومحتواه…":mode==="code"?"وش نبرمج أو نصلح؟":"اكتب رسالتك…";
   }
   $("workModes").onclick=e=>{
     const b=e.target.closest("[data-task]");if(!b||busy)return;
@@ -1010,11 +1075,12 @@ dialog{border-radius:24px;padding:18px}
   function current(){return chats.find(c=>c.id===activeId)}
   function makeChat(){const c={id:crypto.randomUUID?crypto.randomUUID():String(Date.now()),title:"محادثة جديدة",project:projectFilter,messages:[]};chats.unshift(c);activeId=c.id;save();render();return c}
   function escapeHtml(s){return String(s).replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]))}
+  const homeView=$("welcome").outerHTML;
   function render(){
     engSync();
     const root=$("messages");root.innerHTML="";
     const chat=current();
-    if(!chat||!chat.messages.length){transitionChat(root,chat);root.innerHTML="<div class=\"welcome\" id=\"welcome\"><div class=\"hero-mark\"><span class=\"ai-mark\" aria-hidden=\"true\"><svg viewBox=\"0 0 48 48\" fill=\"none\"><path d=\"M24 4c0 12 8 20 20 20-12 0-20 8-20 20 0-12-8-20-20-20C16 24 24 16 24 4Z\" fill=\"currentColor\"/><circle cx=\"37\" cy=\"11\" r=\"3\" fill=\"currentColor\"/></svg></span></div><div class=\"welcome-kicker\">MY AI <span></span> STUDIO</div><h1>مساحة لأفكارك.</h1><p>من السؤال الأول إلى الفكرة الأخيرة.<br>كيف أقدر أساعدك اليوم؟</p><div class=\"quick-grid\"><button type=\"button\" class=\"quick-card\" data-starter=\"write\"><span class=\"quick-icon violet\"><svg class=\"ui-icon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m13 6 5 5M4 20l5-1 12-12-5-5L4 14z\"/></svg></span><span><strong>اكتب وصغ</strong><small>رسائل، نصوص وأفكار</small></span></button><button type=\"button\" class=\"quick-card\" data-starter=\"learn\"><span class=\"quick-icon mint\"><svg class=\"ui-icon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"M12 5v16M3 4c4-1 7 0 9 2 2-2 5-3 9-2v15c-4-1-7 0-9 2-2-2-5-3-9-2z\"/></svg></span><span><strong>تعلّم واكتشف</strong><small>شرح وفهم المواضيع</small></span></button><button type=\"button\" class=\"quick-card\" data-starter=\"code\"><span class=\"quick-icon blue\"><svg class=\"ui-icon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m8 6-6 6 6 6m8-12 6 6-6 6m-2-15-4 18\"/></svg></span><span><strong>برمج وطوّر</strong><small>أكواد وحلول تقنية</small></span></button><button type=\"button\" class=\"quick-card\" data-starter=\"image\"><span class=\"quick-icon amber\"><svg class=\"ui-icon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><rect x=\"3\" y=\"3\" width=\"18\" height=\"18\" rx=\"4\"/><circle cx=\"8.5\" cy=\"8.5\" r=\"1.5\"/><path d=\"m3 17 6-6 4 4 3-3 5 5\"/></svg></span><span><strong>استوديو الصور</strong><small>حوّل وصفك إلى صورة</small></span></button></div><div class=\"hero-note\"><svg class=\"ui-icon\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.7\" stroke-linecap=\"round\" stroke-linejoin=\"round\" aria-hidden=\"true\"><path d=\"m12 2 2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5z\"/></svg> مساعدك الشخصي متعدد النماذج</div></div>";return}
+    if(!chat||!chat.messages.length){transitionChat(root,chat);root.innerHTML=homeView;return}
     for(const m of chat.messages){
       const el=document.createElement("div");el.className="msg "+(m.role==="user"?"user":"assistant");
       const role=document.createElement("div");role.className="role";role.textContent=m.role==="user"?"أنت":"MY AI";if(m.role!=="user"){const avatar=document.createElement("span");avatar.className="reply-avatar";avatar.textContent="✦";role.prepend(avatar);}
@@ -1080,24 +1146,26 @@ dialog{border-radius:24px;padding:18px}
       const data=await response.json();
       if(!response.ok||!Array.isArray(data.models)||!data.models.length)throw new Error(data.error||"لا توجد نماذج مجانية متاحة.");
       select.innerHTML="";
+      data.models.sort((a,b)=>Number(b.id===ou1214Id)-Number(a.id===ou1214Id));
       data.models.forEach(model=>{
         const option=document.createElement("option");
         option.value=model.id;
-        option.textContent=model.label||model.id;
+        option.textContent=model.id===ou1214Id?"DeepSeek 1214 · مدفوع":model.label||model.id;
         select.appendChild(option);
       });
-      $("ouStatus").textContent="DeepSeek V4.1 Flash 1214 Uncensored · "+(data.openUncensoredReady?"المفتاح مضاف · مدفوع عند الاختيار":"يلزم إضافة OU_API_KEY إلى أسرار my-ai-secure في Cloudflare");
+      $("ouStatus").textContent=(data.openUncensoredReady?"استخدام DeepSeek 1214 مدفوع. نطلب تأكيدك قبل كل إرسال.":"يلزم إضافة OU_API_KEY إلى أسرار my-ai-secure في Cloudflare");
       catalogModels=data.models.slice();$("monitorModels").textContent="النماذج في القائمة: "+catalogModels.length+" (الحصص غير مؤكدة).";
+      selectedModel=localStorage.getItem(selectionKey)||ou1214Id;
       if(!data.models.some(model=>model.id===selectedModel))selectedModel=data.defaultModel||data.models[0].id;
       select.value=selectedModel;
-      localStorage.setItem("myai_selected_text_model_v1",selectedModel);
+      // Remember only an explicit change, never a temporary catalog fallback.
       select.disabled=false;
       updateModelShortcut();
       status.textContent="تم تحميل "+data.models.length+" نموذج؛ Unlid: "+(data.providerCounts?.unlid||0)+"، Inferway: "+(data.providerCounts?.inferway||0)+"، Token Harbor: "+(data.providerCounts?.tokenharbor||0)+"، Colab T4: "+(data.providerCounts?.colab||0)+". منها "+(data.uncensoredCount||0)+" مصنف Uncensored.";
       select.onchange=()=>{
         selectedModel=select.value;
         updateModelShortcut();
-        localStorage.setItem("myai_selected_text_model_v1",selectedModel);
+        localStorage.setItem(selectionKey,selectedModel);
         setStatus("تم اختيار النموذج النصي: "+selectedModel);
       };
     }catch(error){
@@ -1387,7 +1455,8 @@ dialog{border-radius:24px;padding:18px}
     const full=select.selectedOptions[0]?.textContent||"النموذج";
     let short=full;
     $("q30Box").hidden=select.value!==q30Id;
-    if(select.value===q30Id)short="Qwen3-Coder 30B";
+    if(select.value===ou1214Id)short="DeepSeek 1214";
+    else if(select.value===q30Id)short="Qwen3-Coder 30B";
     else if(/kaggle/i.test(full))short="Kaggle · DeepSeek";
     else if(/deepseek/i.test(full))short="DeepSeek";
     else if(/qwen/i.test(full))short="Qwen";
@@ -1395,9 +1464,15 @@ dialog{border-radius:24px;padding:18px}
     else if(/kimi/i.test(full))short="Kimi";
     else if(/gemma/i.test(full))short="Gemma";
     $("modelLabel").textContent=short;
+    $("modelCost").textContent=select.value===ou1214Id?"مدفوع · نص فقط":"";
+    $("returnDefault").hidden=select.value===ou1214Id||!catalogModels.some(m=>m.id===ou1214Id);
     b.setAttribute("aria-label","النموذج الحالي: "+full+"، اضغط للتغيير");
     b.title=select.selectedOptions[0]?.textContent||"اختيار النموذج";
   }
+  $("returnDefault").onclick=()=>{
+    $("textModelSelect").value=ou1214Id;
+    $("textModelSelect").dispatchEvent(new Event("change"));
+  };
   $("modelShortcut").addEventListener("click",()=>openSettings("models"));
   $("historySearch").addEventListener("input",renderHistory);
   $("messages").addEventListener("click",e=>{
@@ -1800,6 +1875,7 @@ dialog{border-radius:24px;padding:18px}
     webSearchEnabled=!webSearchEnabled;
     $("webSearchToggle").setAttribute("aria-pressed",String(webSearchEnabled));
     $("searchNote").hidden=!webSearchEnabled;
+    $("activeSearch").hidden=!webSearchEnabled;
   });
   $("stopRequest").addEventListener("click",()=>{if(activeRequest)activeRequest.abort()});
   $("retryRequest").addEventListener("click",()=>{if(!busy&&failedRequest)runRequest(failedRequest)});
@@ -1816,8 +1892,9 @@ dialog{border-radius:24px;padding:18px}
     const images=hasImages?pendingImages.slice():[];
     const userText=text||(hasImages?"صف الصور المرفقة.":pendingDocument?"حلل الملف المرفق.":"");
     const specialty=taskMode();
+    if(!specialty&&accessToken&&!catalogModels.length){setStatus("بانتظار النماذج. إذا تأخر التحميل، حدّث القائمة من الإعدادات.");return}
     if(!specialty&&selectedModel===ou1214Id){
-      if(hasImages||pendingDocument||webSearchEnabled){setStatus("اختر محادثة نصية بدون ملفات أو بحث لاستخدام DeepSeek 1214.");return}
+      if(hasImages||pendingDocument||webSearchEnabled){setStatus("اضغط على اسم النموذج بالأعلى واختر نموذجًا آخر للبحث والمرفقات.");return}
       if(!confirm("هذا طلب مدفوع. سيُرسل النص وسجل المحادثة إلى OpenUncensored ويُخصم من رصيدك. متابعة؟"))return;
     }
     if(specialty&&(hasImages||webSearchEnabled)){setStatus("اختر دردشة للصور والبحث أو أوقف البحث وأزل الصورة.");return}

@@ -477,7 +477,9 @@ dialog{border-radius:24px;padding:18px}
         <button id="q30Check">حالة التجهيز</button>
         <p id="q30State" class="small" role="status">يحتاج إلى تجهيز قبل المحادثة النصية.</p>
       </div>
-      <label class="auto-option"><input id="autoModel" type="checkbox"> اختيار نموذج سحابي من القائمة المجانية للرسائل النصية العادية</label><label class="auto-option"><input id="autoFallback" type="checkbox"> التبديل مرة واحدة عند HTTP 429 أو 503 إلى مزود مجاني آخر. قد يُرسل السؤال والسجل والتفضيلات إليه؛ لا يعمل عند رفض محتوى السؤال أو عند إرفاق ملف.</label><button id="refreshModels" type="button" style="width:100%;margin-top:8px">تحديث قائمة النماذج</button>
+      <label class="auto-option"><input id="autoModel" type="checkbox"> اختيار نموذج سحابي من القائمة المجانية للرسائل النصية العادية</label><label class="auto-option"><input id="autoFallback" type="checkbox"> التبديل مرة واحدة عند HTTP 429 أو 502 أو 503 أو 504 إلى مزود مجاني آخر. قد يُرسل السؤال والسجل والتفضيلات إليه؛ لا يعمل عند رفض محتوى السؤال أو عند إرفاق ملف أو تضمين الذاكرة الشخصية.</label><button id="refreshModels" type="button" style="width:100%;margin-top:8px">تحديث قائمة النماذج</button>
+      <button id="probeModels" type="button" style="width:100%;margin-top:8px">اختبار نماذج النص المجانية</button>
+      <div id="probeReport" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:14rem;overflow:auto"></div>
       <p id="modelCatalogStatus" style="margin-top:8px">يتم التحقق من النماذج المجانية.</p>
     </div>
     <div class="option-card"><strong>فهم الصور</strong><p>Qwen عبر Groq API. يتم استخدامه تلقائيًا عند إرفاق صورة، ويمكنك إرفاق حتى 3 صور.</p></div>
@@ -550,7 +552,7 @@ dialog{border-radius:24px;padding:18px}
     </div>
   </div>
   <div class="option-card"><strong>حول النماذج والتكلفة</strong><p>Lucid Origin للتصاميم الإعلانية وتنسيق المنتجات. FLUX.2 Klein 4B هو الخيار الاقتصادي الافتراضي. FLUX.2 Dev يستهلك أكثر للحصول على تفاصيل أعلى. Z-Image Turbo يعمل عبر رصيد Cloudflare AI Gateway وقد تكون له تكلفة لكل صورة. حصة Workers AI المجانية محدودة يوميًا.</p></div>
-  <div class="option-card"><strong>Qwen Image 2.1 Turbo</strong><p>أُضيف إلى قائمة الخيارات، لكن تشغيله يحتاج مفتاح API خارجيًا؛ لذلك سيبقى غير متاح حتى ربط مزود الخدمة.</p></div>
+  <div class="option-card"><strong>Qwen Image 2.1 Turbo</strong><p>يتطلب حساب Alibaba Cloud في سنغافورة. عند تفعيله قد تُخصم تكلفة كل صورة من حسابك.</p></div>
 </dialog>
 <style>
 #eng{width:min(94vw,560px);max-height:86dvh;overflow:auto;padding:18px;color:inherit;background:var(--panel,#181b21);border:1px solid var(--line);border-radius:20px}
@@ -628,7 +630,7 @@ dialog{border-radius:24px;padding:18px}
   let accessToken = "";
   let accessConfigured = null;
   let voiceMode = false;
-  let fallbackEnabled = localStorage.getItem("myai_fallback_v1")==="1";
+  let fallbackEnabled = localStorage.getItem("myai_fallback_v2")==="1";
   let autoMemoryEnabled = localStorage.getItem("myai_auto_memory_v1")==="1";
   let projectFilter = "";
   let catalogModels = [];
@@ -1451,8 +1453,8 @@ dialog{border-radius:24px;padding:18px}
   }
   $("autoFallback").checked=fallbackEnabled;
   $("autoFallback").addEventListener("change",()=>{
-    if($("autoFallback").checked&&!confirm("عند تعذر المزوّد بحالة 429 أو 503، قد يُعاد إرسال السؤال والسجل والتفضيلات إلى مزوّد مجاني آخر مرة واحدة. تفعيل؟")){$("autoFallback").checked=false;return}
-    fallbackEnabled=$("autoFallback").checked;localStorage.setItem("myai_fallback_v1",fallbackEnabled?"1":"0");
+    if($("autoFallback").checked&&!confirm("عند تعذر المزوّد بحالة 429 أو 502 أو 503 أو 504، قد يُعاد إرسال السؤال والسجل والتفضيلات إلى مزوّد مجاني آخر مرة واحدة. تفعيل؟")){$("autoFallback").checked=false;return}
+    fallbackEnabled=$("autoFallback").checked;localStorage.setItem("myai_fallback_v2",fallbackEnabled?"1":"0");
   });
   $("autoMemory").checked=autoMemoryEnabled;
   $("autoMemory").addEventListener("change",()=>{autoMemoryEnabled=$("autoMemory").checked;localStorage.setItem("myai_auto_memory_v1",autoMemoryEnabled?"1":"0")});
@@ -1709,6 +1711,36 @@ dialog{border-radius:24px;padding:18px}
       pendingDocument={name:file.name.slice(0,120),text:partial?("[جزء مستخرج فقط]\n"+text).slice(0,12000):text};showDocument();setStatus("الملف جاهز. يُرسل النص المستخرج إلى النموذج عند الإرسال، ويُحفظ الاسم فقط في سجل المحادثة.");
     }catch(e){setStatus(e.message||"تعذر قراءة الملف.")}
   });
+  let probeController;
+  $("probeModels").addEventListener("click",async()=>{
+    if(probeController){probeController.abort();return}
+    const button=$("probeModels"),report=$("probeReport");
+    const list=catalogModels.filter(m=>["inferway","unlid","tokenharbor","nanogpt"].includes(m.provider));
+    if(!list.length){report.textContent="حدّث قائمة النماذج أولاً.";return}
+    if(!confirm("اختبار "+list.length+" نموذجًا من Inferway وUnlid وToken Harbor وNanoGPT حسب المتاح؟ يُرسل طلب قصير لكل نموذج من حصتك، دون سجل أو ذاكرة. لا يشمل الصور أو الحوسبة أو Colab أو Kaggle."))return;
+    const control=probeController=new AbortController();
+    const lines=[];let passed=0;
+    button.textContent="إيقاف الفحص";
+    try{
+      for(const m of list){
+        if(control.signal.aborted)break;
+        report.textContent="جارٍ الاختبار "+(lines.length+1)+" / "+list.length+" · "+m.id+"\n"+lines.join("\n");
+        const timer=setTimeout(()=>control.abort(),100000);
+        try{
+          const res=await apiFetch(API_URL,{method:"POST",headers:{"Content-Type":"application/json"},signal:control.signal,body:JSON.stringify({model:m.id,messages:[{role:"user",content:"Reply with OK only."}],stream:false})});
+          const data=await res.json().catch(()=>null);
+          const ok=res.ok&&Boolean(data?.choices?.[0]?.message?.content?.trim?.());
+          if(ok)passed++;
+          lines.push(m.id+" · "+(ok?"نجح":res.ok?"رد فارغ":"HTTP "+res.status));
+          if(res.status===401||res.status===403)break;
+        }catch{lines.push(m.id+" · "+(control.signal.aborted?"توقف الاختبار":"تعذر الاتصال"))}
+        finally{clearTimeout(timer)}
+      }
+    }finally{
+      report.textContent="نجح "+passed+" من "+list.length+" · لم يُختبر "+(list.length-lines.length)+"\n"+lines.join("\n");
+      button.textContent="اختبار نماذج النص المجانية";probeController=null;
+    }
+  });
   $("refreshModels").addEventListener("click",async()=>{const button=$("refreshModels");button.disabled=true;try{await loadModels()}finally{button.disabled=false}});
   $("exportChat").addEventListener("click",()=>{
     const c=current();if(!c||!c.messages.length){alert("لا توجد رسائل للتصدير.");return}
@@ -1865,9 +1897,9 @@ dialog{border-radius:24px;padding:18px}
       const payload={specialty:request.specialty||undefined,review:request.review,messages:request.webSearch?[{role:"user",content:context+"\n\n"+request.userText}]:messages,model:actualModel,webSearch:request.webSearch===true,document:request.document||undefined,personalMemory:request.personalMemory||undefined,stream:!request.webSearch};
       const fetchChat=()=>apiFetch(API_URL,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload),signal:controller.signal});
       let response=await fetchChat();
-      if(!response.ok&&[429,503].includes(response.status)&&request.model!==q30Id&&request.allowFallback&&!request.webSearch&&!request.hasImages&&!request.document&&!controller.signal.aborted&&!/(colab|كولاب|python|بايثون|execute|نفذ|نفّذ|شغل|شغّل|اختبر|run|test|احسب|ارسم|compute|calculate|plot)/i.test(request.userText)){
+      if(!response.ok&&[429,502,503,504].includes(response.status)&&request.model!==q30Id&&request.allowFallback&&!request.personalMemory&&!request.webSearch&&!request.hasImages&&!request.document&&!controller.signal.aborted&&!/(colab|كولاب|python|بايثون|execute|نفذ|نفّذ|شغل|شغّل|اختبر|run|test|احسب|ارسم|compute|calculate|plot)/i.test(request.userText)){
         const source=catalogModels.find(m=>m.id===actualModel)?.provider;
-        const alternative=catalogModels.find(m=>["inferway","unlid"].includes(m.provider)&&m.id!==actualModel&&m.provider!==source);
+        const alternative=["inferway","unlid","tokenharbor"].includes(source)&&catalogModels.find(m=>["inferway","unlid","tokenharbor"].includes(m.provider)&&m.id!==actualModel&&m.provider!==source);
         if(alternative){try{await response.body?.cancel()}catch{}actualModel=alternative.id;payload.model=actualModel;setStatus("المزوّد غير متاح · تجربة مزوّد مجاني بديل مرة واحدة...");response=await fetchChat()}
       }
       let answer,reviewStatus="";

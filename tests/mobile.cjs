@@ -51,6 +51,12 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
  assert(await p.evaluate(()=>document.querySelector('#settingsDialog').scrollWidth<=document.querySelector('#settingsDialog').clientWidth+1));
  await p.reload();await open();assert(await p.isChecked('#teamGate'));
  assert.equal(await p.getAttribute('#openTradingPro','href'),'./trading-pro.html');
+ await p.evaluate(()=>document.querySelector('#teamCouncil').closest('details').open=true);
+ await p.fill('#teamBrief','بيانات محاكاة لاختبار توزيع الأدوار.');
+ await p.uncheck('#teamGate');
+ await p.click('#teamCouncil');
+ await p.waitForFunction(()=>document.querySelectorAll('#teamReport details').length===12,null,{timeout:15000});
+ assert((await p.innerText('#teamReport')).includes('المدير'));
  await p.goto('https://mjeed279.github.io/my-ai-chat/trading-pro.html');
  assert.equal(await p.locator('#ranks tr').count(),501);
  assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));

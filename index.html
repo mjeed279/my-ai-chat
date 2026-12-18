@@ -539,17 +539,17 @@ main{background:none}
 </section>
 <section class="settings-panel" id="panel-monitor"><div class="option-card"><strong>حماية حساب المالك</strong><p id="accessState">لم تُفحص الحماية بعد.</p><button id="openAccess" type="button" class="primary">تسجيل الدخول / إعداد الحماية</button><button id="logoutAccess" type="button">تسجيل الخروج ونسيان هذا الجهاز</button></div><div class="option-card"><strong>مختبر Python</strong><p>تشغيل الكود الذي تكتبه وتوافق عليه فقط عبر Colab CPU. يلزم تفعيل حماية المالك وربط Colab. لا تُشغّل كودًا غير موثوق.</p><button id="openPython" type="button">فتح المختبر</button></div><div class="option-card"><strong>لوحة حالة MY AI</strong><p id="monitorModels">لم تُحمّل قائمة النماذج بعد.</p><p id="monitorKaggle">لم يتم فحص Kaggle.</p><p id="monitorLatency">لا توجد استجابة في هذه الجلسة.</p><button id="refreshMonitor" type="button" class="primary">تحديث حالة الاتصال</button></div><div class="option-card"><strong>تثبيت على الآيفون</strong><p>من Safari افتح قائمة المشاركة، ثم اختر إضافة إلى الشاشة الرئيسية. يعمل الموقع عند الاتصال بالإنترنت.</p></div></section>
 <section class="settings-panel" id="panel-models">
-    <div class="option-card"><strong>نموذج المحادثات النصية</strong><p>النموذج الأساسي هو <bdi>DeepSeek V4.1 Flash 1214 Uncensored</bdi>. تقدر تغيّره هنا، ونحفظ اختيارك على هذا الجهاز.</p>
+    <div class="option-card"><strong>نموذج المحادثات النصية</strong><p>النموذج الأساسي هو <bdi>Qwen4 35B Uncensored · Inferway</bdi>. تقدر تغيّره هنا، ونحفظ اختيارك على هذا الجهاز.</p>
       <label for="textModelSelect">اختر النموذج النصي</label>
       <select id="textModelSelect" style="width:100%;border:1px solid var(--line);border-radius:12px;background:#101218;color:var(--text);padding:12px;font:inherit" disabled><option>جارٍ تحميل النماذج...</option></select>
-      <button type="button" hidden id="returnDefault">العودة للنموذج الأساسي</button><p id="ouStatus" role="status">DeepSeek V4.1 Flash 1214 Uncensored · جارٍ التحقق من الربط</p>
+      <button type="button" hidden id="returnDefault">العودة للنموذج الأساسي</button><p id="ouStatus" role="status">Inferway / Kitani · جارٍ التحقق من الربط</p>
       <div id="q30Box" hidden style="margin:10px 0">
         <p class="small">تُنزّل نسخة Q3_K_S بحجم 13.3 جيجابايت على جلسة Colab المؤقتة. يلزم توفر T4، وقد تحتاج لإعادة التجهيز بعد انتهاء الجلسة. تجنّب تشغيل Qwen3.5 9B على نفس البطاقة أثناء التجهيز.</p>
         <button id="q30Start" class="primary">تجهيز Qwen3-Coder على Colab</button>
         <button id="q30Check">حالة التجهيز</button>
         <p id="q30State" class="small" role="status">يحتاج إلى تجهيز قبل المحادثة النصية.</p>
       </div>
-      <details class="advanced"><summary>الاختيار والتبديل التلقائي</summary><label class="auto-option"><input id="autoModel" type="checkbox"> اختيار نموذج سحابي من القائمة المجانية للرسائل النصية العادية</label><label class="auto-option"><input id="autoFallback" type="checkbox"> التبديل مرة واحدة عند تعذّر الاتصال أو بلوغ حد الطلبات إلى مزود مجاني آخر. قد يُرسل السؤال والسجل والتفضيلات إليه؛ لا يعمل عند رفض محتوى السؤال أو عند إرفاق ملف أو تضمين الذاكرة الشخصية.</label></details><button id="refreshModels" type="button" style="width:100%;margin-top:8px">تحديث قائمة النماذج</button>
+      <details class="advanced"><summary>الاختيار والتبديل التلقائي</summary><label class="auto-option"><input id="autoModel" type="checkbox"> اختيار نموذج سحابي من القائمة المجانية للرسائل النصية العادية</label><label class="auto-option"><input id="autoFallback" type="checkbox"> عند بلوغ حد Inferway لنموذج Qwen4، أرسل السؤال والسجل والتفضيلات مرة واحدة إلى Kitani المجاني. لا يشمل الملفات والذاكرة الشخصية والبحث وأدوات التنفيذ.</label></details><button id="refreshModels" type="button" style="width:100%;margin-top:8px">تحديث قائمة النماذج</button>
       <details class="advanced"><summary>فحص المزوّدين وحالة النماذج</summary><button id="probeModels" type="button" style="width:100%;margin-top:8px">اختبار نماذج النص المجانية</button>
       <div id="probeReport" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:14rem;overflow:auto"></div>
       <p id="modelCatalogStatus" style="margin-top:8px">يتم التحقق من النماذج.</p></details>
@@ -700,16 +700,17 @@ main{background:none}
   let accessToken = "";
   let accessConfigured = null;
   let voiceMode = false;
-  let fallbackEnabled = localStorage.getItem("myai_fallback_v2")==="1";
+  const freePrimary="qwen/qwen4-35b-a3b-uncensored";
+  let fallbackEnabled=localStorage.getItem("myai_kitani_v1")!=="0";
   let autoMemoryEnabled = localStorage.getItem("myai_auto_memory_v1")==="1";
   let projectFilter = "";
   const ou1214Id="deepseek-v4.1-flash-1214-uncensored";
   let catalogModels = [];
   let preferences = load("myai_preferences_v1",{style:"balanced",language:"auto",autoModel:false});
-  const selectionKey="myai_selected_text_model_v2";
+  const selectionKey="myai_selected_text_model_v3";
   const savedLocalModel=localStorage.getItem(selectionKey);
   if(/^deepseek-v4-pro-qwen35-4b-uncensored-(colab|kaggle)$/.test(savedLocalModel))localStorage.setItem(selectionKey,"qwen35-9b-ultra-heretic-q4km-"+savedLocalModel.split("-").pop());
-  let selectedModel=localStorage.getItem(selectionKey)||"deepseek-v4.1-flash-abliterated:free";
+  let selectedModel=localStorage.getItem(selectionKey)||freePrimary;
   let memoryKey = null;
   let memoryVaultId = localStorage.getItem("myai_memory_vault_id_v1") || "";
   let memorySyncTimer = null;
@@ -1166,17 +1167,17 @@ main{background:none}
       const data=await response.json();
       if(!response.ok||!Array.isArray(data.models)||!data.models.length)throw new Error(data.error||"لا توجد نماذج مجانية متاحة.");
       select.innerHTML="";
-      data.models.sort((a,b)=>Number(b.id===ou1214Id)-Number(a.id===ou1214Id));
+      data.models.sort((a,b)=>Number(b.id===freePrimary)-Number(a.id===freePrimary));
       data.models.forEach(model=>{
         const option=document.createElement("option");
         option.value=model.id;
         option.textContent=model.id===ou1214Id?"DeepSeek 1214 · مدفوع":model.label||model.id;
         select.appendChild(option);
       });
-      $("ouStatus").textContent=(data.openUncensoredReady?"استخدام DeepSeek 1214 مدفوع. نطلب تأكيدك قبل كل إرسال.":"يلزم إضافة OU_API_KEY إلى أسرار my-ai-secure في Cloudflare");
+      $("ouStatus").textContent=(data.kitaniReady?"مفتاح Kitani مضاف.":"الاحتياطي بانتظار مفتاح Kitani المجاني.")+" لا يوجد تحويل تلقائي للمدفوع. DeepSeek 1214 يتطلب اختيارًا وتأكيدًا يدويين.";
       catalogModels=data.models.slice();$("monitorModels").textContent="النماذج في القائمة: "+catalogModels.length+" (الحصص غير مؤكدة).";
-      selectedModel=localStorage.getItem(selectionKey)||ou1214Id;
-      if(!data.models.some(model=>model.id===selectedModel))selectedModel=data.defaultModel||data.models[0].id;
+      selectedModel=localStorage.getItem(selectionKey)||freePrimary;
+      if(!data.models.some(m=>m.id===selectedModel))selectedModel=data.models.find(m=>m.id===freePrimary)?.id||data.models.find(m=>m.provider==="unlid")?.id||"";
       select.value=selectedModel;
       // Remember only an explicit change, never a temporary catalog fallback.
       select.disabled=false;
@@ -1485,12 +1486,12 @@ main{background:none}
     else if(/gemma/i.test(full))short="Gemma";
     $("modelLabel").textContent=short;
     $("modelCost").textContent=select.value===ou1214Id?"مدفوع · نص فقط":"";
-    $("returnDefault").hidden=select.value===ou1214Id||!catalogModels.some(m=>m.id===ou1214Id);
+    $("returnDefault").hidden=select.value===freePrimary||!catalogModels.some(m=>m.id===freePrimary);
     b.setAttribute("aria-label","النموذج الحالي: "+full+"، اضغط للتغيير");
     b.title=select.selectedOptions[0]?.textContent||"اختيار النموذج";
   }
   $("returnDefault").onclick=()=>{
-    $("textModelSelect").value=ou1214Id;
+    $("textModelSelect").value=freePrimary;
     $("textModelSelect").dispatchEvent(new Event("change"));
   };
   $("modelShortcut").addEventListener("click",()=>openSettings("models"));
@@ -1551,8 +1552,8 @@ main{background:none}
   }
   $("autoFallback").checked=fallbackEnabled;
   $("autoFallback").addEventListener("change",()=>{
-    if($("autoFallback").checked&&!confirm("عند تعذر المزوّد بحالة 429 أو 502 أو 503 أو 504، قد يُعاد إرسال السؤال والسجل والتفضيلات إلى مزوّد مجاني آخر مرة واحدة. تفعيل؟")){$("autoFallback").checked=false;return}
-    fallbackEnabled=$("autoFallback").checked;localStorage.setItem("myai_fallback_v2",fallbackEnabled?"1":"0");
+    if($("autoFallback").checked&&!confirm("السماح بالتحويل إلى Kitani عند بلوغ حد Inferway؟ يشمل النص والسجل والتفضيلات.")){$("autoFallback").checked=false;return}
+    fallbackEnabled=$("autoFallback").checked;localStorage.setItem("myai_kitani_v1",fallbackEnabled?"1":"0");
   });
   $("autoMemory").checked=autoMemoryEnabled;
   $("autoMemory").addEventListener("change",()=>{autoMemoryEnabled=$("autoMemory").checked;localStorage.setItem("myai_auto_memory_v1",autoMemoryEnabled?"1":"0")});
@@ -2039,13 +2040,14 @@ main{background:none}
       }
       let actualModel=request.model;
       const payload={confirmPaid:actualModel===ou1214Id||undefined,specialty:request.specialty||undefined,review:request.review,messages:request.webSearch?[{role:"user",content:context+"\n\n"+request.userText}]:messages,model:actualModel,webSearch:request.webSearch===true,document:request.document||undefined,personalMemory:actualModel===ou1214Id?undefined:request.personalMemory||undefined,stream:!request.webSearch};
+      payload.kitaniFallback=actualModel===freePrimary&&request.allowFallback===true&&!request.personalMemory&&!request.webSearch&&!request.hasImages&&!request.document&&!request.specialty;
       const fetchChat=()=>apiFetch(API_URL,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload),signal:controller.signal});
       let response=await fetchChat();
-      if(!response.ok&&[429,502,503,504].includes(response.status)&&request.model!==q30Id&&request.allowFallback&&!request.personalMemory&&!request.webSearch&&!request.hasImages&&!request.document&&!controller.signal.aborted&&!/(colab|كولاب|python|بايثون|execute|نفذ|نفّذ|شغل|شغّل|اختبر|run|test|احسب|ارسم|compute|calculate|plot)/i.test(request.userText)){
-        const source=catalogModels.find(m=>m.id===actualModel)?.provider;
-        const alternative=["inferway","unlid","tokenharbor"].includes(source)&&catalogModels.find(m=>["inferway","unlid","tokenharbor"].includes(m.provider)&&m.id!==actualModel&&m.provider!==source);
-        if(alternative){try{await response.body?.cancel()}catch{}actualModel=alternative.id;payload.model=actualModel;setStatus("المزوّد غير متاح · تجربة مزوّد مجاني بديل مرة واحدة...");response=await fetchChat()}
-      }
+
+
+
+
+
       let answer,reviewStatus="";
       if(response.ok&&(response.headers.get("Content-Type")||"").includes("text/event-stream")){
         liveReply={chatId:request.chatId,text:""};
@@ -2056,6 +2058,7 @@ main{background:none}
           const detail=data?.error?.message||data?.message||(typeof data?.error==="string"?data.error:"HTTP "+response.status);
           throw new Error(detail);
         }
+        if(data.provider==="kitani")actualModel+=" · Kitani";
         if(data.reviewed===true)reviewStatus="مراجعة ثانية مكتملة · لم يُشغّل الكود";
         if(data.reviewed===false&&(!request.specialty||request.review))reviewStatus="مسودة بلا مراجعة ثانية";
         answer=data?.choices?.[0]?.message?.content;

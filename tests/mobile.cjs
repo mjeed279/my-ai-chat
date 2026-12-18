@@ -35,6 +35,20 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
  await p.waitForFunction(()=>document.querySelector('#teamResults').innerText.includes('42'),null,{timeout:4000});
  console.log(await p.locator('#teamStatus').innerText(),await p.locator('#teamResults pre').last().textContent());
  assert(await p.evaluate(()=>document.querySelector('#settingsDialog').scrollWidth<=document.querySelector('#settingsDialog').clientWidth+1));
- await p.click('#teamDelete');await p.waitForSelector('#teamDelete',{state:'hidden'});console.log('UI passed')
+ await p.click('#teamDelete');await p.waitForSelector('#teamDelete',{state:'hidden'});await p.selectOption('#teamMode','trade');
+ await p.fill('#teamText','دقق التقرير');
+ await p.click('#teamStart');
+ await p.waitForFunction(()=>document.querySelector('#teamStatus').textContent.includes('اختر تقرير'));
+ await p.setInputFiles('#teamFile',{name:'paper.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({
+   auditor:[],hunter:[{status:'MISSING_REEVALUATION'}],execution:[{status:'FILLED',total_cost:5.5,order_id:'omit_me'}],drift:[],failures:[]
+ }))});
+ await p.waitForFunction(()=>document.querySelector('#teamPreview').textContent.includes('5.5'));
+ await p.check('#teamGate');await p.click('#teamStart');await p.waitForSelector('#teamNext:visible');
+ const result=await p.innerText('#teamResults');
+ assert(result.includes('5.5')&&!result.includes('omit_me'));
+ assert.equal(await p.locator('#teamTrack .done').count(),1);
+ assert(await p.evaluate(()=>document.querySelector('#settingsDialog').scrollWidth<=document.querySelector('#settingsDialog').clientWidth+1));
+ await p.reload();await open();assert(await p.isChecked('#teamGate'));
+ console.log('UI passed')
  }finally{await browser.close()}
 })()

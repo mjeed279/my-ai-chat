@@ -482,6 +482,23 @@ main{background:none}
  <div class="option-card">
   <strong>فريق المهام</strong>
   <p>اكتب طلبك وتابع مراحل العمل. تُحفظ النتائج مشفّرة في D1 برمز المالك. صدّرها قبل تغييره. تجنّب إدخال الأسرار.</p>
+  <details open id="teamFlow" style="min-width:0;overflow-wrap:anywhere">
+   <summary>مسارات العمل والجدولة</summary>
+   <label>نوع المهمة<select id="teamMode"><option value="">عام</option><option value="code">تطوير برمجي</option><option value="trade">تدقيق التداول للقراءة فقط</option></select></label>
+   <div id="teamImport" hidden>
+    <p>اختر تقرير JSON من TradingSwarm. تُستخرج الأرقام محليًا. راجع الملخص أدناه قبل إرساله، ولا ترفق بيانات حسابك.</p>
+    <input type="file" id="teamFile" accept=".json" style="max-width:100%">
+    <p id="teamPreview" role="status"></p>
+   </div>
+   <label>شرط القبول<input id="teamGoal" maxlength="350" placeholder="مثلاً توضيح سبب كل إخفاق بدليل" style="width:100%"></label>
+   <label><input type="checkbox" id="teamGate"> أوقف التنفيذ للموافقة قبل كل مرحلة تالية</label>
+   <details><summary>تكرار مهمة محفوظة</summary>
+    <p>اختر مهمة مكتملة من السجل. يعيد المتصفح نفس المدخلات يوميًا بتوقيت الرياض عند فتح الصفحة وتسجيل الدخول. لا يجلب بيانات جديدة. لا تتكرر مهام التداول أو البحث أو الذاكرة الشخصية.</p>
+    <input aria-label="موعد الرياض" type="time" id="teamWhen" value="09:00">
+    <div class="teamActions"><button id="teamSchedule">جدولة المهمة</button><button id="teamCancel">إلغاء الجدول</button></div>
+    <p id="teamRoutine" role="status"></p>
+   </details>
+  </details>
   <textarea id="teamText" rows="4" maxlength="4000" aria-label="وصف المهمة" placeholder="وش تبي الفريق ينجز؟" dir="auto"></textarea>
   <label>نموذج التنفيذ<select id="teamEngine"><option value="cf">Qwen Coder · Workers AI</option><option value="groq">Qwen · Groq</option></select></label>
   <div class="teamChecks">
@@ -2279,6 +2296,131 @@ main{background:none}
         node.textContent=(job.out[k]?"✓ ":node.className==="bad"?"! ":"")+labels[k];return node;
       }));
     }
+    const scheduleKey="studio.daily.v1";
+    const trading="تدقيق التداول للقراءة فقط";
+    let snapshot="";
+    el("Gate").checked=localStorage.getItem("studio.gate")==="1";
+    el("Gate").onchange=()=>localStorage.setItem("studio.gate",on("Gate")?"1":"0");
+    function setMode(){
+      const mode=el("Mode").value;
+      snapshot="";el("File").value="";el("Preview").textContent="";
+      el("Import").hidden=mode!=="trade";
+      if(mode){
+        for(const k of ["Plan","Review","Test"])el(k).checked=true;
+        for(const k of ["Web","Parallel","Memory"])el(k).checked=false;
+        el("Limit").value="6";estimate();
+      }
+    }
+    el("Mode").onchange=setMode;
+    el("File").onchange=async()=>{
+      const f=el("File").files[0];snapshot="";el("Preview").textContent="";
+      if(!f)return;
+      try{
+        if(f.size>1000000)throw Error();
+        const v=JSON.parse(await f.text());
+        if(el("File").files[0]!==f)return;
+        const keys=["auditor","hunter","execution","drift","failures"];
+        if(!keys.every(k=>Array.isArray(v[k])&&v[k].every(x=>/^[A-Z_]{2,40}$/.test(x?.status))))throw Error();
+        const count=(k,s)=>v[k].filter(x=>s.includes(x.status)).length;
+        const money=v.execution.filter(x=>["FILLED","PARTIAL"].includes(x.status)&&Number.isFinite(x.total_cost));
+        const costs=money.slice(0,10).map(x=>x.total_cost).join("، ");
+        snapshot=[
+          "تقرير مستورد غير متحقق من مصدره. المحاكاة منفصلة عن الأوامر الحقيقية.",
+          "القرارات "+v.auditor.length+"، مخالفات "+count("auditor",["MISMATCH"])+"، غير محسومة "+count("auditor",["UNVERIFIABLE"]),
+          "تقييمات فائتة "+count("hunter",["MISSING_EVALUATION","MISSING_REEVALUATION"])+"، توقف مقصود "+count("hunter",["COOLDOWN"]),
+          "سجلات التنفيذ "+v.execution.length+"، تكاليف منفصلة لأول عشرة سجلات متاحة فقط "+(costs||"غير متوفرة"),
+          "الانحراف "+(v.drift[0]?.status||"غير متاح"),
+          "فرضيات "+count("failures",["HYPOTHESIS"])+"، اختبارات محاكاة "+count("failures",["SIMULATED"])+"، فشل منها "+v.failures.filter(x=>x.status==="SIMULATED"&&x.passed===false).length
+        ].join("\n");
+        el("Preview").textContent=snapshot;
+      }catch{el("Preview").textContent="تعذر التحقق من التقرير. اختر ملف نتائج صالحًا حتى 1 ميغابايت."}
+    };
+    function assignment(){
+      const mode=el("Mode").value,goal=el("Goal").value.trim(),input=el("Text").value.trim();
+      if(!input)throw Error("اكتب المهمة.");
+      if(mode==="trade"&&!snapshot)throw Error("اختر تقرير التداول أولًا.");
+      if(mode==="trade"&&(on("Web")||on("Memory")))throw Error("ألغِ البحث والذاكرة عند مراجعة التداول.");
+      const role=mode==="trade"?trading+"\nراجع المحاور الخمسة وميّز الفرضية عن الدليل. لا توصيات أو أوامر أو كود تنفيذي. اقترح اختبارات تدقيق فقط.":
+        mode==="code"?"تطوير برمجي\nخطّط للتغيير ثم قدّم التعديل واختبارات الانحدار. افصل الاختبارات المنفذة عن المقترحة.":"";
+      const text=[role,input,mode==="trade"?snapshot:"",goal&&"معيار القبول: "+goal,
+        role&&"اختم بموجز ما تحقق والنواقص والخطوة التالية. اقترح تصحيحًا عند وجود خطأ ولا تدّع نشر أي تغيير."].filter(Boolean).join("\n");
+      if(text.length>4000)throw Error("اختصر المهمة مع شروطها إلى ٤٠٠٠ حرف.");
+      return text;
+    }
+    function receipt(box,add){
+      const current=job,missing=current.steps.filter(k=>!current.out[k]);
+      const next=missing[0];
+      add(box,"p",next?"المتبقي · "+missing.map(k=>labels[k]).join("، "):"اكتملت المراحل • تحقق من شروط القبول قبل اعتماد الناتج.");
+      const report=add(box,"button","تنزيل تقرير التسليم");
+      report.onclick=()=>{
+        const data={id:current.id,revision:current.rev,exported_at:new Date().toISOString(),task:current.text,
+          done:current.steps.filter(k=>current.out[k]),pending:missing,errors:current.errors,
+          outputs:Object.fromEntries(current.steps.map(k=>[k,current.out[k]])),next:next||"human_review"};
+        const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:"application/json"}));
+        a.download="run-"+current.id+".json";a.click();setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+      };
+      if(current.out.build){
+        const fix=add(box,"button","مراجعة وتصحيح في مهمة جديدة");
+        fix.onclick=()=>{
+          const rule=prompt("ما الخطأ وما شرط تصحيحه؟")?.trim();
+          if(!rule||engSecret(rule))return;
+          const prior=current.out.review||current.out.build;
+          const body=current.text+"\nالناتج السابق للمراجعة فقط:\n"+prior+"\nالتصحيح المطلوب: "+rule+"\nتحقق من باقي الحالات واذكر التغييرات والنواقص.";
+          if(body.length>4000){status("المحتوى طويل. اختر مقتطفًا من النتيجة واكتب التصحيح يدويًا.");return}
+          if(el("Text").value&&!confirm("استبدال المسودة؟ ستبقى المهمة السابقة محفوظة."))return;
+          el("Mode").value="";setMode();el("Goal").value="";
+          for(const k of ["Web","Parallel","Memory"])el(k).checked=false;
+          el("Review").checked=true;el("Gate").checked=true;el("Gate").onchange();
+          el("Text").value=body;estimate();el("Text").focus();
+        };
+      }
+    }
+    function clock(){
+      const s=new Date(Date.now()+10800000).toISOString();
+      return [s.slice(0,10),s.slice(11,16)];
+    }
+    function routine(){
+      const r=load(scheduleKey,null);
+      el("Routine").textContent=r?"يوميًا "+r.time+" • "+r.id.slice(0,6)+" • "+r.note:"لا توجد جدولة على هذا الجهاز.";
+      return r;
+    }
+    const eligible=j=>j&&!j.running&&j.steps.every(k=>j.out[k])&&!j.steps.includes("research")&&!j.out.memory&&!j.text.includes(trading)&&!engSecret(j.text);
+    el("Schedule").onclick=()=>{
+      const time=el("When").value;
+      if(!eligible(job)||!time||busyTeam||on("Gate")){el("Routine").textContent="اختر وقتًا ومهمة مكتملة بلا بحث أو ذاكرة أو تداول أو موافقة مرحلية.";return}
+      if(!confirm("استبدال الجدول على هذا الجهاز وتشغيل المهمة تلقائيًا يوميًا عند "+time+" بالرياض عبر "+job.engine+" بحد "+job.limit+" طلبات؟\n"+job.text))return;
+      const [today,now]=clock();
+      localStorage.setItem(scheduleKey,JSON.stringify({id:job.id,rev:job.rev,time,last:now>=time?today:"",note:"بانتظار الموعد"}));routine();
+    };
+    el("Cancel").onclick=()=>{localStorage.removeItem(scheduleKey);routine()};
+    async function tick(){
+      if(localStorage.getItem("studio.gate")==="1"||!accessToken||document.hidden||busyTeam||!navigator.locks||on("Gate"))return;
+      await navigator.locks.request(scheduleKey,{ifAvailable:true},async lock=>{
+        if(!lock||busyTeam||!accessToken)return;
+        const r=load(scheduleKey,null),[today,now]=clock();
+        if(!r||r.last===today||now<r.time)return;
+        const ticket=epoch;
+        const active=()=>localStorage.getItem("studio.gate")!=="1"&&ticket===epoch&&accessToken&&load(scheduleKey,null)?.id===r.id&&load(scheduleKey,null)?.time===r.time;
+        function note(msg){
+          if(!active())return;
+          r.note=today+" • "+msg;localStorage.setItem(scheduleKey,JSON.stringify(r));routine();
+        }
+        r.last=today;note("بدأت المحاولة");
+        try{
+          const src=await api("get",{id:r.id});
+          if(!eligible(src)||src.rev!==r.rev||!active())throw Error();
+          let run=await api("create",{text:src.text,engine:src.engine,limit:src.limit,plan:src.steps.includes("plan"),review:src.steps.includes("review"),test:src.steps.includes("test")});
+          while(active()&&!on("Gate")&&run.used<run.limit&&run.steps.some(k=>!run.out[k])){
+            const rev=run.rev;
+            run=await api("step",{id:run.id,rev});
+            if(run.rev<=rev||Object.keys(run.errors).length)break;
+          }
+          note((run.steps.every(k=>run.out[k])?"اكتمل":"توقف للمراجعة")+" • "+run.id.slice(0,5)+" • حدّث السجل");
+        }catch{note("تعذر الإكمال. راجع السجل والمصدر.")}
+      });
+    }
+    if(!navigator.locks)el("Schedule").disabled=true;
+    routine();setInterval(tick,30000);document.addEventListener("visibilitychange",tick);
     function renderTeam(){
       track();
       controls();
@@ -2287,6 +2429,7 @@ main{background:none}
       const add=(parent,tag,t)=>{const node=document.createElement(tag);node.textContent=t;parent.append(node);return node};
       add(box,"strong",job.text);
       add(box,"p",(job.engine==="cf"?"Workers AI":"Groq")+" · "+job.used+" / "+job.limit+" طلبات");
+      receipt(box,add);
       const copy=add(box,"button","نسخ سجل المهمة");
       copy.onclick=async()=>{try{await navigator.clipboard.writeText(JSON.stringify(job,null,2));status("نُسخ السجل.")}catch{status("حدّد النص لنسخه يدويًا.")}};
       if(job.out.review||job.out.build){
@@ -2350,18 +2493,22 @@ main{background:none}
         track(job.parallel&&next==="research"&&!job.out.build&&job.limit>job.used+1?[next,"build"]:[next]);
         status("يعمل الآن · "+labels[next]+(job.parallel&&next==="research"&&!job.out.build?" + المبرمج":""));
         job=await api("step",{id:job.id,rev:job.rev});renderTeam();
-        if(Object.keys(job.errors).length||!on("Auto"))break;
+        if(Object.keys(job.errors).length||!on("Auto")||on("Gate"))break;
       }
       status(job.steps.every(k=>job.out[k])?"اكتملت المهمة.":job.used>=job.limit?"نفد حد المهمة. النتائج محفوظة.":"حُفظ التقدم. يمكنك الاستئناف.");
     }
     el("Start").onclick=()=>perform(async()=>{
-      const text=el("Text").value.trim(),memory=on("Memory")?personalMemory:"";
+      const text=assignment(),memory=on("Memory")?personalMemory:"";
       if(!text||engSecret(text+" "+memory)){status("اكتب مهمة دون مفاتيح أو أسرار.");return}
       if(on("Memory")&&!memory){status("أضف ملاحظة في التخصيص أو ألغِ الذاكرة.");return}
-      job=await api("create",{text,memory,engine:el("Engine").value,plan:on("Plan"),web:on("Web"),review:on("Review"),test:on("Test"),parallel:on("Parallel"),limit:+el("Limit").value});
+      if((on("Web")||memory||el("Mode").value==="trade"||on("Gate"))&&!confirm("إرسال المهمة إلى "+el("Engine").value+(on("Web")?" وGroq للبحث":"")+"؟\n"+text+(memory?"\n"+memory:""))){status("أُلغي الإرسال.");return}
+      job=await api("create",{text,memory,engine:el("Engine").value,plan:on("Plan"),web:on("Web"),review:on("Review"),test:on("Test"),parallel:on("Parallel")&&!on("Gate"),limit:+el("Limit").value});
       renderTeam();await history(job.id);await advance();
     });
-    el("Next").onclick=()=>perform(advance);
+    el("Next").onclick=()=>{
+      if(on("Gate")&&!confirm("متابعة المرحلة التالية عبر "+job.engine+"؟\n"+job.text))return;
+      perform(advance);
+    };
     el("Pause").onclick=()=>{paused=true;controls();status("سيتوقف بعد المرحلة الجارية.")};
     async function restore(id){
       job=id?await api("get",{id}):null;renderTeam();
@@ -2371,7 +2518,7 @@ main{background:none}
     el("Reload").onclick=()=>perform(async()=>{await history(job?.id);await restore(el("History").value)});
     el("Delete").onclick=()=>{if(confirm("حذف المهمة ونتائجها من السحابة؟"))perform(async()=>{await api("delete",{id:job.id});await restore("");await history()})};
     document.querySelector('[data-tab="agents"]').addEventListener("click",()=>{if(!job&&!busyTeam)el("Reload").click()});
-    $("logoutAccess").addEventListener("click",()=>{epoch++;paused=true;job=null;el("Text").value="";el("History").replaceChildren();renderTeam();status("")});
+    $("logoutAccess").addEventListener("click",()=>{epoch++;paused=true;job=null;el("Mode").value="";setMode();el("Goal").value="";localStorage.removeItem(scheduleKey);routine();el("Text").value="";el("History").replaceChildren();renderTeam();status("")});
   })();
 
   setStatus("");

@@ -8,6 +8,7 @@ with sync_playwright() as w:
  errors=[]; req=[]
  p.on("pageerror",lambda e:errors.append(str(e)))
  def route(r):
+  if r.request.url=="https://example.org/site-inspector.js":return r.fulfill(path="site-inspector.js",content_type="application/javascript")
   if r.request.url=='https://example.org/':return r.fulfill(path='index.html',content_type='text/html')
   if r.request.url.endswith('/chat'):
    req.append(r.request.post_data_json)
@@ -75,6 +76,7 @@ with sync_playwright() as w:
   def mock(r):
    url=r.request.url
    headers={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'Authorization,Content-Type','Access-Control-Allow-Methods':'GET,POST,OPTIONS'}
+   if url=="https://example.org/my-ai-chat/site-inspector.js":return r.fulfill(path="site-inspector.js",content_type="application/javascript")
    if url.startswith('https://example.org/'):return r.fulfill(path='index.html',content_type='text/html')
    if r.request.method=='OPTIONS':return r.fulfill(status=204,headers=headers)
    auth=enrolled['token'] and r.request.headers.get('authorization')=='Bearer '+enrolled['token']

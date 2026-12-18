@@ -1,0 +1,28 @@
+import assert from "node:assert/strict";
+import "../site-inspector.js";
+const {publicDomain,report,inspect}=globalThis.SiteInspector;
+assert.equal(publicDomain(" HTTPS://ExAmPle.com/ "),"example.com");
+assert.equal(publicDomain("مثال.السعودية"),"xn--mgbh0fb.xn--mgberp4a5d4ar");
+for(const d of ["localhost","127.0.0.1","[::1]","example.com/private","https://user:pw@example.com","example.com?token=secret","https://internal.local","example.com:8443","file:///etc/passwd","foo bar","//evil.org"])assert.throws(()=>publicDomain(d),d);
+const fixture={lighthouseResult:{stackPacks:[{id:"wordpress"},{id:"<script>"}],categories:{performance:{score:.82}},audits:{"network-requests":{details:{items:[{url:"https://example.com/wp-content/x.js"},{url:"https://cdn.shopify.com/x.js"},{url:"https://www.googletagmanager.com/gtag/js"},{url:"https://notgoogle-analytics.com/x"},{url:"https://example.com/_next/static/main.js"}]}}}}};
+const summary=report("example.com",fixture);
+for(const name of ["WordPress","Shopify","Google Tag Manager","Next.js","82/100"])assert.ok(summary.includes(name),name);
+assert.ok(!summary.includes("<script>"));
+assert.ok(!summary.includes("Google Analytics"));
+assert.equal(summary.match(/WordPress/g).length,1);
+assert.match(report("example.com",{lighthouseResult:{audits:{}}}),/لم تظهر مؤشرات/);
+assert.throws(()=>report("example.com",{lighthouseResult:{runtimeError:{}}}));
+const signal=new AbortController().signal;
+assert.equal(await inspect("example.com",signal,async(url,opts)=>{
+ const u=new URL(url);
+ assert.equal(u.origin,"https://www.googleapis.com");
+ assert.equal(u.searchParams.get("url"),"https://example.com/");
+ assert.equal(opts.credentials,"omit");
+ assert.equal(opts.redirect,"error");
+ assert.equal(opts.referrerPolicy,"no-referrer");
+ assert.equal(opts.signal,signal);
+ assert.equal(opts.headers,undefined);
+ return Response.json(fixture);
+}),summary);
+await assert.rejects(inspect("example.com",signal,async()=>new Response("",{status:429})),/حد الاستخدام/);
+console.log("Site inspector tests passed (mocked Google response).");

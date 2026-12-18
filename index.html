@@ -544,7 +544,7 @@ main{background:none}
       <select id="textModelSelect" style="width:100%;border:1px solid var(--line);border-radius:12px;background:#101218;color:var(--text);padding:12px;font:inherit" disabled><option>جارٍ تحميل النماذج...</option></select>
       <button type="button" hidden id="returnDefault">العودة للنموذج الأساسي</button><p id="ouStatus" role="status">DeepSeek V4.1 Flash 1214 Uncensored · جارٍ التحقق من الربط</p>
       <div id="q30Box" hidden style="margin:10px 0">
-        <p class="small">تُنزّل نسخة Q3_K_S بحجم 13.3 جيجابايت على جلسة Colab المؤقتة. يلزم توفر T4، وقد تحتاج لإعادة التجهيز بعد انتهاء الجلسة. تجنّب تشغيل DeepSeek على نفس البطاقة أثناء التجهيز.</p>
+        <p class="small">تُنزّل نسخة Q3_K_S بحجم 13.3 جيجابايت على جلسة Colab المؤقتة. يلزم توفر T4، وقد تحتاج لإعادة التجهيز بعد انتهاء الجلسة. تجنّب تشغيل Qwen3.5 9B على نفس البطاقة أثناء التجهيز.</p>
         <button id="q30Start" class="primary">تجهيز Qwen3-Coder على Colab</button>
         <button id="q30Check">حالة التجهيز</button>
         <p id="q30State" class="small" role="status">يحتاج إلى تجهيز قبل المحادثة النصية.</p>
@@ -564,9 +564,9 @@ main{background:none}
       <button id="colabTestTools" style="width:100%;margin-top:8px">اختبار اتصال أدوات Google Colab</button>
       <p id="colabToolsStatus" class="small" role="status">اختبار اتصال MCP لم يتم بعد.</p>
       <button id="colabSetupTest" class="primary" style="width:100%;margin-top:8px">إعداد CPU مجاني واختبار Python (1+1)</button>
-      <button id="colabModelSetup" class="primary" style="width:100%;margin-top:8px">تجهيز DeepSeek V4 على GPU T4</button>
+      <button id="colabModelSetup" class="primary" style="width:100%;margin-top:8px">تجهيز Qwen3.5 9B على GPU T4</button>
       <p id="colabModelSetupStatus" class="small" role="status">النموذج غير مجهز بعد. اضغط الزر لبدء بناء محرك CUDA وتنزيل أوزان Q4_K_M.</p>
-      <p id="colabSetupStatus" class="small" role="status">اختبار الاتصال الأولي فقط. بعده اطلب تنفيذ مهام Python مباشرة من المحادثة؛ يمكن استخدام CPU القياسي، كما أُضيف Runtime GPU T4 Standard لتشغيل نموذج DeepSeek المحلي. قد تتوقف جلسات Colab المجانية عند الخمول أو انتهاء الحصة.</p>
+      <p id="colabSetupStatus" class="small" role="status">اختبار الاتصال الأولي فقط. بعده اطلب تنفيذ مهام Python مباشرة من المحادثة؛ يمكن استخدام CPU القياسي، كما أُضيف Runtime GPU T4 Standard لتشغيل نموذج Qwen3.5 9B المحلي. قد تتوقف جلسات Colab المجانية عند الخمول أو انتهاء الحصة.</p>
       <p class="small" style="margin-top:10px">بعد الموافقة على Google، ارجع إلى هذه الصفحة واضغط تحديث حالة الاتصال.</p>
     </div>
     <div class="option-card"><strong>تشغيل Python من المحادثة</strong><p>عند طلب تنفيذ مهمة Python في Google Colab، يحوّل النموذج طلبك إلى كود ثم يشغّله عبر MCP. يتطلب تحويل الطلب الطبيعي إلى كود استخدام نموذج المحادثة، أما تنفيذ Python فيتم على Colab. لا يتم اختيار GPU أو TPU أو موارد مدفوعة.</p></div>
@@ -707,6 +707,8 @@ main{background:none}
   let catalogModels = [];
   let preferences = load("myai_preferences_v1",{style:"balanced",language:"auto",autoModel:false});
   const selectionKey="myai_selected_text_model_v2";
+  const savedLocalModel=localStorage.getItem(selectionKey);
+  if(/^deepseek-v4-pro-qwen35-4b-uncensored-(colab|kaggle)$/.test(savedLocalModel))localStorage.setItem(selectionKey,"qwen35-9b-ultra-heretic-q4km-"+savedLocalModel.split("-").pop());
   let selectedModel=localStorage.getItem(selectionKey)||"deepseek-v4.1-flash-abliterated:free";
   let memoryKey = null;
   let memoryVaultId = localStorage.getItem("myai_memory_vault_id_v1") || "";
@@ -1395,7 +1397,7 @@ main{background:none}
       if(!response.ok)throw new Error(data.error||("HTTP "+response.status));
       if(data.state==="ready"){
         if(colabModelPoll){clearInterval(colabModelPoll);colabModelPoll=null;}
-        el.textContent="جاهز · محرك llama-cpp-python "+(data.engine_version||"")+" · أوزان Q4_K_M محمّلة. اختر DeepSeek V4 من قائمة النماذج.";
+        el.textContent="جاهز · محرك llama-cpp-python "+(data.engine_version||"")+" · أوزان Q4_K_M محمّلة. اختر Qwen3.5 9B من قائمة النماذج.";
       }else if(data.state==="failed"){
         if(colabModelPoll){clearInterval(colabModelPoll);colabModelPoll=null;}
         el.textContent="فشل التجهيز: "+(data.error||"راجع سجل البناء في Colab.");
@@ -1475,7 +1477,7 @@ main{background:none}
     $("q30Box").hidden=select.value!==q30Id;
     if(select.value===ou1214Id)short="DeepSeek 1214";
     else if(select.value===q30Id)short="Qwen3-Coder 30B";
-    else if(/kaggle/i.test(full))short="Kaggle · DeepSeek";
+    else if(/kaggle/i.test(full))short="Kaggle · Qwen 9B";
     else if(/deepseek/i.test(full))short="DeepSeek";
     else if(/qwen/i.test(full))short="Qwen";
     else if(/glm/i.test(full))short="GLM";

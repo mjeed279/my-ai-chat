@@ -413,7 +413,7 @@ main{background:none}
   <button type="button" data-task="code">مبرمج</button>
   <button type="button" id="directArt">إنشاء صورة</button>
 </div>
-<div class="composer-tools"><button id="attach" type="button" title="إضافة صور" aria-label="إضافة صور"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg> إرفاق صورة</button><button id="documentAttach" type="button" title="إرفاق ملف نصي">إرفاق ملف</button><input id="documentInput" type="file" accept=".txt,.md,.csv,.tsv,.json,.log,.pdf,.docx,.xlsx,.xls,text/plain,text/csv,application/json,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden><button id="voiceInput" type="button" hidden>إملاء صوتي</button><button id="voiceMode" type="button" aria-pressed="false" hidden>محادثة صوتية</button><button id="webSearchToggle" type="button" aria-pressed="false" title="بحث بالويب عبر Groq"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg> بحث بالويب</button><span id="searchNote" hidden>Groq · 20 محاولة يوميًا للموقع</span></div></div>
+<div class="composer-tools"><button id="attach" type="button" title="إضافة صور" aria-label="إضافة صور"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg> إرفاق صورة</button><button id="documentAttach" type="button" title="إرفاق ملف نصي">إرفاق ملف</button><input id="documentInput" type="file" accept=".txt,.md,.csv,.tsv,.json,.log,.pdf,.docx,.xlsx,.xls,text/plain,text/csv,application/json,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden><button id="voiceInput" type="button" hidden>إملاء صوتي</button><button id="voiceMode" type="button" aria-pressed="false" hidden>محادثة صوتية</button><button id="siteInspectorButton" type="button" title="تحليل تقنيات موقع عام بدون رصيد الذكاء الاصطناعي">تحليل موقع مجاني</button><button id="webSearchToggle" type="button" aria-pressed="false" title="بحث بالويب عبر Groq"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg> بحث بالويب</button><span id="searchNote" hidden>Groq · 20 محاولة يوميًا للموقع</span></div></div>
 <div id="workOptions" hidden><span>GPT-OSS 120B · Groq · نص وملفات</span><label><input type="checkbox" id="secondPass"> مراجعة ثانية (+طلب)</label></div>
   <div class="composer">
     <button id="toolsToggle" type="button" aria-controls="toolShelf" aria-expanded="false" aria-label="فتح الأدوات"><svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
@@ -664,6 +664,7 @@ main{background:none}
 <p>تُحفظ القرارات مع المحادثة وتُرسل للنموذج في الوضع البرمجي النصي. تبقى الملفات في الذاكرة المؤقتة حتى إعادة التحميل أو تبديل المحادثة.</p>
 <button class="primary" id="engSave">حفظ والعودة للمحادثة</button><p id="engError" role="alert"></p>
 </dialog>
+<script src="site-inspector.js"></script>
 <script>
 (() => {
   const API_URL = "https://my-ai-secure.m-j-d-22002233.workers.dev/api/chat";
@@ -1882,9 +1883,48 @@ main{background:none}
   renderHistory();
   renderSettingsChats();
   startOwner();
+  async function startSiteInspection(raw,fromComposer=false){
+    if(busy)return;
+    if(!accessToken){setStatus("سجّل الدخول بحساب المالك أولًا.");return}
+    if(pendingImages.length||pendingDocument){setStatus("أزل المرفقات قبل تحليل الموقع.");return}
+    let domain;
+    try{domain=SiteInspector.publicDomain(raw)}catch(e){setStatus(e.message);return}
+    if(!confirm("سيُرسل نطاق "+domain+" فقط إلى Google PageSpeed Insights. التحليل مجاني ضمن الحصة المتاحة، ولن يُرسل سجل محادثتك أو يُخصم رصيد النموذج. متابعة؟"))return;
+    if(!current())makeChat();
+    addMessage("user","تحليل موقع: "+domain);
+    const targetId=current().id;
+    if(fromComposer){$("prompt").value="";$("prompt").style.height="auto"}
+    busy=true;failedRequest=null;activeRequest=new AbortController();
+    const controller=activeRequest;
+    const timer=setTimeout(()=>controller.abort(),120000);
+    $("send").disabled=$("attach").disabled=$("webSearchToggle").disabled=$("siteInspectorButton").disabled=true;
+    setStatus("جارٍ تحليل الموقع عبر Google…");updateRequestActions();
+    try{
+      const answer=await SiteInspector.inspect(domain,controller.signal);
+      if(controller.signal.aborted)return;
+      const target=chats.find(c=>c.id===targetId);
+      if(target){target.messages.push({role:"assistant",content:answer});save();if(activeId===target.id)render()}
+      setStatus("اكتمل تحليل الموقع · بدون رصيد النموذج");
+    }catch(e){
+      const target=chats.find(c=>c.id===targetId);
+      const answer=(controller.signal.aborted?"تم إيقاف التحليل أو انتهت المهلة.":(e?.message||"تعذر الاتصال."))+"\n\nجرّب التقرير مباشرة: https://pagespeed.web.dev/analysis?url="+encodeURIComponent("https://"+domain+"/");
+      if(target){target.messages.push({role:"assistant",content:answer});save();if(activeId===target.id)render()}
+      setStatus("لم يكتمل تحليل الموقع");
+    }finally{
+      clearTimeout(timer);activeRequest=null;busy=false;
+      $("send").disabled=$("attach").disabled=$("webSearchToggle").disabled=$("siteInspectorButton").disabled=false;updateRequestActions();
+    }
+  }
+  $("siteInspectorButton").onclick=()=>{
+    if(busy)return;
+    const domain=window.prompt("اكتب نطاق الموقع العام فقط، مثل example.com");
+    if(domain!==null)startSiteInspection(domain);
+  };
   async function send(){
     const text=$("prompt").value.trim();
     if((!text&&!pendingImages.length&&!pendingDocument)||busy)return;
+    const techCommand=text.match(/^\/tech(?:\s+(.*))?$/i);
+    if(techCommand){await startSiteInspection(techCommand[1]||"",true);return}
     const hasImages=pendingImages.length>0;
     if(pendingDocument&&(hasImages||webSearchEnabled)){setStatus("استخدم الملف في محادثة نصية عادية دون صور أو بحث بالويب.");return}
     if(webSearchEnabled&&hasImages){setStatus("أوقف البحث بالويب قبل إرسال الصور.");return}

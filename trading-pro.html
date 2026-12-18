@@ -53,9 +53,20 @@ function render(s){
   add(panel,'strong','الرصيد '+s.totals[i].toFixed(2)+' $ • صافي التغير '+(s.totals[i]-10000).toFixed(2)+' $')
   add(panel,'p','تكلفة التنفيذ '+fees.toFixed(2)+' $ • الأوامر '+trades.length)
   table(panel,['الجلسة','الرمز','الكمية ±','السعر','التكلفة','قاعدة القرار'],trades.slice().reverse().map(x=>[...x.slice(0,1),x[2],x[3],x[4],x[5].toFixed(3),names[i]]))
+  for(const x of [...s.desk].reverse()){
+   for(const e of (x.events||[]).filter(e=>e.book===i)){
+    const d=add(panel,'details','')
+    add(d,'summary',x.date+' • '+e.symbol+' • '+e.reason)
+    add(d,'p',e.rule+' • الإغلاق السابق '+e.context.prior_close+' • متوسط 5 جلسات '+e.context.ma5.toFixed(2)+' • متوسط 20 جلسة '+e.context.ma20.toFixed(2))
+    add(d,'p','التقلب السنوي التقديري '+(100*e.context.volatility).toFixed(1)+'٪ • '+(e.net===null?'مركز مفتوح يوم التنفيذ':'النتيجة بعد التكاليف '+e.net+' دولار'))
+    add(d,'p',e.review)
+    if(Object.keys(e.prior_forecasts).length)table(d,['النموذج','تقدير سابق للمراقبة'],Object.entries(e.prior_forecasts).map(([k,v])=>[k,(100*v).toFixed(1)+'%']))
+   }
+  }
   table(panel,['التاريخ','الرصيد','تغيّر الجلسة'],s.desk.map((v,j)=>[v.date,v.totals[i].toFixed(2),(v.totals[i]-(j?s.desk[j-1].totals[i]:10000)).toFixed(2)]).reverse())
  }
  sel.onchange=view;view()
+ add(p,'p',current.observation_months_complete?'اكتملت المدة الزمنية للمراجعة، وتبقى مراجعة النتائج.':'مدة المتابعة أقل من ستة أشهر • الترقية التلقائية متوقفة')
  const all=add(p,'details','');add(all,'summary','ترتيب الحسابات الورقية')
  table(all,['الحساب','الرصيد $','العائد ٪'],names.map((k,i)=>[k,s.totals[i],((s.totals[i]-10000)/100).toFixed(3)]).sort((a,b)=>b[1]-a[1]))
  add(p,'h2','تقارير الفريق')

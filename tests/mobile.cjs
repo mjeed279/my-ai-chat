@@ -8,6 +8,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
  p.on('dialog',d=>d.accept());p.setDefaultTimeout(3300);
  await p.route('**/*',async r=>{
  const url=r.request().url();
+ if(url.endsWith('/site-inspector.js'))return r.fulfill({contentType:'text/javascript',body:fs.readFileSync('site-inspector.js')});
  if(url.includes('/trading-pro.html'))return r.fulfill({contentType:'text/html',body:fs.readFileSync('trading-pro.html')});
  if(url.includes('/motion-studio.html'))return r.fulfill({contentType:'text/html',body:fs.readFileSync('motion-studio.html')});
  if(url.includes('cdn.jsdelivr.net'))return r.abort();
@@ -71,4 +72,4 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
  await p.click('#clear');assert.equal(await p.locator('#personal select').count(),0);
  console.log('UI passed')
  }finally{await browser.close()}
-})()
+})().then(()=>require('./weights.cjs'))

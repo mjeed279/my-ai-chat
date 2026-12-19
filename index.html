@@ -386,6 +386,30 @@ main{background:none}
 #modelShortcut{max-width:min(47vw,240px)}
 #prompt::placeholder{color:var(--muted)}
 #modelShortcut:focus-visible,button:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+#wtOpen{display:flex;justify-content:space-between;align-items:center;width:100%;padding:12px 14px;margin:10px 0;color:var(--accent);border:1px solid var(--line);font-size:15px}
+#panel-weights{overflow-wrap:anywhere}
+#panel-weights .wtRow{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:10px}
+#panel-weights .wtRow>*{min-width:0}
+#panel-weights .wtTitle strong{font-size:18px}
+#panel-weights .wtBadge{font-size:12px;color:var(--accent);background:var(--user);border-radius:14px;padding:3px 10px}
+#panel-weights :is(select,input,textarea){display:block;width:100%;max-width:100%;min-width:0;border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--text);font:16px/1.5 system-ui;padding:10px;margin:7px 0;resize:vertical}
+#panel-weights label{font-size:14px;margin-top:4px;display:block}
+#panel-weights button{font-size:14px;min-height:44px;padding:8px 10px}
+#panel-weights button:disabled{opacity:.5}
+#panel-weights .wtRow button{flex:1}
+#panel-weights .wtTitle button,#wtFind{flex:none!important}
+#panel-weights #wtSearch{margin:0}
+#wtPlan,#wtRun,#wtLink{width:100%;margin:12px 0 3px}
+#wtAgent{border-color:var(--accent);background:var(--panel)}
+#panel-weights #wtAgent textarea{background:var(--field)}
+#wtActive,#wtStatus,#wtNote,#wtName{font-size:13px;line-height:1.7;padding-top:7px}
+#wtStatus,#wtHeading,#wtName,#wtActive{color:var(--accent)}
+#wtStatus[data-error="true"],#wtNote[data-error="true"]{color:var(--text);font-weight:600}
+#wtPage{font-size:12px;color:var(--muted)}
+#wtOutput{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel);color:var(--text);padding:10px;font:13px/1.8 system-ui;max-height:270px;overflow:auto;border-radius:10px;unicode-bidi:plaintext}
+#panel-weights .option-card strong{margin:0}
+#panel-weights .option-card{min-width:0}
+#wtLog{width:100%;margin-top:8px;font-size:12px!important}
 </style>
 </head>
 <body>
@@ -553,6 +577,7 @@ main{background:none}
 </section>
 <section class="settings-panel" id="panel-monitor"><div class="option-card"><strong>حماية حساب المالك</strong><p id="accessState">لم تُفحص الحماية بعد.</p><button id="openAccess" type="button" class="primary">تسجيل الدخول / إعداد الحماية</button><button id="logoutAccess" type="button">تسجيل الخروج ونسيان هذا الجهاز</button></div><div class="option-card"><strong>مختبر Python</strong><p>تشغيل الكود الذي تكتبه وتوافق عليه فقط عبر Colab CPU. يلزم تفعيل حماية المالك وربط Colab. لا تُشغّل كودًا غير موثوق.</p><button id="openPython" type="button">فتح المختبر</button></div><div class="option-card"><strong>لوحة حالة MY AI</strong><p id="monitorModels">لم تُحمّل قائمة النماذج بعد.</p><p id="monitorKaggle">لم يتم فحص Kaggle.</p><p id="monitorLatency">لا توجد استجابة في هذه الجلسة.</p><button id="refreshMonitor" type="button" class="primary">تحديث حالة الاتصال</button></div><div class="option-card"><strong>تثبيت على الآيفون</strong><p>من Safari افتح قائمة المشاركة، ثم اختر إضافة إلى الشاشة الرئيسية. يعمل الموقع عند الاتصال بالإنترنت.</p></div></section>
 <section class="settings-panel" id="panel-models">
+    <button id="wtOpen" type="button"><strong>مختبر الأوزان</strong><span dir="ltr">← DeepSeek 1214</span></button>
     <div class="option-card"><strong>نموذج المحادثات النصية</strong><p>النموذج الأساسي هو <bdi>Qwen4 35B Uncensored · Inferway</bdi>. تقدر تغيّره هنا، ونحفظ اختيارك على هذا الجهاز.</p>
       <label for="textModelSelect">اختر النموذج النصي</label>
       <a href="./iphone.html?v=cde56bb#auto" style="display:block;padding:12px;margin-bottom:10px;color:#89e4ce;border:1px solid var(--line);border-radius:12px">مبرمج الآيفون · تشغيل تلقائي وتنزيل عبر الإنترنت ↗</a>
@@ -572,6 +597,55 @@ main{background:none}
       <p id="modelCatalogStatus" style="margin-top:8px">يتم التحقق من النماذج.</p></details>
     </div>
     <details class="option-card advanced"><summary>الصور والبحث والتكلفة</summary><p>للصور والبحث اختر نموذجًا آخر من القائمة. تُعالج هذه الطلبات عبر Groq. أوضاع التصميم والبرمجة تستخدم حصتها الخاصة. يعتمد توفر كل نموذج على رصيد المزوّد.</p></details>
+  </section>
+  <section class="settings-panel" id="panel-weights">
+    <div class="wtRow wtTitle"><button type="button" id="wtBack">→ النماذج</button><strong>مختبر الأوزان</strong></div>
+    <p>جرّب التعديلات على نسخة منفصلة في <bdi>Colab CPU</bdi>. تظل أوزان المحادثة الأصلية كما هي، وتنتهي نسخ المختبر بانتهاء الجلسة.</p>
+    <div class="option-card">
+      <label for="wtModel">النموذج المستهدف</label>
+      <select id="wtModel" dir="ltr">
+        <option value="demo">Qwen2 · تجربة مصغّرة</option>
+        <option value="q4">Qwen3.5 9B · GGUF Q4_K_M</option>
+        <option value="nine">Qwen3.5 9B · Safetensors</option>
+        <option value="coder">Qwen3 Coder 30B · GGUF Q3_K_S</option>
+        <option value="mini">Qwen2.5 0.5B Instruct · Safetensors</option>
+      </select>
+      <p id="wtSource"></p>
+      <div class="wtRow"><button type="button" class="primary" id="wtPrepare">تجهيز النسخة</button><button type="button" id="wtRefresh">تحديث الحالة</button></div>
+      <div role="status" aria-live="polite" id="wtStatus"></div>
+      <div id="wtActive" hidden></div>
+      <button type="button" id="wtLog" hidden>تنزيل سجل التعديلات فقط · JSON</button>
+      <details class="advanced" id="wtReport" hidden><summary>نتيجة العملية</summary><pre dir="auto" id="wtOutput"></pre></details>
+    </div>
+    <div id="wtControls" hidden>
+      <div class="option-card">
+        <strong>اختيار الطبقة</strong>
+        <div class="wtRow"><input id="wtSearch" type="search" dir="ltr" maxlength="100" placeholder="q_proj" aria-label="ابحث باسم الطبقة" spellcheck="false"><button type="button" id="wtFind">بحث</button></div>
+        <select id="wtTensor" dir="ltr" aria-label="اسم مصفوفة الأوزان"></select>
+        <p dir="ltr" id="wtName"></p>
+        <div class="wtRow"><button type="button" id="wtPrev">السابق</button><span id="wtPage" dir="ltr"></span><button type="button" id="wtNext">التالي</button></div>
+      </div>
+      <div class="option-card" id="wtAgent">
+        <div class="wtRow"><strong dir="ltr">DeepSeek 1214</strong><span class="wtBadge">طلب مدفوع</span></div>
+        <label for="wtGoal">وش تبي يسوي بالنسخة؟</label>
+        <textarea dir="auto" rows="3" id="wtGoal" maxlength="700" placeholder="مثال، خفّض أوزان الطبقة المختارة ٢٪ واحفظها كنسخة جديدة."></textarea>
+        <p>يختار النموذج عملية واحدة. راجعها قبل التنفيذ. نرسل طلبك وأسماء النسخ والطبقة وملخصها الرقمي المتاح فقط.</p>
+        <button type="button" id="wtPlan">طلب اقتراح من DeepSeek</button>
+        <p role="status" id="wtNote"></p>
+      </div>
+      <div class="option-card" id="wtEditor">
+        <strong id="wtHeading">تنفيذ يدوي دون رصيد DeepSeek</strong>
+        <label for="wtTool">العملية</label>
+        <select id="wtTool"></select>
+        <div id="wtScaleField" hidden><label for="wtScale">معامل الضرب من 0.5 إلى 1.5</label><input id="wtScale" type="number" min="0.5" max="1.5" step="any" value="0.98" inputmode="decimal" dir="ltr"></div>
+        <div id="wtMergeField" hidden><label id="wtPeer" for="wtMerge"></label><input id="wtMerge" type="number" min="0" max="1" step="any" value="0.25" inputmode="decimal" dir="ltr"></div>
+        <div id="wtVersionField" hidden><label for="wtVersion">النسخة المرجعية</label><select id="wtVersion" dir="ltr"></select></div>
+        <div id="wtFormatField" hidden><label for="wtFormat">صيغة الإخراج</label><select id="wtFormat" dir="ltr"><option>Q4_K_M</option><option>Q8_0</option><option>F16</option></select></div>
+        <p id="wtHelp"></p>
+        <button type="button" class="primary" id="wtRun">تنفيذ العملية</button>
+      </div>
+    </div>
+    <details class="advanced option-card"><summary>النسخ والتكلفة</summary><p>الأدوات اليدوية لا تستدعي DeepSeek. يحتاج التجهيز إلى ربط Colab ومساحة تكفي للتنزيل وملفات النسخ ويستهلك من حصته. لا يبدأ تدريب أو نشر تلقائي. تقدر ترجع للأصل من «استرجاع نسخة». تدعم كل جلسة حتى ٤٠ نسخة لكل نموذج حسب المساحة. النماذج المتاحة للدردشة عبر API فقط ما لها ملفات هنا.</p><button type="button" id="wtLink">إعدادات Colab</button></details>
   </section>
   <section class="settings-panel" id="panel-colab">
     <div class="option-card"><strong>Google Colab Agent</strong><p>شغّل مهام Python من داخل المحادثة. اكتب مثلًا: «نفّذ في Colab كودًا يحسب المتوسط ويرسم مخططًا». يستخدم MY AI جلسة Google المتصلة ويعيد نتيجة التنفيذ إلى المحادثة.</p>
@@ -1469,6 +1543,195 @@ main{background:none}
     }catch(error){el.textContent="تعذر اختبار Colab CPU: "+(error.message||"خطأ غير معروف");}
     finally{button.disabled=false}
   });
+  // Weight lab uses only the owner's existing API session. Never attach chat history.
+  (()=>{
+    const el=k=>$("wt"+k), panel=$("panel-weights");
+    const labels={read_weights:"قراءة عيّنة من الأوزان",analyze_layers:"تحليل الطبقة",modify_weights:"تعديل الأوزان",compare_weights:"مقارنة طبقة بنسخة أخرى",merge_models:"دمج نموذجين",quantize_model:"تحويل صيغة GGUF",test_model:"اختبار النسخة",save_model:"حفظ نسخة مستقلة",rollback_model:"استرجاع نسخة"};
+    const help={read_weights:"يعرض أول ثماني قيم مع نوعها وأبعاد المصفوفة.",analyze_layers:"يحسب المدى والمتوسط والجذر التربيعي لمتوسط المربعات لكل قيم الطبقة.",modify_weights:"يضرب كل أوزان الطبقة في المعامل المحدد ويحفظ الناتج كنسخة جديدة. جرّب تغييرًا صغيرًا ثم قارن النتائج.",compare_weights:"يعرض مقدار الفرق بين أوزان الطبقة الحالية والنسخة المرجعية.",merge_models:"ينشئ نسخة بالمتوسط الموزون بعد التحقق من توافق البنية. قد يتطلب تنزيل نموذج إضافي.",quantize_model:"يستخدم llama.cpp. تحويل الملف المكمّم إلى F16 لا يعيد الدقة المفقودة وقد يحتاج مساحة أكبر بكثير.",test_model:"يفحص أبعاد المصفوفات والقيم غير الصالحة. يشغّل أيضًا تمريرًا تجريبيًا للنموذج المصغّر ونسخة 0.5B. لا يقيس الذكاء.",save_model:"ينسخ الملفات داخل جلسة Colab ويتحقق من البصمة. تبقى النسخة متاحة حتى تنتهي الجلسة.",rollback_model:"يبدّل النسخة النشطة في المختبر فقط، ويحتفظ ببقية النسخ."};
+    const sources={demo:"تجربة بأوزان صغيرة مولّدة محليًا للاختبار. لا تحتاج تنزيل نموذج كبير.",q4:"نسخة Heretic المكمّمة، نحو 5.5 GB قبل النسخ. تدعم تعديل معاملات التكميم للطبقات المتوافقة.",nine:"نسخة Heretic عالية الدقة، نحو 18.8 GB قبل النسخ. تتطلب مساحة إضافية مماثلة عند التعديل.",mini:"نسخة Instruct بحجم 1 GB تقريبًا. تقدر تدمجها مع نسخة Base المتوافقة.",coder:"نسخة Huihui المكمّمة، نحو 13.3 GB قبل النسخ. يتطلب التعديل مساحة لنسخة ثانية."};
+    const errors={disk:"مساحة Colab غير كافية لنسخة جديدة.",checksum:"تعذر التحقق من بصمة الأوزان.",stale:"تغيّرت النسخة النشطة. حدّث الحالة.",missing:"ملفات الجلسة غير متاحة. أعد التجهيز.",different:"البنية أو المفردات غير متوافقة.",dtype:"صيغة هذه الطبقة لا تدعم التعديل. اختر طبقة أخرى.",unchanged:"لم تتغير القيم بالدقة المتاحة. لم ننشئ نسخة.",nonfinite:"فشل فحص القيم الرقمية.",limit:"بلغت حد نسخ الجلسة.",interrupted:"توقفت المهمة. تحقق من جلسة Colab.",busy:"هناك عملية أخرى في المختبر. انتظر ثم حدّث الحالة.",tensor:"اسم الطبقة غير متاح.",version:"النسخة غير متاحة.",runtime:"تعذّر إكمال العملية في Colab. تحقق من المساحة والاتصال والحزم.",format:"ملف الأوزان أو أبعاده غير مدعومة."};
+    const model=()=>el("Model").value, tool=()=>el("Tool").value;
+    const uid=()=>crypto.randomUUID().replaceAll("-","").slice(0,12);
+    const usesTensor=t=>["read_weights","analyze_layers","modify_weights","compare_weights"].includes(t);
+    const visible=()=>panel.classList.contains("active")&&$("settingsDialog").open&&!document.hidden;
+    let active="",offset=0,search="",total=0,pending=false,running=false,paid=false,timer,until=0;
+    function status(msg,bad=false){el("Status").textContent=msg;el("Status").dataset.error=String(bad)}
+    function note(msg,bad=false){el("Note").textContent=msg;el("Note").dataset.error=String(bad)}
+    function lock(){
+      for(const item of panel.querySelectorAll("input,textarea,select,button"))item.disabled=pending;
+      el("Back").disabled=el("Link").disabled=false;
+      el("Prev").disabled=pending||offset<10;
+      el("Next").disabled=pending||offset+10>=total;
+      el("Run").disabled=pending||running||!active||(usesTensor(tool())&&!el("Tensor").value);
+      el("Prepare").disabled=pending||running;
+      el("Log").hidden=!active||running;
+      el("Plan").disabled=pending||running||!paid||!el("Tensor").value;
+    }
+    function fields(manual=true){
+      const t=tool();
+      el("ScaleField").hidden=t!=="modify_weights";
+      el("MergeField").hidden=t!=="merge_models";
+      el("FormatField").hidden=t!=="quantize_model";
+      el("VersionField").hidden=!["rollback_model","compare_weights"].includes(t);
+      el("Help").textContent=help[t]||"";
+      el("Peer").textContent=model()==="demo"?"حصة النسخة المصغّرة الثانية من 0 إلى 1":"حصة Qwen2.5 Base من 0 إلى 1";
+      el("Name").textContent=el("Tensor").value;
+      el("Heading").textContent=manual?"تنفيذ يدوي دون رصيد DeepSeek":"اقتراح DeepSeek جاهز للمراجعة";
+      if(manual)note("");
+      lock();
+    }
+    function reset(){
+      clearTimeout(timer);
+      active=search="";offset=total=0;running=paid=false;until=0;
+      for(const k of ["Active","Controls","Report"])el(k).hidden=true;
+      el("Source").textContent=sources[model()];
+      el("Goal").value=el("Search").value=el("Output").textContent="";
+      el("Tensor").replaceChildren();el("Version").replaceChildren();
+      const opts=Object.keys(labels).filter(k=>k==="merge_models"?["mini","demo"].includes(model()):k==="quantize_model"?["q4","coder"].includes(model()):true);
+      el("Tool").replaceChildren(...opts.map(k=>new Option(labels[k],k)));
+      el("Tool").value="analyze_layers";
+      el("Prepare").textContent="تجهيز النسخة";
+      status("جهّز نسخة أو حدّث الحالة للرجوع إلى جلسة سابقة.");
+      fields();
+    }
+    function output(r){
+      el("Report").hidden=!r;
+      if(!r)return;
+      const names={tensor:"الطبقة",count:"عدد القيم",mean:"المتوسط",rms:"RMS",rmsChange:"فرق RMS",low:"أدنى قيمة",high:"أعلى قيمة",dtype:"الدقة",shape:"الأبعاد",sample:"عيّنة",size:"حجم ملف الأوزان",previous:"النسخة السابقة",active:"النسخة النشطة",path:"مسار النسخة داخل Colab",sha256:"بصمة SHA-256",tensors:"عدد المصفوفات",finite:"القيم سليمة",forward:"تمرير تجريبي",top:"رقم الرمز الأعلى"};
+      const fmt=(v,k)=>v===true?"نعم":v===false?"لم يُنفّذ":k==="size"?(v/1e6).toFixed(2)+" MB":Array.isArray(v)?v.map(x=>fmt(x)).join("  "):typeof v==="number"?String(Number(v.toPrecision(7))):String(v);
+      el("Output").textContent=Object.entries(r).filter(([k,v])=>Object.hasOwn(names,k)&&v!=null).map(([k,v])=>names[k]+"  "+fmt(v,k)).join("\n");
+      el("Report").open=true;
+    }
+    async function api(body){
+      const r=await apiFetch(new URL("/api/weights",API_URL),{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({model:model(),...body}),signal:AbortSignal.timeout(125000)});
+      const data=await r.json();
+      if(!r.ok||data.state==="blocked")throw Error(data.error||errors[data.reason]||"تعذّر تنفيذ الطلب.");
+      return data;
+    }
+    function paint(d){
+      running=d.state==="running"||!!d.busy;paid=!!d.paidReady;
+      active=d.active||"";total=d.total||0;
+      el("Controls").hidden=el("Active").hidden=!active;
+      el("Active").textContent="النسخة النشطة · "+(active==="original"?"الأصل":active)+"  /  "+(d.versions||[]).length+" نسخ";
+      el("Prepare").textContent=active?"إعادة الاتصال":"تجهيز النسخة";
+      const prev=el("Tensor").value;
+      el("Tensor").replaceChildren(...(d.tensors||[]).map(t=>new Option(t,t)));
+      if(d.tensors?.includes(prev))el("Tensor").value=prev;
+      el("Page").textContent=total?(offset+1)+"–"+Math.min(offset+10,total)+" / "+total:"0";
+      el("Version").replaceChildren(...(d.versions||[]).map(v=>new Option(v==="original"?"النسخة الأصلية":v,v)));
+      fields();
+      if(!paid&&active)note("خدمة DeepSeek غير متاحة حاليًا. تقدر تستخدم الأدوات اليدوية.");
+      if(!total&&active)el("Name").textContent="ما لقينا طبقة مطابقة.";
+      if(d.state==="failed")status((errors[d.reason]||"توقفت العملية.")+(d.detail?" ("+d.detail+")":""),true);
+      else if(running)status(({install:"جارٍ تثبيت حزم المعالجة للمرة الأولى…",llama:"جارٍ بناء محرك llama.cpp…",prepare:"جارٍ تجهيز نسخة الأوزان…"})[d.stage]||"المختبر مشغول، نحدّث الحالة تلقائيًا…");
+      else if(!active)status("ما فيه نسخة جاهزة لهذه الجلسة.");
+      else status(d.tool==="prepare"?"جاهز للاستخدام.":"اكتملت عملية «"+(labels[d.tool]||"الأوزان")+"».");
+      output(d.result);
+    }
+    async function waitFor(task,forPlan=false){
+      if(pending)return;
+      pending=true;lock();clearTimeout(timer);
+      try{await task()}catch(e){
+        const msg=e instanceof TypeError||e.name==="TimeoutError"?"انقطع الاتصال. حدّث الحالة قبل إعادة المحاولة.":e.message;
+        if(forPlan)note(msg,true);else status(msg,true);
+        running=false;
+      }finally{
+        pending=false;lock();
+        if(running&&visible()&&Date.now()<until)timer=setTimeout(()=>refresh(false),8000);
+        else if(running&&visible())status("توقّف التحديث التلقائي. اضغط تحديث الحالة لمتابعة المهمة.");
+      }
+    }
+    const read=async()=>paint(await api({action:"status",search,offset}));
+    function refresh(start=true){
+      if(start)until=Date.now()+3600000;
+      return waitFor(read);
+    }
+    const goTop=()=>{if(visible())$("settingsDialog").scrollTop=0};
+    function dispatch(body){
+      until=Date.now()+3600000;
+      return waitFor(async()=>{
+        status("جارٍ إرسال العملية إلى Colab…");goTop();
+        el("Report").hidden=true;
+        const d=await api({...body,id:uid()});
+        running=d.state==="running";
+        if(running)status("بدأت المهمة في Colab. تقدر ترجع لها من تحديث الحالة.");
+        else await read();
+      });
+    }
+    el("Prepare").onclick=()=>{
+      if(confirm(sources[model()]+"\nتجهيز نسخة مستقلة في Colab CPU قد يستهلك من حصة الجلسة ويتطلب تثبيت حزم. ما فيه استدعاء مدفوع لـ DeepSeek. متابعة؟"))dispatch({action:"prepare",confirmCpu:true});
+    };
+    el("Log").onclick=()=>waitFor(async()=>{
+      const entries=[];
+      let page;
+      do{
+        page=await api({action:"history",base:active,offset:entries.length});
+        if(!page.versions?.length||page.total>40)throw Error("تعذّر قراءة السجل.");
+        entries.push(...page.versions);
+      }while(entries.length<page.total);
+      const record={model:model(),active,source:page.source,versions:entries};
+      const a=document.createElement("a");
+      a.href=URL.createObjectURL(new Blob([JSON.stringify(record,null,2)],{type:"application/json"}));
+      a.download="MY-AI-"+model()+"-"+active+".json";
+      document.body.append(a);a.click();a.remove();
+      setTimeout(()=>URL.revokeObjectURL(a.href),30000);
+      status("جهّزنا سجل المعاملات والنسخ. ملفات الأوزان تبقى داخل جلسة Colab.");
+    });
+    el("Refresh").onclick=()=>refresh();
+    el("Model").onchange=reset;
+    el("Find").onclick=()=>{search=el("Search").value.trim();offset=0;refresh()};
+    el("Search").onkeydown=e=>{if(e.key==="Enter"){e.preventDefault();el("Find").click()}};
+    el("Prev").onclick=()=>{offset=Math.max(0,offset-10);refresh()};
+    el("Next").onclick=()=>{offset+=10;refresh()};
+    for(const k of ["Tool","Version","Tensor","Format","Merge","Scale","Goal"])el(k).oninput=()=>fields();
+    el("Plan").onclick=()=>{
+      const goal=el("Goal").value.trim();
+      if(!goal)return note("اكتب طلبك أولًا.",true);
+      if(!confirm("إرسال طلب مدفوع واحد إلى DeepSeek 1214 لاختيار عملية؟ راجع اقتراحه قبل التنفيذ."))return;
+      waitFor(async()=>{
+        note("جارٍ مراجعة الطلب مع DeepSeek…");
+        const d=await api({action:"plan",confirmPaid:true,base:active,tensor:el("Tensor").value,id:uid(),goal});
+        if(d.base!==active||d.model!==model()||d.tensor!==el("Tensor").value)throw Error("تغيّر الهدف. راجع النسخة.");
+        const c=d.command;
+        el("Tool").value=c.tool;
+        if(c.factor!=null)el("Scale").value=c.factor;
+        if(c.weight!=null)el("Merge").value=c.weight;
+        if(c.version)el("Version").value=c.version;
+        if(c.format)el("Format").value=c.format;
+        fields(false);
+        note("اقترح النموذج «"+labels[c.tool]+"». راجع التفاصيل تحت ثم اضغط تنفيذ العملية.");
+        el("Editor").scrollIntoView({block:"nearest"});
+      },true);
+    };
+    el("Run").onclick=()=>{
+      const t=tool(),c={tool:t},tensor=el("Tensor").value;
+      if(t==="modify_weights"){
+        c.factor=Number(el("Scale").value);
+        if(!(c.factor>=.5&&c.factor<=1.5&&c.factor!==1))return alert("اختر معاملًا من 0.5 إلى 1.5 يختلف عن 1.");
+      }
+      if(t==="merge_models"){
+        c.weight=Number(el("Merge").value);
+        if(!(c.weight>0&&c.weight<1))return alert("اختر حصة أكبر من صفر وأقل من 1.");
+      }
+      if(t==="quantize_model")c.format=el("Format").value;
+      if(["rollback_model","compare_weights"].includes(t))c.version=el("Version").value;
+      const params=[labels[t],el("Model").selectedOptions[0].textContent,"النسخة "+active,usesTensor(t)?tensor:"",c.factor?"× "+c.factor:"",c.weight?"حصة الدمج "+c.weight:"",c.format,c.version,help[t],"متابعة؟"].filter(Boolean);
+      if(confirm(params.join("\n")))dispatch({action:"run",base:active,tensor,command:c,confirmRun:true});
+    };
+    el("Back").onclick=()=>showSettingsTab("models");
+    el("Link").onclick=()=>showSettingsTab("colab");
+    el("Open").onclick=()=>{showSettingsTab("weights");if(running)refresh()};
+    $("settingsDialog").addEventListener("close",()=>clearTimeout(timer));
+    document.addEventListener("visibilitychange",()=>{if(visible()&&running&&!pending)refresh()});
+    $("logoutAccess").addEventListener("click",reset);
+    reset();
+  })();
+  let wantsWeights=new URLSearchParams(location.search).get("weights")==="1";
+  function weightLanding(){
+    if(!wantsWeights)return;
+    wantsWeights=false;
+    if(!$("settingsDialog").open)openSettings("weights");else showSettingsTab("weights");
+  }
   const priorOpenSettings = null;
   function openSettings(tab="general"){showSettingsTab(typeof tab==="string"?tab:"general");$("settingsDialog").showModal();refreshColabStatus()}
 
@@ -1665,6 +1928,7 @@ main{background:none}
         accessToken="";
         if(state.configured&&!invite&&!$("pairDialog").open){openAccessDialog();return}
       }
+      if(state.authenticated)weightLanding();
       loadModels();loadImageModels();
     }finally{$("openAccess").disabled=$("logoutAccess").disabled=false}
   }
@@ -1693,7 +1957,7 @@ main{background:none}
         return
       }
       invite="";accessToken=device;$("pairDialog").close();
-      setStatus("تم اعتماد هذا المتصفح للدخول التلقائي.");refreshAccess();loadModels();loadImageModels();
+      setStatus("تم اعتماد هذا المتصفح للدخول التلقائي.");weightLanding();refreshAccess();loadModels();loadImageModels();
     }catch{
       $("pairInfo").textContent="انقطع الاتصال. افتح الموقع العادي للتحقق من الاعتماد قبل إعادة المحاولة.";
     }finally{pairing=false;$("pairCancel").disabled=$("pairConfirm").disabled=false}
@@ -1725,7 +1989,7 @@ main{background:none}
       if(!data){accessToken="";$("accessResult").textContent="تعذر الاتصال، حاول مرة أخرى.";return}
       if(!data.configured){accessToken="";$("accessResult").textContent="لم تُفعّل الحماية في Worker بعد. أضف MYAI_ACCESS_TOKEN أولًا.";return}
       if(!data.authenticated){accessToken="";$("accessResult").textContent="رمز الدخول غير صحيح.";return}
-      $("accessDialog").close();setStatus("تم تسجيل دخول المالك.");await Promise.all([loadModels(),loadImageModels()]);
+      $("accessDialog").close();setStatus("تم تسجيل دخول المالك.");weightLanding();await Promise.all([loadModels(),loadImageModels()]);
     }finally{b.disabled=false}
   });
   $("logoutAccess").addEventListener("click",async()=>{

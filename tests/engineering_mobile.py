@@ -59,12 +59,21 @@ with sync_playwright() as w:
  p.route('**/api/models',lambda r:r.fulfill(json={'models':[{'id':qid,'provider':'colab','label':'Qwen3-Coder 30B'}],'defaultModel':qid},headers={'access-control-allow-origin':'*'}))
  p.evaluate("document.querySelector('#modelShortcut').click()")
  click('refreshModels')
+ p.select_option('#textModelSelect',qid)  # Colab models require explicit selection
  p.wait_for_selector('#q30Start')
  click('q30Start')
  p.wait_for_function("document.getElementById('q30State').textContent.includes('جارٍ التجهيز')")
  click('q30Check')
  p.wait_for_function("document.getElementById('q30State').textContent.includes('جاهز')")
  assert calls==['POST','GET'],calls
+ click('wtOpen')
+ p.wait_for_selector('#wtPrepare')
+ assert p.locator('#wtModel').input_value()=='demo'
+ assert p.evaluate("document.querySelector('#settingsDialog').scrollWidth-document.querySelector('#settingsDialog').clientWidth")<=1
+ p.select_option('#wtModel','q4')
+ assert p.locator('#wtTool option[value=quantize_model]').count()==1
+ click('wtBack')
+ print('PASS weight controls',engine)
  click('closeSettings')
  send()
  assert req[-1]['model']==qid and not errors,errors

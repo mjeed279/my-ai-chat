@@ -9,8 +9,8 @@ header,footer{display:flex;justify-content:space-between;align-items:center;gap:
 <header><strong dir="ltr">MY AI  /  LOCAL</strong><a href="./">رجوع للموقع</a></header>
 <h1>مبرمج الآيفون</h1><p>تشغيل تجريبي داخل جهازك بلا حصة رسائل. كل طلب مستقل. المحادثة تختفي عند إغلاق الصفحة.</p>
 <section><label for="model">اختر حجم Qwen2.5-Coder</label>
-<select id="model"><option value="1.5">1.5B · ابدأ هنا</option><option value="3">3B · أكبر ويحتاج ذاكرة أكثر</option><option value="0.5">0.5B · أخف</option></select>
-<p>التنزيل الأول قد يستهلك أكثر من جيجابايت. استخدم Wi-Fi وأبقِ الصفحة مفتوحة. قد يحذف سفاري الملفات المؤقتة لاحقًا.</p>
+<select id="model"><option value="1.5">1.5B · ابدأ هنا</option><option value="3">3B · أكبر ويحتاج ذاكرة أكثر</option><option value="0.5">0.5B · أخف</option><option value="cpu">0.5B · المعالج العادي دون WebGPU</option></select>
+<p>ملف وضع المعالج نحو ٦٣٩ ميجابايت. الأحجام الأكبر قد تتجاوز جيجابايت. استخدم Wi-Fi وأبقِ الصفحة مفتوحة. قد يحذف سفاري الملفات المؤقتة لاحقًا.</p>
 <button id="load" disabled>تحميل النموذج وتشغيله</button>
 <progress hidden id="bar" max="1"></progress><p id="status" role="status">جارٍ فحص دعم الجهاز…</p></section>
 <div id="history"></div>
@@ -19,11 +19,22 @@ header,footer{display:flex;justify-content:space-between;align-items:center;gap:
 <button id="send" disabled>إرسال محليًا</button></form>
 <p>ما فيه تحويل تلقائي للسحابة. تنزيل المحرك والنموذج يحتاج الإنترنت. راجع الكود قبل تشغيله.</p>
 <script id="worker" type="text/plain">
-let engine
+let engine,cpu,Streamer
 onmessage=async ({data:m})=>{
  try{
  if(m.cmd==='stop'){engine?.interruptGenerate();return}
  if(m.cmd==='load'){
+ if(m.size==='cpu'){
+ const lib=await import('https://cdn.jsdelivr.net/npm/@huggingface/transformers@3.7.2/dist/transformers.min.js')
+ lib.env.allowLocalModels=false
+ lib.env.backends.onnx.wasm.numThreads=1
+ Streamer=lib.TextStreamer
+ postMessage({kind:'found'})
+ cpu=await lib.pipeline('text-generation','onnx-community/Qwen2.5-Coder-0.5B-Instruct',{device:'wasm',dtype:'q8',progress_callback:r=>{
+ if(r.status==='progress'&&r.file?.endsWith('.onnx')&&r.total>0)postMessage({kind:'progress',v:r.loaded/r.total})
+ }})
+ postMessage({kind:'ready'});return
+ }
  const gpu=await navigator.gpu?.requestAdapter()
  if(!gpu)throw Error("WebGPU غير متاح داخل المحرك")
  const lib=await import('https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.80/lib/index.js').catch(()=>import('https://esm.run/@mlc-ai/web-llm@0.2.80'))
@@ -32,6 +43,11 @@ onmessage=async ({data:m})=>{
  postMessage({kind:'found',id})
  engine=await lib.CreateMLCEngine(id,{initProgressCallback:r=>postMessage({kind:'progress',v:r.progress})},{context_window_size:2048})
  postMessage({kind:'ready'});return
+ }
+ if(cpu){
+ const streamer=new Streamer(cpu.tokenizer,{skip_prompt:true,skip_special_tokens:true,callback_function:s=>postMessage({kind:'token',s})})
+ await cpu([{role:'user',content:m.text}],{max_new_tokens:256,do_sample:false,streamer})
+ postMessage({kind:'done'});return
  }
  const stream=await engine.chat.completions.create({messages:[{role:'system',content:'Write correct concise code. Answer in the user language. State uncertainties.'},{role:'user',content:m.text}],stream:true,max_tokens:600,temperature:0.2})
  for await(const c of stream)postMessage({kind:'token',s:c.choices[0]?.delta?.content||''})
@@ -42,10 +58,13 @@ onmessage=async ({data:m})=>{
 <script>
 const $=id=>document.getElementById(id),statusText=t=>$('status').textContent=t
 let worker,output,ready=false,busy=false
+function useCPU(msg){
+ $('model').value='cpu';reset(msg)
+}
 function controls(){
  $('send').disabled=!ready||busy;$('stop').hidden=!busy;$('clear').disabled=busy
- $('model').disabled=!!worker;$('load').disabled=!!worker&&!ready||busy
- $('load').textContent=ready?'إيقاف النموذج وتغيير الحجم':'تحميل النموذج وتشغيله'
+ $('model').disabled=!!worker;$('load').disabled=busy
+ $('load').textContent=ready?'إيقاف النموذج وتغيير الحجم':worker?'إلغاء التحميل':'تحميل النموذج وتشغيله'
 }
 function reset(t){worker?.terminate();worker=null;busy=ready=false;$('bar').hidden=true;controls();statusText(t)}
 function line(name,text){
@@ -55,24 +74,27 @@ function line(name,text){
  a.append(h,pre,b);$('history').append(a);return pre
 }
 $('load').onclick=()=>{
+ if(worker&&!ready)return reset('ألغيت التحميل.')
  if(ready)return reset('توقف النموذج. تقدر تختار حجمًا ثانيًا.')
  statusText('جارٍ تحميل المحرك…')
  try{
  const url=URL.createObjectURL(new Blob([$('worker').textContent],{type:'text/javascript'}))
  worker=new Worker(url,{type:'module'});URL.revokeObjectURL(url);controls()
- worker.onerror=()=>reset('تعذر بدء المحرك. تأكد من اتصالك ودعم سفاري.')
+ const current=worker
+ worker.onerror=()=>{if(current===worker)useCPU('تعذر تشغيل المحرك. تأكد من الاتصال وجرّب وضع المعالج.')}
  worker.onmessage=({data:d})=>{
+ if(current!==worker)return
  if(d.kind==='found')statusText('تم التعرف على النموذج. يبدأ التنزيل…')
  if(d.kind==='progress'){$('bar').hidden=false;$('bar').value=d.v;statusText('تجهيز النموذج '+Math.round(100*d.v)+'٪')}
  if(d.kind==='ready'){ready=true;$('bar').hidden=true;statusText('جاهز على الجهاز');controls()}
  if(d.kind==='token')output.textContent+=d.s
  if(d.kind==='done'){busy=false;controls();statusText(output.textContent?'اكتمل الرد المحلي':'لم يصل نص. جرّب سؤالًا أقصر.')}
- if(d.kind==='error'){if(busy)$('prompt').value=output.closest('article').previousElementSibling.querySelector('pre').textContent;reset('تعذر التشغيل. جرّب الحجم الأخف أو قصّر السؤال. '+d.reason)}
+ if(d.kind==='error'){if(!ready&&$('model').value!=='cpu')return useCPU('تعذر تشغيل النموذج. اخترنا وضع المعالج الأخف. اضغط تحميل لتجربته. '+d.reason);if(busy)$('prompt').value=output.closest('article').previousElementSibling.querySelector('pre').textContent;reset('تعذر التشغيل. جرّب الحجم الأخف أو قصّر السؤال. '+d.reason)}
  }
  worker.postMessage({cmd:'load',size:$('model').value})
  }catch{reset('تعذر تشغيل المحرك في هذا المتصفح.')}
 }
-$('stop').onclick=()=>worker?.postMessage({cmd:'stop'})
+$('stop').onclick=()=>$('model').value==='cpu'?reset('أوقفنا الرد وحررنا الذاكرة. أعد تشغيل النموذج للمتابعة.'):worker?.postMessage({cmd:'stop'})
 $('clear').onclick=()=>{$('history').replaceChildren();$('prompt').value=''}
 document.querySelector('form').onsubmit=e=>{
  e.preventDefault();const text=$('prompt').value.trim();if(!ready||busy||!text)return
@@ -82,5 +104,5 @@ document.querySelector('form').onsubmit=e=>{
 ;(async()=>{try{
  if(!await navigator.gpu?.requestAdapter())throw Error()
  statusText('يدعم المتصفح WebGPU. نقدر نختبر الذاكرة عند التشغيل.');controls()
- }catch{statusText('تعذّر الوصول إلى WebGPU. افتح الرابط مباشرة في سفاري محدّث.')}})()
+ }catch{useCPU('اخترنا وضع المعالج لأن WebGPU غير متاح. الردود أبطأ. اضغط تحميل للبدء.')}})()
 </script></html>

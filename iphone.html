@@ -10,7 +10,7 @@ header,footer{display:flex;justify-content:space-between;align-items:center;gap:
 <h1>مبرمج الآيفون</h1><p>تشغيل تجريبي داخل جهازك بلا حصة رسائل. كل طلب مستقل. المحادثة تختفي عند إغلاق الصفحة.</p>
 <section><label for="model">اختر حجم Qwen2.5-Coder</label>
 <select id="model"><option value="1.5">1.5B · متوازن</option><option value="3">3B · أكبر ويحتاج ذاكرة أكثر</option><option value="0.5">0.5B · أخف</option><option value="cpu">0.5B · المعالج العادي دون WebGPU</option></select>
-<p>ملف وضع المعالج نحو ٦٣٩ ميجابايت. الأحجام الأكبر قد تتجاوز جيجابايت. استخدم Wi-Fi وأبقِ الصفحة مفتوحة. قد يحذف سفاري الملفات المؤقتة لاحقًا.</p>
+<p>تحميل واحد دون تبديل تلقائي. ملف وضع المعالج نحو ٦٣٩ ميجابايت. الأحجام الأكبر قد تتجاوز جيجابايت. استخدم Wi-Fi وأبقِ الصفحة مفتوحة. قد يحذف سفاري الملفات المؤقتة لاحقًا.</p>
 <button id="load" disabled>تحميل النموذج وتشغيله</button>
 <progress hidden id="bar" max="1"></progress><p id="status" role="status">جارٍ فحص دعم الجهاز…</p></section>
 <p id="check" role="status"></p><div id="history"></div>
@@ -58,7 +58,7 @@ onmessage=async ({data:m})=>{
 <script>
 const $=id=>document.getElementById(id),statusText=t=>$('status').textContent=t
 let worker,output,ready=false,busy=false
-let queue=[],testing=false,probe='',timer,active='',lastQuestion=''
+let progress=0,testing=false,probe='',timer,active='',lastQuestion=''
 const key='myai-phone-v2'
 function save(v){try{localStorage.setItem(key,v)}catch{}}
 function read(){try{return localStorage.getItem(key)}catch{return null}}
@@ -67,20 +67,10 @@ function watchdog(){
  timer=setTimeout(()=>fail('تأخر التشغيل.'),testing?90000:180000)
 }
 function fail(msg){
- const retry=!ready && queue.length>0
  if(busy && !$('prompt').value)$('prompt').value=lastQuestion
- reset(msg)
- if(retry)nextModel()
- else if(!ready)save('')
-}
-function nextModel(){
- active=queue.shift()
- $('model').value=active
- save('trying:'+active)
- $('load').onclick()
-}
-function useCPU(msg){
- $('model').value='cpu';reset(msg)
+ save('failed:'+active)
+ reset(msg+' توقف التشغيل ولن يبدأ تنزيل آخر تلقائيًا.')
+ if(active!=='cpu')$('model').value='cpu'
 }
 function controls(){
  $('send').disabled=!ready||busy;$('stop').hidden=!busy;$('clear').disabled=busy
@@ -95,9 +85,10 @@ function line(name,text){
  a.append(h,pre,b);$('history').append(a);return pre
 }
 $('load').onclick=()=>{
- if(worker&&!ready){save('');queue=[];$('check').textContent='';return reset('ألغيت التحميل.')}
+ if(worker&&!ready){save('cancelled:'+active);$('check').textContent='';return reset('ألغيت التحميل.')}
  if(ready)return reset('توقف النموذج. تقدر تختار حجمًا ثانيًا.')
  active=$('model').value
+ save('trying:'+active);progress=0;$('bar').value=0
  $('check').textContent=''
  statusText('جارٍ تحميل المحرك…')
  watchdog()
@@ -118,14 +109,18 @@ $('load').onclick=()=>{
  if(testing&&d.kind==='token'){probe+=d.s;return}
  if(testing&&d.kind==='done'){
  if(!probe.trim())return fail('لم ينتج النموذج نصًا.')
- testing=false;clearTimeout(timer);ready=true;queue=[];save('ready:'+active)
+ testing=false;clearTimeout(timer);ready=true;save('ready:'+active)
  const code=probe.trim().replace(/^\x60{3}(?:python|py)?\s*\n/i,'').replace(/\n\x60{3}$/,'').trim()
  const match=/^def[ \t]+square\s*\(\s*x\s*\)\s*:(?:[ \t]*\r?\n[ \t]+|[ \t]*)return[ \t]+(?:x\s*\*\*\s*2|x\s*\*\s*x|pow\(\s*x\s*,\s*2\s*\))$/.test(code)
  $('check').textContent=match?'✓ اختبار البداية • طابقت دالة التربيع الصيغة المتوقعة':'المحرك يعمل، لكن الرد لم يطابق صيغة دالة التربيع المتوقعة.'
  statusText('جاهز على الجهاز · '+(active==='cpu'?'0.5B CPU':active+'B WebGPU'));controls();return
  }
  if(d.kind==='found')statusText('تم التعرف على النموذج. يبدأ التنزيل…')
- if(d.kind==='progress'){$('bar').hidden=false;$('bar').value=d.v;statusText('تجهيز النموذج '+Math.round(100*d.v)+'٪')}
+ if(d.kind==='progress'&&!testing&&!ready&&Number.isFinite(d.v)){
+ progress=Math.max(progress,Math.min(1,d.v))
+ $('bar').hidden=false;$('bar').value=progress
+ statusText(progress>=1?'اكتملت مرحلة التحميل. جارٍ تجهيز المحرك في الذاكرة…':(active==='cpu'?'تحميل الملف ':'تجهيز النموذج ')+Math.floor(100*progress)+'٪')
+ }
 
  if(d.kind==='token')output.textContent+=d.s
  if(d.kind==='done'){busy=false;controls();statusText(output.textContent?'اكتمل الرد المحلي':'لم يصل نص. جرّب سؤالًا أقصر.')}
@@ -142,17 +137,27 @@ document.querySelector('form').onsubmit=e=>{
  worker.postMessage({cmd:'ask',text});output.scrollIntoView({block:'center'})
 }
 ;(async()=>{
+ const mode=location.hash
+ const auto=mode==='#auto'||mode==='#light'
+ // Consume the launch request before allocating the model, even if Safari reloads.
+ if(auto){try{history.replaceState(history.state,'',location.pathname+location.search)}catch{}}
+ const last=read()||''
+ const [state,size]=last.split(':')
  let gpu
+ if(mode!=='#light'){
  try{gpu=await Promise.race([navigator.gpu?.requestAdapter(),new Promise(resolve=>setTimeout(resolve,4500))])}catch{}
- if(location.hash!=='#auto'){
- if(gpu){statusText('يدعم المتصفح WebGPU.');controls()}
- else useCPU('اخترنا وضع المعالج لأن WebGPU غير متاح.')
+ }
+ const interrupted=state==='trying'||state==='failed'
+ const reuse=state==='ready'&&['3','1.5','0.5','cpu'].includes(size)&&(gpu||size==='cpu')
+ $('model').value=mode==='#light'||!gpu||interrupted?'cpu':reuse?size:'0.5'
+ controls()
+ if(!auto||globalThis.performance?.getEntriesByType?.('navigation')?.[0]?.type==='reload'){
+ statusText(interrupted?'توقفت المحاولة السابقة. اخترنا وضع المعالج ولن نعيد التحميل تلقائيًا.':'اضغط للتشغيل. لن نحمّل حجمًا ثانيًا تلقائيًا.')
  return
  }
- const last=read()||''
- queue=gpu?['3','1.5','cpu']:['cpu']
- const index=queue.indexOf(last.split(':')[1])
- if(index>=0)queue=queue.slice(Math.min(queue.length-1,index+(last.startsWith('trying:')?1:0)))
- nextModel()
+ if(mode==='#auto'&&interrupted){
+ statusText('توقفت المحاولة السابقة. اضغط لتجربة وضع المعالج دون تبديل تلقائي.');return
+ }
+ $('load').onclick()
 })()
 </script></html>

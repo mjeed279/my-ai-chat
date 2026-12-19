@@ -8,6 +8,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
  p.on('dialog',d=>d.accept());p.setDefaultTimeout(3300);
  await p.route('**/*',async r=>{
  const url=r.request().url();
+ if(url.includes('/trading-pro.html'))return r.fulfill({contentType:'text/html',body:fs.readFileSync('trading-pro.html')});
  if(url.includes('/motion-studio.html'))return r.fulfill({contentType:'text/html',body:fs.readFileSync('motion-studio.html')});
  if(url.includes('cdn.jsdelivr.net'))return r.abort();
  if(url.endsWith('/my-ai-chat/'))return r.fulfill({contentType:'text/html',body:fs.readFileSync('index.html')});
@@ -49,6 +50,25 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
  assert.equal(await p.locator('#teamTrack .done').count(),1);
  assert(await p.evaluate(()=>document.querySelector('#settingsDialog').scrollWidth<=document.querySelector('#settingsDialog').clientWidth+1));
  await p.reload();await open();assert(await p.isChecked('#teamGate'));
+ assert.equal(await p.getAttribute('#openTradingPro','href'),'./trading-pro.html');
+ await p.evaluate(()=>document.querySelector('#teamCouncil').closest('details').open=true);
+ await p.fill('#teamBrief','بيانات محاكاة لاختبار توزيع الأدوار.');
+ await p.uncheck('#teamGate');
+ await p.click('#teamCouncil');
+ await p.waitForFunction(()=>document.querySelectorAll('#teamReport details').length===12,null,{timeout:15000});
+ assert((await p.innerText('#teamReport')).includes('المدير'));
+ await p.goto('https://mjeed279.github.io/my-ai-chat/trading-pro.html');
+ assert.equal(await p.locator('#ranks tr').count(),501);
+ assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
+ await p.setInputFiles('#file',{name:'bad.json',mimeType:'application/json',buffer:Buffer.from('{}')});
+ await p.waitForFunction(()=>document.querySelector('#notice').textContent.includes('تعذرت'));
+ const labels=['المدير','المحلل الفني','محلل الأخبار','المحلل الاقتصادي','مراقب السيولة','المحلل الإحصائي','مدير المخاطر','المدقق','الباحث','محلل التنفيذ','مسؤول التعلم','المراجع المستقل'];
+ const totals=Array(16).fill(10000),asof='2026-01-01',roles=Object.fromEntries(labels.map(k=>[k,'test']));
+ const demo={asof,totals,fit_until:asof,ledger:[],rows:[[]],desk:[{date:asof,totals,roles,pred:{}}]};
+ await p.setInputFiles('#file',{name:'state.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(demo))});
+ await p.waitForSelector('#personal select');
+ assert.equal(await p.locator('#personal details').count(),13);
+ await p.click('#clear');assert.equal(await p.locator('#personal select').count(),0);
  console.log('UI passed')
  }finally{await browser.close()}
 })()

@@ -556,14 +556,16 @@ main{background:none}
     <div class="option-card"><strong>نموذج المحادثات النصية</strong><p>النموذج الأساسي هو <bdi>Qwen4 35B Uncensored · Inferway</bdi>. تقدر تغيّره هنا، ونحفظ اختيارك على هذا الجهاز.</p>
       <label for="textModelSelect">اختر النموذج النصي</label>
       <select id="textModelSelect" style="width:100%;border:1px solid var(--line);border-radius:12px;background:#101218;color:var(--text);padding:12px;font:inherit" disabled><option>جارٍ تحميل النماذج...</option></select>
-      <button type="button" hidden id="returnDefault">العودة للنموذج الأساسي</button><p id="ouStatus" role="status">Inferway / Kitani · جارٍ التحقق من الربط</p>
+      <button type="button" hidden id="returnDefault">العودة للنموذج الأساسي</button><p id="ouStatus" role="status">Inferway / Groq · جارٍ التحقق من الربط</p>
+      <label class="auto-option"><input type="checkbox" id="groqPlanFree" disabled> تأكدت أن حساب مفتاح Groq على الخطة المجانية، وأسمح بإرسال النص والسجل والتفضيلات إلى GPT-OSS 120B عند نفاد حصتَي Qwen.</label>
+      <p><a href="https://console.groq.com/settings/organization/limits" target="_blank" rel="noopener noreferrer">تحقّق من خطة Groq</a> · ألغِ التفعيل إذا تغيّرت الخطة.</p>
       <div id="q30Box" hidden style="margin:10px 0">
         <p class="small">تُنزّل نسخة Q3_K_S بحجم 13.3 جيجابايت على جلسة Colab المؤقتة. يلزم توفر T4، وقد تحتاج لإعادة التجهيز بعد انتهاء الجلسة. تجنّب تشغيل Qwen3.5 9B على نفس البطاقة أثناء التجهيز.</p>
         <button id="q30Start" class="primary">تجهيز Qwen3-Coder على Colab</button>
         <button id="q30Check">حالة التجهيز</button>
         <p id="q30State" class="small" role="status">يحتاج إلى تجهيز قبل المحادثة النصية.</p>
       </div>
-      <details class="advanced"><summary>الاختيار والتبديل التلقائي</summary><label class="auto-option"><input id="autoModel" type="checkbox"> اختيار نموذج سحابي من القائمة المجانية للرسائل النصية العادية</label><label class="auto-option"><input id="autoFallback" type="checkbox"> عند بلوغ حد Inferway لنموذج Qwen4، أرسل السؤال والسجل والتفضيلات مرة واحدة إلى Kitani المجاني. لا يشمل الملفات والذاكرة الشخصية والبحث وأدوات التنفيذ.</label></details><button id="refreshModels" type="button" style="width:100%;margin-top:8px">تحديث قائمة النماذج</button>
+      <details class="advanced"><summary>الاختيار والتبديل التلقائي</summary><label class="auto-option"><input id="autoModel" type="checkbox"> اختيار نموذج سحابي من القائمة المجانية للرسائل النصية العادية</label><label class="auto-option"><input id="autoFallback" type="checkbox"> عند بلوغ حد الاستخدام انتقل من Qwen4 إلى Qwen3.8 ثم GPT-OSS عند تفعيله. لا يشمل الملفات والذاكرة الشخصية والبحث وأدوات التنفيذ.</label></details><button id="refreshModels" type="button" style="width:100%;margin-top:8px">تحديث قائمة النماذج</button>
       <details class="advanced"><summary>فحص المزوّدين وحالة النماذج</summary><button id="probeModels" type="button" style="width:100%;margin-top:8px">اختبار نماذج النص المجانية</button>
       <div id="probeReport" role="status" style="white-space:pre-wrap;overflow-wrap:anywhere;max-height:14rem;overflow:auto"></div>
       <p id="modelCatalogStatus" style="margin-top:8px">يتم التحقق من النماذج.</p></details>
@@ -715,13 +717,16 @@ main{background:none}
   let accessConfigured = null;
   let voiceMode = false;
   const freePrimary="qwen/qwen4-35b-a3b-uncensored";
-  let fallbackEnabled=localStorage.getItem("myai_kitani_v1")!=="0";
+  let fallbackEnabled=localStorage.getItem("myai_quota_order_v1")!=="0";
+  const freeGroq=$("groqPlanFree");
+  freeGroq.checked=localStorage.getItem("myai_groq_free_confirmed")==="1";
+  freeGroq.onchange=()=>localStorage.setItem("myai_groq_free_confirmed",freeGroq.checked?"1":"0");
   let autoMemoryEnabled = localStorage.getItem("myai_auto_memory_v1")==="1";
   let projectFilter = "";
   const ou1214Id="deepseek-v4.1-flash-1214-uncensored";
   let catalogModels = [];
   let preferences = load("myai_preferences_v1",{style:"balanced",language:"auto",autoModel:false});
-  const selectionKey="myai_selected_text_model_v3";
+  const selectionKey="myai_selected_text_model_v4";
   const savedLocalModel=localStorage.getItem(selectionKey);
   if(/^deepseek-v4-pro-qwen35-4b-uncensored-(colab|kaggle)$/.test(savedLocalModel))localStorage.setItem(selectionKey,"qwen35-9b-ultra-heretic-q4km-"+savedLocalModel.split("-").pop());
   let selectedModel=localStorage.getItem(selectionKey)||freePrimary;
@@ -1181,22 +1186,24 @@ main{background:none}
       const data=await response.json();
       if(!response.ok||!Array.isArray(data.models)||!data.models.length)throw new Error(data.error||"لا توجد نماذج مجانية متاحة.");
       select.innerHTML="";
-      data.models.sort((a,b)=>Number(b.id===freePrimary)-Number(a.id===freePrimary));
+      const priority=id=>id===freePrimary?0:id==="inferway/qwen3.8-27b-uncensored"?1:id===ou1214Id?3:2;
+      data.models.sort((a,b)=>priority(a.id)-priority(b.id));
       data.models.forEach(model=>{
         const option=document.createElement("option");
         option.value=model.id;
         option.textContent=model.id===ou1214Id?"DeepSeek 1214 · مدفوع":model.label||model.id;
         select.appendChild(option);
       });
-      $("ouStatus").textContent=(data.kitaniReady?"مفتاح Kitani مضاف.":"الاحتياطي بانتظار مفتاح Kitani المجاني.")+" لا يوجد تحويل تلقائي للمدفوع. DeepSeek 1214 يتطلب اختيارًا وتأكيدًا يدويين.";
+      freeGroq.disabled=!data.groqBackupReady;
+      $("ouStatus").textContent="١. Qwen4 35B أولًا، ٢. Qwen3.8 27B احتياطي، ٣. GPT-OSS 120B عبر Groq بعد تأكيد الخطة. لا تحويل تلقائي إلى DeepSeek المدفوع."+(data.groqBackupReady?"":" مفتاح Groq غير متاح.");
       catalogModels=data.models.slice();$("monitorModels").textContent="النماذج في القائمة: "+catalogModels.length+" (الحصص غير مؤكدة).";
       selectedModel=localStorage.getItem(selectionKey)||freePrimary;
-      if(!data.models.some(m=>m.id===selectedModel))selectedModel=data.models.find(m=>m.id===freePrimary)?.id||data.models.find(m=>m.provider==="unlid")?.id||"";
+      if(!data.models.some(m=>m.id===selectedModel))selectedModel=data.models.find(m=>m.id===freePrimary)?.id||data.models.find(m=>m.provider==="inferway")?.id||"";
       select.value=selectedModel;
       // Remember only an explicit change, never a temporary catalog fallback.
       select.disabled=false;
       updateModelShortcut();
-      status.textContent="تم تحميل "+data.models.length+" نموذج؛ Unlid: "+(data.providerCounts?.unlid||0)+"، Inferway: "+(data.providerCounts?.inferway||0)+"، Token Harbor: "+(data.providerCounts?.tokenharbor||0)+"، Colab T4: "+(data.providerCounts?.colab||0)+". منها "+(data.uncensoredCount||0)+" مصنف Uncensored.";
+      status.textContent="تم تحميل "+data.models.length+" نموذج؛ Inferway: "+(data.providerCounts?.inferway||0)+"، Token Harbor: "+(data.providerCounts?.tokenharbor||0)+"، Colab T4: "+(data.providerCounts?.colab||0)+". منها "+(data.uncensoredCount||0)+" مصنف Uncensored.";
       select.onchange=()=>{
         selectedModel=select.value;
         updateModelShortcut();
@@ -1561,13 +1568,13 @@ main{background:none}
     if(selectedModel===ou1214Id||selectedModel===coderId||selectedModel===q30Id)return selectedModel;
     if(!preferences.autoModel||webSearchEnabled||pendingImages.length)return selectedModel;
     if(/(colab|كولاب|python|بايثون|execute|نفذ|نفّذ|شغل|شغّل)/i.test(text))return selectedModel;
-    const available=catalogModels.filter(m=>["inferway","unlid"].includes(m.provider)&&typeof m.id==="string");
+    const available=catalogModels.filter(m=>m.provider==="inferway"&&typeof m.id==="string");
     return available.find(m=>m.id===selectedModel)?.id||available.find(m=>m.provider==="inferway")?.id||available[0]?.id||selectedModel;
   }
   $("autoFallback").checked=fallbackEnabled;
   $("autoFallback").addEventListener("change",()=>{
-    if($("autoFallback").checked&&!confirm("السماح بالتحويل إلى Kitani عند بلوغ حد Inferway؟ يشمل النص والسجل والتفضيلات.")){$("autoFallback").checked=false;return}
-    fallbackEnabled=$("autoFallback").checked;localStorage.setItem("myai_kitani_v1",fallbackEnabled?"1":"0");
+    if($("autoFallback").checked&&!confirm("السماح بالتحويل إلى Qwen3.8 ثم Groq إن فُعّل عند بلوغ حد Inferway؟ يشمل النص والسجل والتفضيلات.")){$("autoFallback").checked=false;return}
+    fallbackEnabled=$("autoFallback").checked;localStorage.setItem("myai_quota_order_v1",fallbackEnabled?"1":"0");
   });
   $("autoMemory").checked=autoMemoryEnabled;
   $("autoMemory").addEventListener("change",()=>{autoMemoryEnabled=$("autoMemory").checked;localStorage.setItem("myai_auto_memory_v1",autoMemoryEnabled?"1":"0")});
@@ -1828,9 +1835,9 @@ main{background:none}
   $("probeModels").addEventListener("click",async()=>{
     if(probeController){probeController.abort();return}
     const button=$("probeModels"),report=$("probeReport");
-    const list=catalogModels.filter(m=>["inferway","unlid","tokenharbor","nanogpt"].includes(m.provider));
+    const list=catalogModels.filter(m=>["inferway","tokenharbor","nanogpt"].includes(m.provider));
     if(!list.length){report.textContent="حدّث قائمة النماذج أولاً.";return}
-    if(!confirm("اختبار "+list.length+" نموذجًا من Inferway وUnlid وToken Harbor وNanoGPT حسب المتاح؟ يُرسل طلب قصير لكل نموذج من حصتك، دون سجل أو ذاكرة. لا يشمل الصور أو الحوسبة أو Colab أو Kaggle."))return;
+    if(!confirm("اختبار "+list.length+" نموذجًا من Inferway وToken Harbor وNanoGPT حسب المتاح؟ يُرسل طلب قصير لكل نموذج من حصتك، دون سجل أو ذاكرة. لا يشمل الصور أو الحوسبة أو Colab أو Kaggle."))return;
     const control=probeController=new AbortController();
     const lines=[];let passed=0;
     button.textContent="إيقاف الفحص";
@@ -2054,7 +2061,8 @@ main{background:none}
       }
       let actualModel=request.model;
       const payload={confirmPaid:actualModel===ou1214Id||undefined,specialty:request.specialty||undefined,review:request.review,messages:request.webSearch?[{role:"user",content:context+"\n\n"+request.userText}]:messages,model:actualModel,webSearch:request.webSearch===true,document:request.document||undefined,personalMemory:actualModel===ou1214Id?undefined:request.personalMemory||undefined,stream:!request.webSearch};
-      payload.kitaniFallback=actualModel===freePrimary&&request.allowFallback===true&&!request.personalMemory&&!request.webSearch&&!request.hasImages&&!request.document&&!request.specialty;
+      payload.quotaFallback=fallbackEnabled&&actualModel===freePrimary&&request.allowFallback===true&&!request.personalMemory&&!request.webSearch&&!request.hasImages&&!request.document&&!request.specialty;
+      payload.groqFreeConfirmed=payload.quotaFallback&&!freeGroq.disabled&&freeGroq.checked;
       const fetchChat=()=>apiFetch(API_URL,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload),signal:controller.signal});
       let response=await fetchChat();
 
@@ -2072,7 +2080,7 @@ main{background:none}
           const detail=data?.error?.message||data?.message||(typeof data?.error==="string"?data.error:"HTTP "+response.status);
           throw new Error(detail);
         }
-        if(data.provider==="kitani")actualModel+=" · Kitani";
+        if(data.quotaBackup===true&&data.model)actualModel=data.model;
         if(data.reviewed===true)reviewStatus="مراجعة ثانية مكتملة · لم يُشغّل الكود";
         if(data.reviewed===false&&(!request.specialty||request.review))reviewStatus="مسودة بلا مراجعة ثانية";
         answer=data?.choices?.[0]?.message?.content;

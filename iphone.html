@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="ar" dir="rtl"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>MY AI | مبرمج الآيفون</title>
+<style>
+*{box-sizing:border-box}body{background:#101319;color:#f5f7fa;font:17px/1.7 system-ui;margin:auto;padding:22px 17px 52px;max-width:720px}
+header,footer{display:flex;justify-content:space-between;align-items:center;gap:10px}a,small{color:#8ae3cb}h1{font-size:28px;margin:28px 0 0}p{color:#bec7d6;margin:8px 0 15px;font-size:15px}section,article{background:#1b202a;padding:16px;border-radius:19px;margin:16px 0}select,textarea,button{font:inherit;color:inherit;background:#101319;border:1px solid #424c5c;border-radius:13px;padding:11px;width:100%;min-height:48px}button{background:#87ead0;color:#112820;font-weight:650;cursor:pointer;margin-top:10px}button:disabled{opacity:.5}textarea{resize:vertical;display:block}progress{width:100%;accent-color:#87ead0}pre{font:15px/1.7 system-ui;white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext}footer button,article button{background:transparent;color:#a0eedb;width:auto;font-size:15px}#status{margin-bottom:0}label{display:block;margin-bottom:6px}
+</style>
+<header><strong dir="ltr">MY AI  /  LOCAL</strong><a href="./">رجوع للموقع</a></header>
+<h1>مبرمج الآيفون</h1><p>تشغيل تجريبي داخل جهازك بلا حصة رسائل. كل طلب مستقل. المحادثة تختفي عند إغلاق الصفحة.</p>
+<section><label for="model">اختر حجم Qwen2.5-Coder</label>
+<select id="model"><option value="1.5">1.5B · ابدأ هنا</option><option value="3">3B · أكبر ويحتاج ذاكرة أكثر</option><option value="0.5">0.5B · أخف</option></select>
+<p>التنزيل الأول قد يستهلك أكثر من جيجابايت. استخدم Wi-Fi وأبقِ الصفحة مفتوحة. قد يحذف سفاري الملفات المؤقتة لاحقًا.</p>
+<button id="load" disabled>تحميل النموذج وتشغيله</button>
+<progress hidden id="bar" max="1"></progress><p id="status" role="status">جارٍ فحص دعم الجهاز…</p></section>
+<div id="history"></div>
+<form><label for="prompt">سؤالك البرمجي</label><textarea id="prompt" rows="4" dir="auto" maxlength="1800" placeholder="اكتب دالة بايثون لإزالة التكرار مع حفظ الترتيب"></textarea>
+<footer><button type="button" id="clear">مسح المحادثة</button><button id="stop" hidden type="button">إيقاف</button></footer>
+<button id="send" disabled>إرسال محليًا</button></form>
+<p>ما فيه تحويل تلقائي للسحابة. تنزيل المحرك والنموذج يحتاج الإنترنت. راجع الكود قبل تشغيله.</p>
+<script id="worker" type="text/plain">
+let engine
+onmessage=async ({data:m})=>{
+ try{
+ if(m.cmd==='stop'){engine?.interruptGenerate();return}
+ if(m.cmd==='load'){
+ const gpu=await navigator.gpu?.requestAdapter()
+ if(!gpu)throw Error("WebGPU غير متاح داخل المحرك")
+ const lib=await import('https://cdn.jsdelivr.net/npm/@mlc-ai/web-llm@0.2.80/lib/index.js').catch(()=>import('https://esm.run/@mlc-ai/web-llm@0.2.80'))
+ const id='Qwen2.5-Coder-'+m.size+'B-Instruct-q4f'+(gpu.features.has('shader-f16')?'16':'32')+'_1-MLC'
+ if(!lib.prebuiltAppConfig.model_list.some(r=>r.model_id===id))throw Error('MODEL')
+ postMessage({kind:'found',id})
+ engine=await lib.CreateMLCEngine(id,{initProgressCallback:r=>postMessage({kind:'progress',v:r.progress})},{context_window_size:2048})
+ postMessage({kind:'ready'});return
+ }
+ const stream=await engine.chat.completions.create({messages:[{role:'system',content:'Write correct concise code. Answer in the user language. State uncertainties.'},{role:'user',content:m.text}],stream:true,max_tokens:600,temperature:0.2})
+ for await(const c of stream)postMessage({kind:'token',s:c.choices[0]?.delta?.content||''})
+ postMessage({kind:'done'})
+ }catch(e){postMessage({kind:'error',reason:String(e.message).slice(0,140)})}
+}
+</script>
+<script>
+const $=id=>document.getElementById(id),statusText=t=>$('status').textContent=t
+let worker,output,ready=false,busy=false
+function controls(){
+ $('send').disabled=!ready||busy;$('stop').hidden=!busy;$('clear').disabled=busy
+ $('model').disabled=!!worker;$('load').disabled=!!worker&&!ready||busy
+ $('load').textContent=ready?'إيقاف النموذج وتغيير الحجم':'تحميل النموذج وتشغيله'
+}
+function reset(t){worker?.terminate();worker=null;busy=ready=false;$('bar').hidden=true;controls();statusText(t)}
+function line(name,text){
+ const a=document.createElement('article'),h=document.createElement('small'),pre=document.createElement('pre'),b=document.createElement('button')
+ h.textContent=name;pre.textContent=text;b.textContent='نسخ'
+ b.onclick=async()=>{try{await navigator.clipboard.writeText(pre.textContent);b.textContent='تم النسخ'}catch{b.textContent='حدّد النص لنسخه'}}
+ a.append(h,pre,b);$('history').append(a);return pre
+}
+$('load').onclick=()=>{
+ if(ready)return reset('توقف النموذج. تقدر تختار حجمًا ثانيًا.')
+ statusText('جارٍ تحميل المحرك…')
+ try{
+ const url=URL.createObjectURL(new Blob([$('worker').textContent],{type:'text/javascript'}))
+ worker=new Worker(url,{type:'module'});URL.revokeObjectURL(url);controls()
+ worker.onerror=()=>reset('تعذر بدء المحرك. تأكد من اتصالك ودعم سفاري.')
+ worker.onmessage=({data:d})=>{
+ if(d.kind==='found')statusText('تم التعرف على النموذج. يبدأ التنزيل…')
+ if(d.kind==='progress'){$('bar').hidden=false;$('bar').value=d.v;statusText('تجهيز النموذج '+Math.round(100*d.v)+'٪')}
+ if(d.kind==='ready'){ready=true;$('bar').hidden=true;statusText('جاهز على الجهاز');controls()}
+ if(d.kind==='token')output.textContent+=d.s
+ if(d.kind==='done'){busy=false;controls();statusText(output.textContent?'اكتمل الرد المحلي':'لم يصل نص. جرّب سؤالًا أقصر.')}
+ if(d.kind==='error'){if(busy)$('prompt').value=output.closest('article').previousElementSibling.querySelector('pre').textContent;reset('تعذر التشغيل. جرّب الحجم الأخف أو قصّر السؤال. '+d.reason)}
+ }
+ worker.postMessage({cmd:'load',size:$('model').value})
+ }catch{reset('تعذر تشغيل المحرك في هذا المتصفح.')}
+}
+$('stop').onclick=()=>worker?.postMessage({cmd:'stop'})
+$('clear').onclick=()=>{$('history').replaceChildren();$('prompt').value=''}
+document.querySelector('form').onsubmit=e=>{
+ e.preventDefault();const text=$('prompt').value.trim();if(!ready||busy||!text)return
+ busy=true;controls();line('أنت',text);output=line('Qwen · على الجهاز','');$('prompt').value='';statusText('جارٍ كتابة الرد محليًا…')
+ worker.postMessage({cmd:'ask',text});output.scrollIntoView({block:'center'})
+}
+;(async()=>{try{
+ if(!await navigator.gpu?.requestAdapter())throw Error()
+ statusText('يدعم المتصفح WebGPU. نقدر نختبر الذاكرة عند التشغيل.');controls()
+ }catch{statusText('تعذّر الوصول إلى WebGPU. افتح الرابط مباشرة في سفاري محدّث.')}})()
+</script></html>

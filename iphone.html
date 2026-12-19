@@ -9,11 +9,11 @@ header,footer{display:flex;justify-content:space-between;align-items:center;gap:
 <header><strong dir="ltr">MY AI  /  LOCAL</strong><a href="./">رجوع للموقع</a></header>
 <h1>مبرمج الآيفون</h1><p>تشغيل تجريبي داخل جهازك بلا حصة رسائل. كل طلب مستقل. المحادثة تختفي عند إغلاق الصفحة.</p>
 <section><label for="model">اختر حجم Qwen2.5-Coder</label>
-<select id="model"><option value="1.5">1.5B · ابدأ هنا</option><option value="3">3B · أكبر ويحتاج ذاكرة أكثر</option><option value="0.5">0.5B · أخف</option><option value="cpu">0.5B · المعالج العادي دون WebGPU</option></select>
+<select id="model"><option value="1.5">1.5B · متوازن</option><option value="3">3B · أكبر ويحتاج ذاكرة أكثر</option><option value="0.5">0.5B · أخف</option><option value="cpu">0.5B · المعالج العادي دون WebGPU</option></select>
 <p>ملف وضع المعالج نحو ٦٣٩ ميجابايت. الأحجام الأكبر قد تتجاوز جيجابايت. استخدم Wi-Fi وأبقِ الصفحة مفتوحة. قد يحذف سفاري الملفات المؤقتة لاحقًا.</p>
 <button id="load" disabled>تحميل النموذج وتشغيله</button>
 <progress hidden id="bar" max="1"></progress><p id="status" role="status">جارٍ فحص دعم الجهاز…</p></section>
-<div id="history"></div>
+<p id="check" role="status"></p><div id="history"></div>
 <form><label for="prompt">سؤالك البرمجي</label><textarea id="prompt" rows="4" dir="auto" maxlength="1800" placeholder="اكتب دالة بايثون لإزالة التكرار مع حفظ الترتيب"></textarea>
 <footer><button type="button" id="clear">مسح المحادثة</button><button id="stop" hidden type="button">إيقاف</button></footer>
 <button id="send" disabled>إرسال محليًا</button></form>
@@ -46,10 +46,10 @@ onmessage=async ({data:m})=>{
  }
  if(cpu){
  const streamer=new Streamer(cpu.tokenizer,{skip_prompt:true,skip_special_tokens:true,callback_function:s=>postMessage({kind:'token',s})})
- await cpu([{role:'user',content:m.text}],{max_new_tokens:256,do_sample:false,streamer})
+ await cpu([{role:'user',content:m.text}],{max_new_tokens:m.test?8:256,do_sample:false,streamer})
  postMessage({kind:'done'});return
  }
- const stream=await engine.chat.completions.create({messages:[{role:'system',content:'Write correct concise code. Answer in the user language. State uncertainties.'},{role:'user',content:m.text}],stream:true,max_tokens:600,temperature:0.2})
+ const stream=await engine.chat.completions.create({messages:[{role:'system',content:'Write correct concise code. Answer in the user language. State uncertainties.'},{role:'user',content:m.text}],stream:true,max_tokens:m.test?8:600,temperature:0.2})
  for await(const c of stream)postMessage({kind:'token',s:c.choices[0]?.delta?.content||''})
  postMessage({kind:'done'})
  }catch(e){postMessage({kind:'error',reason:String(e.message).slice(0,140)})}
@@ -58,6 +58,27 @@ onmessage=async ({data:m})=>{
 <script>
 const $=id=>document.getElementById(id),statusText=t=>$('status').textContent=t
 let worker,output,ready=false,busy=false
+let queue=[],testing=false,probe='',timer,active='',lastQuestion=''
+const key='myai-phone-v2'
+function save(v){try{localStorage.setItem(key,v)}catch{}}
+function read(){try{return localStorage.getItem(key)}catch{return null}}
+function watchdog(){
+ clearTimeout(timer)
+ timer=setTimeout(()=>fail('تأخر التشغيل.'),testing?90000:180000)
+}
+function fail(msg){
+ const retry=!ready && queue.length>0
+ if(busy && !$('prompt').value)$('prompt').value=lastQuestion
+ reset(msg)
+ if(retry)nextModel()
+ else if(!ready)save('')
+}
+function nextModel(){
+ active=queue.shift()
+ $('model').value=active
+ save('trying:'+active)
+ $('load').onclick()
+}
 function useCPU(msg){
  $('model').value='cpu';reset(msg)
 }
@@ -66,7 +87,7 @@ function controls(){
  $('model').disabled=!!worker;$('load').disabled=busy
  $('load').textContent=ready?'إيقاف النموذج وتغيير الحجم':worker?'إلغاء التحميل':'تحميل النموذج وتشغيله'
 }
-function reset(t){worker?.terminate();worker=null;busy=ready=false;$('bar').hidden=true;controls();statusText(t)}
+function reset(t){clearTimeout(timer);testing=false;worker?.terminate();worker=null;busy=ready=false;$('bar').hidden=true;controls();statusText(t)}
 function line(name,text){
  const a=document.createElement('article'),h=document.createElement('small'),pre=document.createElement('pre'),b=document.createElement('button')
  h.textContent=name;pre.textContent=text;b.textContent='نسخ'
@@ -74,35 +95,62 @@ function line(name,text){
  a.append(h,pre,b);$('history').append(a);return pre
 }
 $('load').onclick=()=>{
- if(worker&&!ready)return reset('ألغيت التحميل.')
+ if(worker&&!ready){save('');queue=[];$('check').textContent='';return reset('ألغيت التحميل.')}
  if(ready)return reset('توقف النموذج. تقدر تختار حجمًا ثانيًا.')
+ active=$('model').value
+ $('check').textContent=''
  statusText('جارٍ تحميل المحرك…')
+ watchdog()
  try{
  const url=URL.createObjectURL(new Blob([$('worker').textContent],{type:'text/javascript'}))
  worker=new Worker(url,{type:'module'});URL.revokeObjectURL(url);controls()
  const current=worker
- worker.onerror=()=>{if(current===worker)useCPU('تعذر تشغيل المحرك. تأكد من الاتصال وجرّب وضع المعالج.')}
+ worker.onerror=()=>{if(current===worker)fail('تعذر تشغيل المحرك. تأكد من الاتصال وجرّب وضع المعالج.')}
  worker.onmessage=({data:d})=>{
  if(current!==worker)return
+ if(!ready)watchdog()
+ if(d.kind==='ready'){
+ testing=true;probe='';$('bar').hidden=true;statusText('جارٍ اختبار أول رد على الجهاز…')
+ watchdog()
+ worker.postMessage({cmd:'ask',text:'Return only the result of 3 + 4 as one digit.',test:true})
+ return
+ }
+ if(testing&&d.kind==='token'){probe+=d.s;return}
+ if(testing&&d.kind==='done'){
+ if(!probe.trim())return fail('لم ينتج النموذج نصًا.')
+ testing=false;clearTimeout(timer);ready=true;queue=[];save('ready:'+active)
+ $('check').textContent='اختبار محلي • ٣ + ٤ ← '+probe.trim().slice(0,60)
+ statusText('جاهز على الجهاز · '+(active==='cpu'?'0.5B CPU':active+'B WebGPU'));controls();return
+ }
  if(d.kind==='found')statusText('تم التعرف على النموذج. يبدأ التنزيل…')
  if(d.kind==='progress'){$('bar').hidden=false;$('bar').value=d.v;statusText('تجهيز النموذج '+Math.round(100*d.v)+'٪')}
- if(d.kind==='ready'){ready=true;$('bar').hidden=true;statusText('جاهز على الجهاز');controls()}
+
  if(d.kind==='token')output.textContent+=d.s
  if(d.kind==='done'){busy=false;controls();statusText(output.textContent?'اكتمل الرد المحلي':'لم يصل نص. جرّب سؤالًا أقصر.')}
- if(d.kind==='error'){if(!ready&&$('model').value!=='cpu')return useCPU('تعذر تشغيل النموذج. اخترنا وضع المعالج الأخف. اضغط تحميل لتجربته. '+d.reason);if(busy)$('prompt').value=output.closest('article').previousElementSibling.querySelector('pre').textContent;reset('تعذر التشغيل. جرّب الحجم الأخف أو قصّر السؤال. '+d.reason)}
+ if(d.kind==='error')fail('تعذّر التشغيل. '+d.reason)
  }
  worker.postMessage({cmd:'load',size:$('model').value})
- }catch{reset('تعذر تشغيل المحرك في هذا المتصفح.')}
+ }catch{fail('تعذر تشغيل المحرك في هذا المتصفح.')}
 }
 $('stop').onclick=()=>$('model').value==='cpu'?reset('أوقفنا الرد وحررنا الذاكرة. أعد تشغيل النموذج للمتابعة.'):worker?.postMessage({cmd:'stop'})
 $('clear').onclick=()=>{$('history').replaceChildren();$('prompt').value=''}
 document.querySelector('form').onsubmit=e=>{
  e.preventDefault();const text=$('prompt').value.trim();if(!ready||busy||!text)return
- busy=true;controls();line('أنت',text);output=line('Qwen · على الجهاز','');$('prompt').value='';statusText('جارٍ كتابة الرد محليًا…')
+ lastQuestion=text;busy=true;controls();line('أنت',text);output=line('Qwen · على الجهاز','');$('prompt').value='';statusText('جارٍ كتابة الرد محليًا…')
  worker.postMessage({cmd:'ask',text});output.scrollIntoView({block:'center'})
 }
-;(async()=>{try{
- if(!await navigator.gpu?.requestAdapter())throw Error()
- statusText('يدعم المتصفح WebGPU. نقدر نختبر الذاكرة عند التشغيل.');controls()
- }catch{useCPU('اخترنا وضع المعالج لأن WebGPU غير متاح. الردود أبطأ. اضغط تحميل للبدء.')}})()
+;(async()=>{
+ let gpu
+ try{gpu=await Promise.race([navigator.gpu?.requestAdapter(),new Promise(resolve=>setTimeout(resolve,4500))])}catch{}
+ if(location.hash!=='#auto'){
+ if(gpu){statusText('يدعم المتصفح WebGPU.');controls()}
+ else useCPU('اخترنا وضع المعالج لأن WebGPU غير متاح.')
+ return
+ }
+ const last=read()||''
+ queue=gpu?['3','1.5','cpu']:['cpu']
+ const index=queue.indexOf(last.split(':')[1])
+ if(index>=0)queue=queue.slice(Math.min(queue.length-1,index+(last.startsWith('trying:')?1:0)))
+ nextModel()
+})()
 </script></html>

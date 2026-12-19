@@ -46,10 +46,10 @@ onmessage=async ({data:m})=>{
  }
  if(cpu){
  const streamer=new Streamer(cpu.tokenizer,{skip_prompt:true,skip_special_tokens:true,callback_function:s=>postMessage({kind:'token',s})})
- await cpu([{role:'user',content:m.text}],{max_new_tokens:m.test?8:256,do_sample:false,streamer})
+ await cpu([{role:'user',content:m.text}],{max_new_tokens:m.test?40:256,do_sample:false,streamer})
  postMessage({kind:'done'});return
  }
- const stream=await engine.chat.completions.create({messages:[{role:'system',content:'Write correct concise code. Answer in the user language. State uncertainties.'},{role:'user',content:m.text}],stream:true,max_tokens:m.test?8:600,temperature:0.2})
+ const stream=await engine.chat.completions.create({messages:[{role:'system',content:'Write correct concise code. Answer in the user language. State uncertainties.'},{role:'user',content:m.text}],stream:true,max_tokens:m.test?40:600,temperature:0.2})
  for await(const c of stream)postMessage({kind:'token',s:c.choices[0]?.delta?.content||''})
  postMessage({kind:'done'})
  }catch(e){postMessage({kind:'error',reason:String(e.message).slice(0,140)})}
@@ -112,14 +112,16 @@ $('load').onclick=()=>{
  if(d.kind==='ready'){
  testing=true;probe='';$('bar').hidden=true;statusText('جارٍ اختبار أول رد على الجهاز…')
  watchdog()
- worker.postMessage({cmd:'ask',text:'Return only the result of 3 + 4 as one digit.',test:true})
+ worker.postMessage({cmd:'ask',text:'Write only Python code for def square(x): returning x squared. No explanation.',test:true})
  return
  }
  if(testing&&d.kind==='token'){probe+=d.s;return}
  if(testing&&d.kind==='done'){
  if(!probe.trim())return fail('لم ينتج النموذج نصًا.')
  testing=false;clearTimeout(timer);ready=true;queue=[];save('ready:'+active)
- $('check').textContent='اختبار محلي • ٣ + ٤ ← '+probe.trim().slice(0,60)
+ const code=probe.trim().replace(/^\x60{3}(?:python|py)?\s*\n/i,'').replace(/\n\x60{3}$/,'').trim()
+ const match=/^def[ \t]+square\s*\(\s*x\s*\)\s*:(?:[ \t]*\r?\n[ \t]+|[ \t]*)return[ \t]+(?:x\s*\*\*\s*2|x\s*\*\s*x|pow\(\s*x\s*,\s*2\s*\))$/.test(code)
+ $('check').textContent=match?'✓ اختبار البداية • طابقت دالة التربيع الصيغة المتوقعة':'المحرك يعمل، لكن الرد لم يطابق صيغة دالة التربيع المتوقعة.'
  statusText('جاهز على الجهاز · '+(active==='cpu'?'0.5B CPU':active+'B WebGPU'));controls();return
  }
  if(d.kind==='found')statusText('تم التعرف على النموذج. يبدأ التنزيل…')

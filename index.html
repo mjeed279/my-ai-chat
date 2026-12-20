@@ -437,7 +437,7 @@ main{background:none}
   <button type="button" data-task="code">مبرمج</button>
   <button type="button" id="directArt">إنشاء صورة</button>
 </div>
-<div class="composer-tools"><button id="attach" type="button" title="إضافة صور" aria-label="إضافة صور"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg> إرفاق صورة</button><button id="documentAttach" type="button" title="إرفاق ملف نصي">إرفاق ملف</button><input id="documentInput" type="file" accept=".txt,.md,.csv,.tsv,.json,.log,.pdf,.docx,.xlsx,.xls,text/plain,text/csv,application/json,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden><button id="voiceInput" type="button" hidden>إملاء صوتي</button><button id="voiceMode" type="button" aria-pressed="false" hidden>محادثة صوتية</button><button id="siteInspectorButton" type="button" title="تحليل تقنيات موقع عام بدون رصيد الذكاء الاصطناعي">تحليل موقع مجاني</button><button id="webSearchToggle" type="button" aria-pressed="false" title="بحث بالويب عبر Groq"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg> بحث بالويب</button><span id="searchNote" hidden>Groq · 20 محاولة يوميًا للموقع</span></div></div>
+<div class="composer-tools"><button id="attach" type="button" title="إضافة صور" aria-label="إضافة صور"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg> إرفاق صورة</button><button id="documentAttach" type="button" title="إرفاق ملف نصي">إرفاق ملف</button><input id="documentInput" type="file" accept=".txt,.md,.csv,.tsv,.json,.log,.pdf,.docx,.xlsx,.xls,text/plain,text/csv,application/json,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden><button id="voiceInput" type="button" hidden>إملاء صوتي</button><button id="voiceMode" type="button" aria-pressed="false" hidden>محادثة صوتية</button><button id="siteInspectorButton" type="button" title="تحليل تقنيات موقع عام بدون رصيد الذكاء الاصطناعي">تحليل موقع مجاني</button><button id="webSearchToggle" type="button" aria-pressed="false" title="بحث بالويب في النموذج المحدد"><svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg> بحث بالويب</button><span id="searchNote" hidden>بحث الويب · 20 محاولة يوميًا للموقع</span></div></div>
 <div id="workOptions" hidden><span>GPT-OSS 120B · Groq · نص وملفات</span><label><input type="checkbox" id="secondPass"> مراجعة ثانية (+طلب)</label></div>
   <div class="composer">
     <button id="toolsToggle" type="button" aria-controls="toolShelf" aria-expanded="false" aria-label="فتح الأدوات"><svg viewBox="0 0 24 24" width="23" height="23" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg></button>
@@ -1770,7 +1770,7 @@ main{background:none}
     else if(/kimi/i.test(full))short="Kimi";
     else if(/gemma/i.test(full))short="Gemma";
     $("modelLabel").textContent=short;
-    $("modelCost").textContent=select.value===ou1214Id?"مدفوع · نص فقط":"";
+    $("modelCost").textContent=select.value===ou1214Id?"مدفوع · بحث وملفات":"";
     $("returnDefault").hidden=select.value===freePrimary||!catalogModels.some(m=>m.id===freePrimary);
     b.setAttribute("aria-label","النموذج الحالي: "+full+"، اضغط للتغيير");
     b.title=select.selectedOptions[0]?.textContent||"اختيار النموذج";
@@ -2178,7 +2178,7 @@ main{background:none}
   });
   $("webSearchToggle").addEventListener("click",()=>{
     if(busy)return;
-    if(!webSearchEnabled&&!confirm("سيُرسل سؤال البحث النصي إلى Groq لتصفح الويب بدل النموذج المختار. يخضع لحصة المزود وقد تُطبق رسوم بحسب خطة الحساب. تفعيل البحث؟"))return;
+    if(!webSearchEnabled&&!confirm(selectedModel===ou1214Id?"سيُرسل سؤال البحث وروابطه إلى Tavily، ثم يحلل DeepSeek النتائج. قد تُستهلك حصة البحث ورصيد النموذج. تفعيل البحث؟":"سيُرسل سؤال البحث النصي إلى Groq لتصفح الويب بدل النموذج المختار. يخضع لحصة المزود وقد تُطبق رسوم بحسب خطة الحساب. تفعيل البحث؟"))return;
     webSearchEnabled=!webSearchEnabled;
     $("webSearchToggle").setAttribute("aria-pressed",String(webSearchEnabled));
     $("searchNote").hidden=!webSearchEnabled;
@@ -2226,13 +2226,14 @@ main{background:none}
     const domain=window.prompt("اكتب نطاق الموقع العام فقط، مثل example.com");
     if(domain!==null)startSiteInspection(domain);
   };
+  function deepSeekNeedsWeb(text){return /https?:\/\/\S+|^\s*(?:ابحث|أبحث|ابحثي|بحث عن|search\b|browse\b|look up\b)/i.test(text)}
   async function send(){
     const text=$("prompt").value.trim();
     if((!text&&!pendingImages.length&&!pendingDocument)||busy)return;
     const techCommand=text.match(/^\/tech(?:\s+(.*))?$/i);
     if(techCommand){await startSiteInspection(techCommand[1]||"",true);return}
     const hasImages=pendingImages.length>0;
-    if(pendingDocument&&(hasImages||webSearchEnabled)){setStatus("استخدم الملف في محادثة نصية عادية دون صور أو بحث بالويب.");return}
+    if(pendingDocument&&(hasImages||(webSearchEnabled&&selectedModel!==ou1214Id))){setStatus("استخدم الملف في محادثة نصية عادية دون صور أو بحث بالويب.");return}
     if(webSearchEnabled&&hasImages){setStatus("أوقف البحث بالويب قبل إرسال الصور.");return}
     if(!current())makeChat();
     const images=hasImages?pendingImages.slice():[];
@@ -2240,8 +2241,10 @@ main{background:none}
     const specialty=taskMode();
     if(!specialty&&accessToken&&!catalogModels.length){setStatus("بانتظار النماذج. إذا تأخر التحميل، حدّث القائمة من الإعدادات.");return}
     if(!specialty&&selectedModel===ou1214Id){
-      if(hasImages||pendingDocument||webSearchEnabled){setStatus("اضغط على اسم النموذج بالأعلى واختر نموذجًا آخر للبحث والمرفقات.");return}
-      if(!confirm("هذا طلب مدفوع. سيُرسل النص وسجل المحادثة إلى OpenUncensored ويُخصم من رصيدك. متابعة؟"))return;
+      if(hasImages){setStatus("DeepSeek يدعم الملفات النصية المستخرجة وليس الصور مباشرة.");return}
+      const autoWeb=deepSeekNeedsWeb(text);
+      const usesWeb=webSearchEnabled||autoWeb;
+      if(!confirm("هذا طلب مدفوع. سيُرسل النص وسجل المحادثة"+(pendingDocument?" والنص المستخرج من الملف":"")+" إلى OpenUncensored. "+(usesWeb?"سيُرسل سؤال البحث وروابطه إلى Tavily أولًا. ":"")+"قد تُخصم رسوم من رصيدك. متابعة؟"))return;
     }
     if(specialty&&(hasImages||webSearchEnabled)){setStatus("اختر دردشة للصور والبحث أو أوقف البحث وأزل الصورة.");return}
     const engPrefix=specialty==="design"?uiGuide(current()?.engineering?.ui):engPrepare(userText);
@@ -2250,7 +2253,7 @@ main{background:none}
     addMessage("user",userText+(hasImages?"\n[صور مرفقة]":"")+(document?"\n[ملف مرفق: "+document.name+"]":""));
     $("prompt").value="";$("prompt").style.height="auto";pendingImages=[];pendingDocument=null;showDocument();renderImagePreview();
     const chat=current();
-    const request={chatId:chat.id,specialty,review:!!specialty&&!!chat.secondPass,model:specialty?"openai/gpt-oss-120b":chooseModel(userText),webSearch:webSearchEnabled,hasImages,images,userText,document,voice:voiceMode,allowFallback:!specialty&&fallbackEnabled,personalMemory:!hasImages&&!webSearchEnabled&&!/(colab|كولاب|python|بايثون|execute|نفذ|نفّذ|شغل|شغّل|اختبر|run|test|احسب|ارسم|compute|calculate|plot)/i.test(userText)?personalMemory:"",preferences:{...preferences},messages:recentMessages(chat.messages)};
+    const request={chatId:chat.id,specialty,review:!!specialty&&!!chat.secondPass,model:specialty?"openai/gpt-oss-120b":chooseModel(userText),webSearch:webSearchEnabled||(!specialty&&selectedModel===ou1214Id&&deepSeekNeedsWeb(text)),hasImages,images,userText,document,voice:voiceMode,allowFallback:!specialty&&fallbackEnabled,personalMemory:!hasImages&&!webSearchEnabled&&!/(colab|كولاب|python|بايثون|execute|نفذ|نفّذ|شغل|شغّل|اختبر|run|test|احسب|ارسم|compute|calculate|plot)/i.test(userText)?personalMemory:"",preferences:{...preferences},messages:recentMessages(chat.messages)};
     if(engPrefix){request.engineeringMode=chat.engineering?.mode;request.messages.at(-1).content=engPrefix+request.messages.at(-1).content;$("engExcerpt").value="";request.allowFallback=false;}
     await runRequest(request,request.model===ou1214Id);
   }
@@ -2299,7 +2302,7 @@ main{background:none}
     }finally{try{await reader.cancel()}catch{}reader.releaseLock()}
   }
   async function runRequest(request,paidConfirmed=false){
-    if(request.model===ou1214Id&&!paidConfirmed&&!confirm("إعادة الإرسال إلى OpenUncensored طلب مدفوع يشمل سجل المحادثة. متابعة؟"))return;
+    if(request.model===ou1214Id&&!paidConfirmed&&!confirm("إعادة الإرسال إلى OpenUncensored طلب مدفوع يشمل سجل المحادثة"+(request.document?" والنص المستخرج من الملف":"")+(request.webSearch?" وسؤال البحث إلى Tavily":"")+". متابعة؟"))return;
     if(busy)return;
     if(!chats.some(c=>c.id===request.chatId)){failedRequest=null;updateRequestActions();setStatus("المحادثة الأصلية غير موجودة.");return}
     busy=true;failedRequest=null;activeRequest=new AbortController();
@@ -2308,7 +2311,7 @@ main{background:none}
     let timedOut=false;
     const timer=setTimeout(()=>{timedOut=true;controller.abort()},180000);
     $("send").disabled=true;$("attach").disabled=true;updateRequestActions();
-    setStatus(request.specialty?(request.specialty==="design"?"جارٍ تصميم الصفحة…":"جارٍ إعداد الكود…"):request.webSearch?"يجري البحث في الإنترنت عبر Groq...":request.hasImages?"يراجع الصور عبر Groq...":request.model===coderId?"جارٍ إعداد الكود ومراجعته على مرحلتين…":"يجري تجهيز الإجابة...");
+    setStatus(request.specialty?(request.specialty==="design"?"جارٍ تصميم الصفحة…":"جارٍ إعداد الكود…"):request.webSearch?(request.model===ou1214Id?"يجري جلب المصادر عبر Tavily لتحليلها بواسطة DeepSeek...":"يجري البحث في الإنترنت عبر Groq..."):request.hasImages?"يراجع الصور عبر Groq...":request.model===coderId?"جارٍ إعداد الكود ومراجعته على مرحلتين…":"يجري تجهيز الإجابة...");
     $("webSearchToggle").disabled=true;
     try{
       const now=new Date();
@@ -2325,7 +2328,7 @@ main{background:none}
         last.content=context+"\n"+style+" "+language+"\n\n"+last.content;
       }
       let actualModel=request.model;
-      const payload={confirmPaid:actualModel===ou1214Id||undefined,specialty:request.specialty||undefined,review:request.review,messages:request.webSearch?[{role:"user",content:context+"\n\n"+request.userText}]:messages,model:actualModel,webSearch:request.webSearch===true,document:request.document||undefined,personalMemory:actualModel===ou1214Id?undefined:request.personalMemory||undefined,stream:!request.webSearch};
+      const payload={confirmPaid:actualModel===ou1214Id||undefined,specialty:request.specialty||undefined,review:request.review,messages:request.webSearch&&actualModel!==ou1214Id?[{role:"user",content:context+"\n\n"+request.userText}]:messages,model:actualModel,webSearch:request.webSearch===true,webQuery:request.webSearch&&actualModel===ou1214Id?request.userText:undefined,document:request.document||undefined,personalMemory:actualModel===ou1214Id?undefined:request.personalMemory||undefined,stream:!request.webSearch};
       payload.quotaFallback=fallbackEnabled&&actualModel===freePrimary&&request.allowFallback===true&&!request.personalMemory&&!request.webSearch&&!request.hasImages&&!request.document&&!request.specialty;
       payload.groqFreeConfirmed=payload.quotaFallback&&!freeGroq.disabled&&freeGroq.checked;
       const fetchChat=()=>apiFetch(API_URL,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(payload),signal:controller.signal});
@@ -2357,7 +2360,7 @@ main{background:none}
       const target=chats.find(c=>c.id===request.chatId);
       if(target){target.messages.push({role:"assistant",content:answer.trim(),engineeringMode:request.engineeringMode});save();if(activeId===target.id)render()}
       const seconds=((performance.now()-started)/1000).toFixed(1);$("monitorLatency").textContent="آخر إجابة: "+seconds+" ثانية.";
-      setStatus("تم الرد · "+seconds+" ث · "+(request.webSearch?"بحث Groq":request.hasImages?"Groq Qwen":reviewStatus||actualModel));
+      setStatus("تم الرد · "+seconds+" ث · "+(request.webSearch?(actualModel===ou1214Id?"DeepSeek 1214 · بحث Tavily":"بحث Groq"):request.hasImages?"Groq Qwen":reviewStatus||actualModel));
       if(request.voice&&voiceMode&&activeId===request.chatId&&"speechSynthesis" in window){try{const u=new SpeechSynthesisUtterance(answer.slice(0,5000));u.lang=/[\u0600-\u06ff]/.test(answer)?"ar-SA":"en-US";window.speechSynthesis.speak(u)}catch{}}
       if(!request.document&&!request.hasImages&&!request.webSearch)maybeSuggestMemory(request.userText);
     }catch(err){

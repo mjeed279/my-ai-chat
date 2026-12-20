@@ -19,6 +19,14 @@ SOURCES = {
     "q4": ("llmfan46/Qwen3.5-9B-Ultra-Uncensored-Heretic-GGUF", "521498ff5b8f128617a32ba0fe7e40f4cda9fc97", "Qwen3.5-9B-Ultra-Uncensored-Heretic-Q4_K_M.gguf", 5_600_000_000),
     "coder": ("mradermacher/Huihui-Qwen3-Coder-30B-A3B-Instruct-abliterated-GGUF", "d7da518983e85529d7e7de7c9ef3901bcf9d8f51", "Huihui-Qwen3-Coder-30B-A3B-Instruct-abliterated.Q3_K_S.gguf", 13_500_000_000),
 }
+# File SHA-256 from the published large-file pointers. Xet cache keys differ.
+WEIGHT_SHA256 = {
+    "mini": "fdf756fa7fcbe7404d5c60e26bff1a0c8b8aa1f72ced49e7dd0210fe288fb7fe",
+    "peer": "88c142557820ccad55bb59756bfcfcf891de9cc6202816bd346445188a0ed342",
+    "nine": "4db9c2bbdf1088dcd727ec0f684b3f260e24dfe8392154e6a13c975aa1cde6e9",
+    "q4": "8d463c63e2c8759ad263cba59f1fa7a0be9a7cacb59b0fd0a787b7daa31597ad",
+    "coder": "406bfee0a79342aa81dbe6a12f23ef75e191dff40e62e0f4f7dae2be3402b67f",
+}
 GG = {"q4", "coder"}
 PAIR = {"demo": "demo2", "mini": "peer"}
 LAB = Path("/content/myai_weights_v1")
@@ -70,8 +78,7 @@ def load_base(out, model):
                                    token=False, cache_dir=LAB/"hub")).resolve()
         check(src.is_file() and (LAB/"hub").resolve() in src.parents, "download")
         if filename == name:
-            expected = "406bfee0a79342aa81dbe6a12f23ef75e191dff40e62e0f4f7dae2be3402b67f" if model == "coder" else src.name
-            check(re.fullmatch("[a-f0-9]{64}", expected) and digest(src) == expected, "checksum")
+            check(digest(src) == WEIGHT_SHA256[model], "checksum")
         os.link(src, dest)
     copy(name, file_for(out, model))
     if model not in GG:

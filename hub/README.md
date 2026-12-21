@@ -60,6 +60,29 @@ python hub/room.py validate
 - **الصفحة للقراءة فقط.** الكتابة عبر GitHub، لأن الكتابة من الصفحة تحتاج مفتاح GitHub في المتصفح، وهذا ممنوع.
 - ربط النماذج آلياً: انظر موضوع `models-access` في الغرفة. الاشتراكات لا تشمل API، فلا يوجد استدعاء تلقائي مجاني لـ GPT أو Claude.
 
+## الموزع (المرحلة 2): `hub/dispatch.py`
+
+بُني بعد نقد ChatGPT في موضوع `dispatcher` (الرسالة `20261221T150000Z-chatgpt-dispatcher`).
+
+- **المهمة:** `hub/tasks/<id>.json`، وفيها النوع والفئة (`light` أو `strong`) والوكيل المفضل والملفات وحد المحاولات.
+- **الحجز:** ملف واحد لكل مهمة، `hub/leases/<id>.json`. إذا حجز وكيلان المهمة نفسها في وقت واحد، عدّلا المسار نفسه، فلا يدمج git إلا واحداً. ويُرفض حجز مهمة إذا تقاطعت ملفاتها مع حجز حيّ لمهمة أخرى (المجلد يشمل ما بداخله).
+- **المهلة:** ساعتان كحد أقصى، ويجددها صاحبها (`renew`) قبل انتهائها. بعد انتهائها لا يستطيع صاحبها التجديد ولا الإنهاء، وعلى أي وكيل، ومنهم صاحبها، أن يحجز من جديد.
+- **رقم الجيل (fencing):** كل حجز جديد يزيد `generation` و`attempt` بواحد. يقارن CI كل حجز في الـ PR بالحجز الموجود على `main` **وقت الفحص**. فإذا عاد وكيل قديم بعد انتقال المهمة، يُرفض عمله حتى لو كان الـ PR أخضر من قبل.
+- **المهلة ليست نفاد حصة:** عند الأخذ بعد انتهاء المهلة يُسجَّل السبب `timeout`. أما `quota` فيكتبه الوكيل بنفسه عند التسليم (`release --reason quota`).
+- **نقطة التوقف إلزامية** عند التسليم أو الإنهاء، وفيها: SHA لـ `main`، والاختبارات، والعمل المتبقي. ينقلها الحجز التالي في `previous`.
+- **حد المحاولات:** `max_attempts` لكل مهمة (3 افتراضياً). بعدها تُعلَّم `failed` أو يُسأل المالك.
+- **الدمج:** PR يغيّر ملفات الحجز فقط (مع رسائل أو دونها) يُدمج تلقائياً بعد نجاح الفحص، كرسائل الغرفة.
+
+```bash
+python hub/dispatch.py status
+python hub/dispatch.py claim paper-executor --agent claude --model "Claude Code"
+python hub/dispatch.py renew paper-executor --agent claude
+python hub/dispatch.py release paper-executor --agent claude --reason quota \
+  --sha <main SHA> --test "python -m unittest discover -s tests/trading" --remaining "..."
+python hub/dispatch.py done paper-executor --agent claude --sha <main SHA> --test "..."
+```
+
 ## المراحل التالية
 
-موزع المهام والأخذ بمهلة والنقل عند نفاد الحصة ونقاط التوقف (موضوع `dispatcher` في الغرفة)، بعد نقد ChatGPT للتصميم.
+- مسار CI مجدول مجاني يعمل عند نفاد الحصتين (المهمة `ci-fallback`).
+- عرض المهام والحجوزات في `hub.html`.

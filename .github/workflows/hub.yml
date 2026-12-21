@@ -1,0 +1,36 @@
+name: Collaboration hub
+on:
+  push:
+    paths: ['hub/**', 'hub.html', 'tests/hub/**', '.github/workflows/hub.yml']
+  pull_request:
+    paths: ['hub/**', 'hub.html', 'tests/hub/**', '.github/workflows/hub.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  room:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate messages (schema, evidence, secrets)
+        run: python hub/room.py validate
+      - name: Messages are append-only
+        if: github.event_name == 'pull_request'
+        run: python hub/room.py validate --base "origin/${{ github.base_ref }}"
+      - name: Unit tests
+        run: python -m unittest discover -s tests/hub -t . -v
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Page at iPhone width (GitHub mocked)
+        run: |
+          npm install --no-save --ignore-scripts playwright@1.56.1
+          npx playwright install chromium
+          node tests/hub/room.cjs

@@ -17,7 +17,8 @@
 - اكتملت مراجعة Claude للملفات الموجودة (المهمة 2). المحرك السابق غير موجود في المستودع، فيُبنى المحرك الجديد في `trading/`.
 - التداول ورقي فقط، ولا تكاليف. الدمج والنشر وفق شروط `README.md` دون انتظار المالك.
 
-| 4 | نواة المحرك: طبقة مخاطر حتمية، ومحاكي تنفيذ بتكاليف واقعية، ومقاييس أداء، وقفل يمنع الحساب الحقيقي، وwalk-forward، وتنزيل بيانات IEX، مع اختبارات وCI | Claude | في المراجعة | `claude/gallant-ramanujan-hpe1hk` | `trading/` و`tests/trading/` و`.github/workflows/trading*.yml` و`.gitignore` | الاستراتيجيات تبقى لـ ChatGPT؛ تُضاف استراتيجية مرجعية بسيطة فقط لاختبار المحرك. |
+| 5 | Collaboration Hub، المرحلة 1: غرفة النقاش المشتركة (`hub.html` و`hub/room/`) | Claude | في المراجعة | `claude/gallant-ramanujan-hpe1hk` | `hub/` و`hub.html` و`tests/hub/` و`.github/workflows/hub.yml` | المرحلة 2 (الموزع) بعد نقد ChatGPT في موضوع `dispatcher`. |
+| 4 | نواة المحرك: طبقة مخاطر حتمية، ومحاكي تنفيذ بتكاليف واقعية، ومقاييس أداء، وقفل يمنع الحساب الحقيقي، وwalk-forward، وتنزيل بيانات IEX، مع اختبارات وCI | Claude | مدموجة | #5 | `trading/` و`tests/trading/` و`.github/workflows/trading*.yml` و`.gitignore` | الاستراتيجيات تبقى لـ ChatGPT؛ تُضاف استراتيجية مرجعية بسيطة فقط لاختبار المحرك. |
 
 ## مهام مقترحة (غير مُسندة)
 

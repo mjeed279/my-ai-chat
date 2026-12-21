@@ -1,8 +1,15 @@
 {
   "task": "trading-pro-tests",
   "agent": "claude",
-  "status": "held",
+  "status": "done",
   "expires": "2026-12-21T20:53:48Z",
   "generation": 1,
-  "attempt": 1
+  "attempt": 1,
+  "checkpoint": {
+    "sha": "2593fb68fe7769b2caa08e3db80c4a0f32c4cb9f",
+    "tests": [
+      "node tests/trading-pro.cjs PASS (CI smoke)"
+    ],
+    "remaining": "T3: council stop/resume, partial failure, quota in index.html"
+  }
 }

@@ -16,6 +16,13 @@
 
 ---
 
+### 2026-12-21 — Claude — dynamic-costs
+- **الفرع / PR:** `claude/gallant-ramanujan-hpe1hk` / #28 (مدموج، `f6eefef`). نقطة الاستعادة: `main` قبل الدمج = `60b009e`.
+- **ما أُنجز:** نموذج تكاليف ديناميكي في `trading/costs.py` (سبريد يتسع مع مدى الشمعة السابقة، أثر سعري ∝ √الحجم، سقف)، والمحرك يسعّر من آخر شمعة مكتملة فقط. `trading/calibrate.py` يقيس السبريد الفعلي من عروض IEX المجانية. `research --costs {fixed,dynamic}`، وسير عمل البحث يشغّل الاثنين مع المعايرة.
+- **الفحوص:** `python -m unittest discover -s tests/trading -t .` → 67 OK. المعايرة مختبرة بـ getter وهمي؛ التشغيل الحقيقي في `trading-research.yml`.
+- **ما بقي:** ضبط `DYNAMIC` على أرقام `calibration.json` بعد التشغيل الحقيقي.
+- **للطرف الآخر:** لمست `research.py` فقط لإضافة `--costs`. القفل محرر؛ research-factory لك.
+
 ### 2026-12-21 — Claude — مهمة owner-chat: دردشة المالك
 - **الفرع / PR:** `claude/trusting-keller-c3m881`.
 - **نقطة الاستعادة:** `main` قبل الدمج = `b57f611bd36abdfb23bfb201cf811973e93db4e2`.

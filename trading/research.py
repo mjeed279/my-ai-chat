@@ -111,8 +111,41 @@ def main(argv=None) -> dict:
     if a.out:
         with open(a.out, "w") as f:
             f.write(text)
-    print(text if not a.out else json.dumps({k: v["verdict"] for k, v in report.items()}))
+        print(json.dumps(compact(report), indent=1, default=str))
+        md = os.environ.get("GITHUB_STEP_SUMMARY")
+        if md:
+            with open(md, "a") as f:
+                f.write(markdown(report))
+    else:
+        print(text)
     return report
+
+
+KEYS = ["trades", "days", "total_return", "sharpe", "psr", "max_drawdown", "profit_factor",
+        "win_rate", "avg_r", "fees"]
+
+
+def compact(report: dict) -> dict:
+    out = {}
+    for sym, r in report.items():
+        s = r["out_of_sample"] or {}
+        out[sym] = {"verdict": r["verdict"], "folds": len(r["folds"]),
+                    "configs_per_fold": r["configs_tried_per_fold"],
+                    "in_sample_minus_oos_avg_r": _r(r["in_sample_minus_oos_avg_r"]),
+                    **{k: _r(s.get(k)) for k in KEYS},
+                    "exit_reasons": s.get("exit_reasons"), "params": [f["params"] for f in r["folds"]]}
+    return out
+
+
+def markdown(report: dict) -> str:
+    rows = ["| symbol | verdict | " + " | ".join(KEYS) + " |", "|" + "---|" * (len(KEYS) + 2)]
+    for sym, c in compact(report).items():
+        rows.append(f"| {sym} | {c['verdict']} | " + " | ".join(str(c[k]) for k in KEYS) + " |")
+    return "## Walk-forward (out-of-sample only)\n\n" + "\n".join(rows) + "\n"
+
+
+def _r(x):
+    return round(x, 4) if isinstance(x, float) else x
 
 
 if __name__ == "__main__":

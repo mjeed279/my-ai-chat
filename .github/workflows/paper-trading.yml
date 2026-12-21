@@ -1,15 +1,23 @@
 name: Paper trading (Alpaca paper only)
-# Owner-approved execution measurement: trading/paper.json. Set "enabled": false there to stop.
+# Owner-approved execution measurement: trading/paper.json.
+# Emergency stop: set "enabled": false on main (a running session reads it every minute,
+# closes the position and exits), or run this workflow by hand with action = flatten.
 # Hourly starts on weekdays; one runner at a time. A run that starts while another runs waits
 # for it and continues the session (warm-up replays today's bars, never re-sending orders).
 on:
   schedule:
     - cron: '7 13-20 * * 1-5'
   workflow_dispatch:
+    inputs:
+      action:
+        description: run = trading session; flatten = emergency close now; broker-check = verify Alpaca accepts the stop order (market closed only)
+        type: choice
+        options: [run, flatten, broker-check]
+        default: run
 permissions:
   contents: read
 concurrency:
-  group: paper-trading
+  group: paper-${{ inputs.action == 'flatten' && 'emergency' || 'trading' }}
   cancel-in-progress: false
 jobs:
   paper:
@@ -18,6 +26,8 @@ jobs:
     env:
       ALPACA_PAPER_KEY_ID: ${{ secrets.ALPACA_PAPER_KEY_ID }}
       ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
+      GITHUB_TOKEN: ${{ github.token }}
+      ACTION: ${{ inputs.action || 'run' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -26,7 +36,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Run the paper session (refuses any non-paper endpoint or key)
-        run: python -m trading.paper --config trading/paper.json --max-minutes 340 --log paper-log.jsonl
+        run: python -m trading.paper --config trading/paper.json --action "$ACTION" --max-minutes 340 --log paper-log.jsonl
       - uses: actions/upload-artifact@v4
         if: always()
         with:

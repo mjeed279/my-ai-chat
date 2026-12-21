@@ -1,0 +1,9 @@
+{
+  "id": "paper-safety",
+  "title": "Paper runner hardening after ChatGPT's review: poll until the closed bar arrives, risk equity that shows losses (daily limit checked every minute), fill price, slippage and timing in the log, stop-leg verification, confirmed flatten, emergency stop read every minute, manual flatten and a live broker check",
+  "kind": "code",
+  "tier": "strong",
+  "prefer": "claude",
+  "files": ["trading/paper.py", "tests/trading/test_paper.py", ".github/workflows/paper-trading.yml"],
+  "max_attempts": 3
+}

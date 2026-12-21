@@ -1,0 +1,101 @@
+import random
+import unittest
+from datetime import datetime
+
+from tests.trading.helpers import Script, bars
+from trading import Backtester, CostModel, RiskLimits
+from trading.calibrate import calibrate, half_spreads_bps
+from trading.costs import DYNAMIC
+from trading.data import synthetic
+from trading.guard import LiveTradingBlocked
+from trading.metrics import summarize
+from trading.models import Bar, Signal
+
+T = datetime(2026, 1, 5, 10, 0)
+
+
+def b(h, l, c=100.0, v=10_000):
+    return Bar("A", T, c, h, l, c, v)
+
+
+class Model(unittest.TestCase):
+    def test_fixed_model_unchanged_without_dynamic_terms(self):
+        c = CostModel()
+        self.assertEqual(c.cost_bps(b(101, 99), 1000), 1.5)
+        self.assertAlmostEqual(c.market_fill(1, 100, b(101, 99), 1000), 100.015)
+
+    def test_dynamic_never_cheaper_than_fixed(self):
+        rng = random.Random(0)
+        fixed = CostModel()
+        for _ in range(500):
+            lo = 100 - rng.random() * 3
+            ref = b(100 + rng.random() * 3, lo, v=rng.choice([0, 1, 100, 1e6]))
+            q = rng.choice([0, 1, 50, 10_000])
+            self.assertGreaterEqual(DYNAMIC.cost_bps(ref, q), fixed.cost_bps(ref, q))
+        self.assertEqual(DYNAMIC.cost_bps(None, 100), fixed.cost_bps(None, 100))
+
+    def test_spread_widens_with_range_and_impact_with_sqrt_size(self):
+        c = CostModel(spread_range_frac=0.2, impact_coef=1.0, slippage_bps=0)
+        calm, wild = c.cost_bps(b(100.05, 99.95)), c.cost_bps(b(101, 99))   # 10 bps vs 200 bps range
+        self.assertAlmostEqual(calm, 2.0)         # 0.2 x 10 = 2 > 1 bp floor
+        self.assertAlmostEqual(wild, 40.0)
+        i1 = c.cost_bps(b(101, 99, v=10_000), 100) - wild
+        i4 = c.cost_bps(b(101, 99, v=10_000), 400) - wild
+        self.assertAlmostEqual(i4 / i1, 2.0)  # 4x size -> 2x impact
+        self.assertEqual(c.cost_bps(b(101, 99, v=0), 100), wild)   # no volume: no impact term, no crash
+
+    def test_cap(self):
+        c = CostModel(spread_range_frac=1.0, max_cost_bps=30)
+        self.assertEqual(c.cost_bps(b(110, 90)), 30)
+
+
+class Engine(unittest.TestCase):
+    def test_uses_previous_bar_not_the_fill_bar(self):
+        c = CostModel(spread_range_frac=0.5, slippage_bps=0, sec_fee_rate=0, taf_per_share=0)
+        lim = RiskLimits(min_stop_bps=0)
+        calm_then_wild = bars([(100, 100.01, 99.99, 100), (100, 110, 90, 100), (100,) * 4])
+        wild_then_calm = bars([(100, 110, 90, 100), (100, 100.01, 99.99, 100), (100,) * 4])
+        e1 = Backtester(Script({0: Signal("A", 1, stop=95)}), lim, c).run(
+            [Bar("A", x.ts, x.open, x.high, x.low, x.close, x.volume) for x in calm_then_wild]).trades[0]
+        e2 = Backtester(Script({0: Signal("A", 1, stop=95)}), lim, c).run(
+            [Bar("A", x.ts, x.open, x.high, x.low, x.close, x.volume) for x in wild_then_calm]).trades[0]
+        self.assertAlmostEqual(e1.entry_price, 100.01)       # floor: signal bar was calm
+        self.assertAlmostEqual(e2.entry_price, 101.0)        # signal-bar range 2000 bps x 0.5 = 1000, capped at 100 bps
+        self.assertLess(e1.entry_price, e2.entry_price)
+
+    def test_dynamic_costs_make_random_entries_lose_more(self):
+        lim = RiskLimits(allow_short=True, max_daily_loss_frac=1, max_drawdown_frac=1)
+        from trading.strategy import RandomEntry
+        data = synthetic(40, seed=2)
+        fixed = summarize(Backtester(RandomEntry(seed=2), lim, CostModel()).run(data))
+        dyn = summarize(Backtester(RandomEntry(seed=2), lim, DYNAMIC).run(data))
+        self.assertLess(dyn["avg_r"], fixed["avg_r"])
+
+
+class Calibration(unittest.TestCase):
+    def test_half_spread(self):
+        out = half_spreads_bps([{"bp": 99.99, "ap": 100.01}, {"bp": 0, "ap": 1}, {"bp": 2, "ap": 1}])
+        self.assertEqual(len(out), 1)        # zero bid and crossed quote are dropped
+        self.assertAlmostEqual(out[0], 1.0)
+
+    def test_calibrate_with_mocked_quotes_and_paper_key_only(self):
+        data = synthetic(3, symbol="SPY", seed=1)
+        calls = []
+
+        def getter(url, headers):
+            calls.append(url)
+            self.assertTrue(url.startswith("https://data.alpaca.markets/v2/stocks/quotes?"))
+            self.assertIn("feed=iex", url)
+            return {"quotes": {"SPY": [{"bp": 99.98, "ap": 100.02}] * 3}, "next_page_token": None}
+
+        out = calibrate(data, "SPY", "PKTEST", "s", days=3, getter=getter)
+        self.assertEqual(out["samples"], 15)
+        self.assertAlmostEqual(out["half_spread_bps"]["p50"], 2.0)
+        self.assertGreaterEqual(out["suggest"]["half_spread_bps"], 1.0)
+        self.assertGreater(out["suggest"]["spread_range_frac"], 0)
+        with self.assertRaises(LiveTradingBlocked):
+            calibrate(data, "SPY", "AKLIVE", "s", days=1, getter=getter)
+
+
+if __name__ == "__main__":
+    unittest.main()

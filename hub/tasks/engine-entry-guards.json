@@ -1,0 +1,9 @@
+{
+  "id": "engine-entry-guards",
+  "title": "Engine: refuse entries whose fill already reached the target (ChatGPT case 3), per-strategy max signal age (case 2), count fills delayed by data gaps",
+  "kind": "code",
+  "tier": "strong",
+  "prefer": "claude",
+  "files": ["trading/backtest.py", "trading/risk.py", "trading/strategy.py", "tests/trading/test_entry_guards.py"],
+  "max_attempts": 3
+}

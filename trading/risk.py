@@ -65,9 +65,12 @@ class RiskManager:
         marks: dict[str, float],
         ts: datetime,
         signal_ts: datetime,
+        max_age: timedelta | None = None,
     ) -> tuple[int, str]:
-        """Quantity (unsigned) for an entry at ``price``, or 0 and the reason it was refused."""
+        """Quantity (unsigned) for an entry at ``price``, or 0 and the reason it was refused.
+        ``max_age`` lets a strategy demand a fresher fill than the global limit, never a staler one."""
         lim = self.limits
+        age_limit = min(lim.max_signal_age, max_age) if max_age else lim.max_signal_age
         if self.halted:
             return 0, "halted_drawdown"
         if self.day_halted:
@@ -76,7 +79,7 @@ class RiskManager:
             return 0, "bad_side"
         if not (lim.entry_start <= ts.time() < lim.entry_end):
             return 0, "outside_window"
-        if ts - signal_ts > lim.max_signal_age:
+        if ts - signal_ts > age_limit:
             return 0, "stale_signal"
         if signal.side < 0 and not lim.allow_short:
             return 0, "short_disabled"
@@ -93,6 +96,9 @@ class RiskManager:
             return 0, "stop_wrong_side"
         if dist / price * 1e4 < lim.min_stop_bps:
             return 0, "stop_too_tight"
+        if signal.target is not None and (signal.target - price) * signal.side <= 0:
+            # the fill (after costs) already reached the target: the trade's premise is gone
+            return 0, "target_passed"
         qty = math.floor(equity * lim.risk_per_trade / dist)
         qty = min(qty, math.floor(equity * lim.max_position_frac / price))
         gross = sum(abs(p.qty) * marks.get(s, p.entry_price) for s, p in positions.items())

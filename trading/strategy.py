@@ -16,6 +16,8 @@ from .models import Bar, Position, Signal
 
 class Strategy:
     name = "base"
+    # Optional: a stricter signal age than RiskLimits.max_signal_age (e.g. timedelta(minutes=1)).
+    max_signal_age = None
 
     def on_day(self, day: date) -> None:  # called before the first bar of each session
         pass

@@ -7,5 +7,8 @@
   "equity_cap": 20000,
   "client_prefix": "myai-noise",
   "max_lateness_s": 45,
-  "warmup_days": 35
+  "warmup_days": 35,
+  "max_notional": 5000,
+  "start_date": "2026-12-22",
+  "note": "start_date is the book's first day: changing it is the explicit reset of drawdown and P&L state."
 }

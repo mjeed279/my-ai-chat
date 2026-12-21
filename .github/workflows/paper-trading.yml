@@ -1,7 +1,10 @@
 name: Paper trading (Alpaca paper only)
+run-name: ${{ inputs.action || 'scheduled' }}
 # Owner-approved execution measurement: trading/paper.json.
-# Emergency stop: set "enabled": false on main (a running session reads it every minute,
-# closes the position and exits), or run this workflow by hand with action = flatten.
+# Emergency stop, either way, read by a running session every minute:
+#   - run this workflow by hand with action = flatten: closes now and blocks new entries
+#     until a later run with action = resume;
+#   - or set "enabled": false in trading/paper.json on main.
 # Hourly starts on weekdays; one runner at a time. A run that starts while another runs waits
 # for it and continues the session (warm-up replays today's bars, never re-sending orders).
 on:
@@ -10,14 +13,15 @@ on:
   workflow_dispatch:
     inputs:
       action:
-        description: run = trading session; flatten = emergency close now; broker-check = verify Alpaca accepts the stop order (market closed only)
+        description: run = session; flatten = emergency close and block entries; resume = allow entries again; broker-check = verify the stop order (market closed)
         type: choice
-        options: [run, flatten, broker-check]
+        options: [run, flatten, resume, broker-check]
         default: run
 permissions:
   contents: read
+  actions: read     # the session reads the latest flatten/resume run every minute
 concurrency:
-  group: paper-${{ inputs.action == 'flatten' && 'emergency' || 'trading' }}
+  group: paper-${{ (inputs.action == 'flatten' || inputs.action == 'resume') && 'control' || 'trading' }}
   cancel-in-progress: false
 jobs:
   paper:

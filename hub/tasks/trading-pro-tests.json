@@ -1,0 +1,9 @@
+{
+  "id": "trading-pro-tests",
+  "title": "trading-pro.html tests T1 (full state: ledger, events, prior_forecasts, monitor, account and session switching, hostile text) and T2 (read race: a newer file or Clear wins over a slower earlier read)",
+  "kind": "code",
+  "tier": "light",
+  "prefer": "claude",
+  "files": ["tests/trading-pro.cjs", ".github/workflows/studio-agents.yml"],
+  "max_attempts": 3
+}

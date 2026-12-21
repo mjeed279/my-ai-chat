@@ -67,9 +67,32 @@ class Check(unittest.TestCase):
         self.assertTrue(room.check([at(a), at(c)]))
         self.assertTrue(room.check([at(msg(reply_to="nope"))]))
 
+    def test_future_timestamp_is_refused(self):
+        from datetime import datetime
+        m = msg()
+        self.assertEqual(room.check([at(m)], now=datetime(2026, 12, 21, 13, 51)), [])
+        errs = room.check([at(m)], now=datetime(2026, 12, 21, 13, 49))
+        self.assertTrue(any("in the future" in e for e in errs), errs)
+
     def test_duplicate_ids(self):
         p, m = at(msg())
         self.assertTrue(any("duplicate" in e for e in room.check([(p, m), (p, dict(m))])))
+
+
+class Pending(unittest.TestCase):
+    def test_waiting_messages(self):
+        a = msg()
+        b = msg(id="20261221T140100Z-chatgpt-test", ts="2026-12-21T14:01:00Z", author="chatgpt",
+                kind="critique", reply_to=a["id"])
+        c = msg(id="20261221T140200Z-chatgpt-other", ts="2026-12-21T14:02:00Z", author="chatgpt",
+                thread="other")
+        d = msg(id="20261221T140300Z-ci-test", ts="2026-12-21T14:03:00Z", author="ci", thread="ci")
+        ids = lambda ms, who: [m["id"] for m in room.pending([at(x) for x in ms], who)]  # noqa: E731
+        self.assertEqual(ids([a, b, c, d], "claude"), [b["id"], c["id"]])
+        self.assertEqual(ids([a, b, c, d], "chatgpt"), [])
+        e = msg(id="20261221T140400Z-claude-test", ts="2026-12-21T14:04:00Z", reply_to=b["id"])
+        self.assertEqual(ids([a, b, c, d, e], "claude"), [c["id"]])
+        self.assertEqual(ids([a, b, c, d, e], "chatgpt"), [e["id"]])
 
 
 class AppendOnly(unittest.TestCase):

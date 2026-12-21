@@ -1,0 +1,26 @@
+name: Trading engine
+on:
+  push:
+    paths: ['trading/**', 'tests/trading/**', '.github/workflows/trading.yml']
+  pull_request:
+    paths: ['trading/**', 'tests/trading/**', '.github/workflows/trading.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Unit tests (synthetic data only, no network)
+        run: python -m unittest discover -s tests/trading -t . -v
+      - name: Walk-forward on pure noise must not find an edge
+        run: |
+          python -m trading.research --synthetic 200 --out noise.json
+          python -c "import json,sys; v=json.load(open('noise.json'))['SPY']['verdict']; print(v); sys.exit(v=='candidate_for_paper_trading')"

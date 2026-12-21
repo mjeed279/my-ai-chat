@@ -1,0 +1,51 @@
+name: Trading research (paper data)
+on:
+  workflow_dispatch:
+    inputs:
+      symbols:
+        description: Comma-separated symbols
+        default: SPY,QQQ,IWM
+      start:
+        description: First day (YYYY-MM-DD)
+        default: '2024-01-01'
+  schedule:
+    - cron: '17 23 * * 6'
+permissions:
+  contents: read
+jobs:
+  research:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      ALPACA_PAPER_KEY_ID: ${{ secrets.ALPACA_PAPER_KEY_ID }}
+      ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
+      SYMBOLS: ${{ inputs.symbols || 'SPY,QQQ,IWM' }}
+      START: ${{ inputs.start || '2024-01-01' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check paper keys
+        id: keys
+        run: |
+          if [ -z "$ALPACA_PAPER_KEY_ID" ] || [ -z "$ALPACA_PAPER_SECRET" ]; then
+            echo "::notice::Add ALPACA_PAPER_KEY_ID and ALPACA_PAPER_SECRET (paper account, free) as repository secrets to run research on real data."
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Download free IEX minute bars (not committed)
+        if: steps.keys.outputs.ready == 'true'
+        run: python -m trading.fetch --symbols "$SYMBOLS" --start "$START" --end "$(date -u -d yesterday +%F)" --out data/cache
+      - name: Walk-forward research
+        if: steps.keys.outputs.ready == 'true'
+        run: python -m trading.research --csv-dir data/cache --symbols "$SYMBOLS" --out research-report.json
+      - uses: actions/upload-artifact@v4
+        if: steps.keys.outputs.ready == 'true'
+        with:
+          name: research-report
+          path: research-report.json
+          retention-days: 30

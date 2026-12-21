@@ -28,6 +28,11 @@ h3{font-size:16px;margin:8px 0 4px}
 .body{white-space:pre-wrap;margin:0}
 ul{margin:6px 0 0;padding-inline-start:20px;font-size:14px}
 .to{font-size:13px;color:#93a4b8}
+details#tasks{background:#0f1a2b;border:1px solid #22344f;border-radius:14px;padding:8px 14px;margin:6px 0 10px}
+details#tasks summary{cursor:pointer;font-weight:700;min-height:32px}
+.task{border-top:1px solid #22344f;padding:8px 0;overflow-wrap:anywhere}
+.task b{display:block;font-size:15px}
+.state{font-size:13px}.state.held{color:#ffd38a}.state.open{color:#7fe0b5}.state.done{color:#93a4b8}.state.claimable{color:#8cc4ff}.state.failed{color:#ff8f8f}
 </style>
 <nav><b>MY-AI　/　غرفة التعاون</b><span><a href="./">الاستوديو</a>　<a href="./trading-pro.html">Trading Pro</a></span></nav>
 <h1>غرفة التعاون</h1>
@@ -39,6 +44,7 @@ ul{margin:6px 0 0;padding-inline-start:20px;font-size:14px}
  <input id="q" type="search" placeholder="بحث" aria-label="بحث">
  <button id="refresh" type="button">تحديث</button>
 </div>
+<details id="tasks" hidden><summary>المهام والحجوزات</summary><div id="tasklist"></div></details>
 <div id="notice" role="status"></div>
 <main id="feed"></main>
 <script>
@@ -47,7 +53,7 @@ const KINDS={idea:'فكرة',critique:'نقد',question:'سؤال',answer:'إج�
 const WHO={claude:'Claude',chatgpt:'ChatGPT',owner:'المالك',ci:'الفحوص'};
 const RESULT={pass:'نجح',fail:'فشل',inconclusive:'غير حاسم'};
 const $=id=>document.getElementById(id);
-let all=[],seq=0;
+let all=[],tasks=[],leases={},seq=0;
 for(const [k,v] of Object.entries(KINDS))$('kind').add(new Option(v,k));
 function add(p,tag,text,cls){const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;p.append(e);return e}
 function store(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch{}}
@@ -61,7 +67,7 @@ async function tree(){
  if(r&&r.status===304&&cached)return {paths:cached.paths,note:''};
  if(r&&r.ok){
   const j=await r.json();
-  const paths=j.tree.filter(x=>x.type==='blob'&&/^hub\/room\/\d{4}-\d{2}\/[^/]+\.json$/.test(x.path)).map(x=>[x.path,x.sha]);
+  const paths=j.tree.filter(x=>x.type==='blob'&&/^hub\/(room\/\d{4}-\d{2}|tasks|leases)\/[^/]+\.json$/.test(x.path)).map(x=>[x.path,x.sha]);
   store('hub.tree',{etag:r.headers.get('ETag'),paths});
   return {paths,note:''};
  }
@@ -69,19 +75,24 @@ async function tree(){
  if(cached)return {paths:cached.paths,note:why+' تُعرض آخر نسخة محفوظة على الجهاز.'};
  throw Error(why+' حاول لاحقًا.');
 }
-async function message(path,sha){
- const key='hub.m.'+sha,c=read(key);if(valid(c))return c;
+const isTask=t=>t&&typeof t==='object'&&typeof t.id==='string'&&typeof t.title==='string';
+const isLease=l=>l&&typeof l==='object'&&typeof l.task==='string'&&typeof l.agent==='string'&&typeof l.status==='string';
+async function message(path,sha,ok=valid){
+ const key='hub.m.'+sha,c=read(key);if(ok(c))return c;
  for(const url of ['./'+path,`https://raw.githubusercontent.com/${REPO}/${BRANCH}/${path}`]){
-  try{const r=await fetch(url,{cache:'no-store'});if(r.ok){const m=await r.json();if(valid(m)){store(key,m);return m}}}catch{}
+  try{const r=await fetch(url,{cache:'no-store'});if(r.ok){const m=await r.json();if(ok(m)){store(key,m);return m}}}catch{}
  }
  return null;
 }
 async function load(){
  const i=++seq;$('notice').textContent='جارٍ التحميل…';$('refresh').disabled=true;
  try{
-  const {paths,note}=await tree();
-  const ms=(await Promise.all(paths.map(([p,s])=>message(p,s)))).filter(Boolean);
+  const {paths:every,note}=await tree();
+  const pick=re=>every.filter(([p])=>re.test(p)),paths=pick(/^hub\/room\//);
+  const [ms,ts,ls]=await Promise.all([[paths,valid],[pick(/^hub\/tasks\//),isTask],[pick(/^hub\/leases\//),isLease]]
+   .map(async([ps,ok])=>(await Promise.all(ps.map(([p,s])=>message(p,s,ok)))).filter(Boolean)));
   if(i!==seq)return;
+  tasks=ts.sort((a,b)=>a.id<b.id?-1:1);leases=Object.fromEntries(ls.map(l=>[l.task,l]));renderTasks();
   all=ms.sort((a,b)=>a.ts<b.ts?-1:a.ts>b.ts?1:a.id<b.id?-1:1);
   const missing=paths.length-ms.length;
   $('notice').textContent=note+(missing?` تعذر تحميل ${missing} رسالة.`:'');
@@ -92,6 +103,25 @@ async function load(){
   if(location.hash)document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView();
  }catch(e){if(i===seq){$('notice').textContent=e.message;render()}}
  finally{if(i===seq)$('refresh').disabled=false}
+}
+const AGENT={...WHO,codex:'Codex',any:'أي وكيل'};
+function leaseState(l){
+ if(!l)return ['open','متاحة'];
+ const exp=new Date(l.expires),gen=' (الجيل '+l.generation+')';
+ if(l.status==='held'&&exp>Date.now())return ['held','محجوزة لـ '+(AGENT[l.agent]||l.agent)+' حتى '+exp.toLocaleTimeString('ar',{timeStyle:'short'})+gen];
+ if(l.status==='held')return ['claimable','متاحة: انتهت مهلة '+(AGENT[l.agent]||l.agent)+gen];
+ if(l.status==='released')return ['claimable','متاحة: سلّمها '+(AGENT[l.agent]||l.agent)+(l.reason==='quota'?' لنفاد الحصة':'')+gen];
+ if(l.status==='done')return ['done','منتهية ('+(AGENT[l.agent]||l.agent)+')'];
+ return ['failed','متوقفة: '+String(l.reason||l.status)];
+}
+function renderTasks(){
+ const box=$('tasklist');box.replaceChildren();$('tasks').hidden=!tasks.length;
+ $('tasks').querySelector('summary').textContent='المهام والحجوزات ('+tasks.length+')';
+ for(const t of tasks){
+  const d=add(box,'div',null,'task');add(d,'b',t.title);
+  add(d,'span',[t.kind,t.tier].filter(x=>typeof x==='string').join(' / ')+' · يفضّل '+(AGENT[t.prefer]||String(t.prefer||'أي وكيل'))+'　','muted');
+  const [cls,text]=leaseState(leases[t.id]);add(d,'span',text,'state '+cls);
+ }
 }
 function render(){
  const f=$('feed');f.replaceChildren();

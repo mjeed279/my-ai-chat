@@ -1,8 +1,15 @@
 {
   "task": "owner-composer",
   "agent": "chatgpt",
-  "status": "held",
+  "status": "done",
   "expires": "2026-12-21T18:04:30Z",
   "generation": 1,
-  "attempt": 1
+  "attempt": 1,
+  "checkpoint": {
+    "sha": "4dc37c72f1843cb66100dfc0b7fa3f4d7d74b425",
+    "tests": [
+      "Inbox fixtures, Node mocked draft, room checks"
+    ],
+    "remaining": "Verify first real owner issue after confirmation"
+  }
 }

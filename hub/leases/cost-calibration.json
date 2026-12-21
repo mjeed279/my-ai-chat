@@ -1,8 +1,15 @@
 {
   "task": "cost-calibration",
   "agent": "claude",
-  "status": "held",
+  "status": "done",
   "expires": "2026-12-21T18:50:45Z",
   "generation": 1,
-  "attempt": 1
+  "attempt": 1,
+  "checkpoint": {
+    "sha": "f5a20152e68fee728fb6a885e46229c3af18140b",
+    "tests": [
+      "python -m unittest discover -s tests/trading -t . (68 OK)"
+    ],
+    "remaining": "impact_coef needs our own paper fills"
+  }
 }

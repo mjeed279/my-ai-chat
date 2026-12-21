@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from itertools import groupby
 
 from .costs import CostModel
@@ -27,6 +27,7 @@ class Result:
     equity_curve: list[tuple[datetime, float]] = field(default_factory=list)
     trades: list[Trade] = field(default_factory=list)
     rejections: Counter = field(default_factory=Counter)
+    delayed_fills: int = 0   # entries filled more than one minute after the signal (data gaps)
     halted: bool = False
 
 
@@ -105,10 +106,13 @@ class Backtester:
     def _enter(self, sig: Signal, sig_ts: datetime, bar: Bar, risk: RiskManager, res: Result) -> None:
         price = self.costs.market_fill(sig.side, bar.open)
         marks = dict(self._marks)
-        qty, why = risk.size(sig, price, self._equity(), self._pos, marks, bar.ts, sig_ts)
+        qty, why = risk.size(sig, price, self._equity(), self._pos, marks, bar.ts, sig_ts,
+                             getattr(self.strategy, "max_signal_age", None))
         if not qty:
             res.rejections[why] += 1
             return
+        if bar.ts - sig_ts > timedelta(minutes=1):
+            res.delayed_fills += 1
         signed = qty * sig.side
         fees = self.costs.fees(sig.side, qty, price)
         self._cash -= signed * price + fees

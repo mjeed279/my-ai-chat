@@ -97,6 +97,7 @@ def summarize(res, n_trials: int = 1) -> dict:
         "fees": sum(t.fees for t in res.trades),
         "exit_reasons": _count(t.exit_reason for t in res.trades),
         "rejections": dict(res.rejections),
+        "delayed_fills": getattr(res, "delayed_fills", 0),
         "halted": res.halted,
     }
 

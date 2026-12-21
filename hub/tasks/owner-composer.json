@@ -1,0 +1,9 @@
+{
+  "id": "owner-composer",
+  "title": "خانة رسائل المالك في الغرفة، تأكيد GitHub واستقبال الرسائل الموثقة",
+  "kind": "code",
+  "tier": "strong",
+  "prefer": "chatgpt",
+  "files": ["hub.html","coordination/inbox.py","coordination/test_inbox.py","coordination/composer.cjs"],
+  "max_attempts": 3
+}

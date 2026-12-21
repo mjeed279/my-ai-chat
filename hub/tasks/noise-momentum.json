@@ -1,0 +1,9 @@
+{
+  "id": "noise-momentum",
+  "title": "Cost-robust intraday momentum: breakout of a 14-day noise boundary checked every 30 minutes, VWAP trailing exit, fixed parameters chosen before any test (one trial per symbol); fixed-hypothesis evaluator and dispatch-only workflow",
+  "kind": "code",
+  "tier": "strong",
+  "prefer": "claude",
+  "files": ["trading/strategies/noise.py", "trading/strategies/evaluate.py", "tests/trading/strategies/test_noise.py", ".github/workflows/strategy-eval.yml", "trading/trials.json"],
+  "max_attempts": 3
+}

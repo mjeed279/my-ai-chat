@@ -1,0 +1,36 @@
+name: Paper trading (Alpaca paper only)
+# Owner-approved execution measurement: trading/paper.json. Set "enabled": false there to stop.
+# Hourly starts on weekdays; one runner at a time. A run that starts while another runs waits
+# for it and continues the session (warm-up replays today's bars, never re-sending orders).
+on:
+  schedule:
+    - cron: '7 13-20 * * 1-5'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: paper-trading
+  cancel-in-progress: false
+jobs:
+  paper:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 355
+    env:
+      ALPACA_PAPER_KEY_ID: ${{ secrets.ALPACA_PAPER_KEY_ID }}
+      ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Run the paper session (refuses any non-paper endpoint or key)
+        run: python -m trading.paper --config trading/paper.json --max-minutes 340 --log paper-log.jsonl
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: paper-log-${{ github.run_id }}
+          path: paper-log.jsonl
+          if-no-files-found: ignore
+          retention-days: 90

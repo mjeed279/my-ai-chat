@@ -1,9 +1,14 @@
 {
   "id": "paper-executor",
-  "title": "منفّذ أوامر ورقية على Alpaca Paper يمر عبر guard.py وrisk.py، بعد أن تحصل استراتيجية على حكم candidate_for_paper_trading",
+  "title": "منفّذ أوامر ورقية على Alpaca Paper (QQQ، noise_momentum) يمر عبر guard.py وrisk.py. وافق المالك في 2026-12-21 على تشغيله لقياس التنفيذ قبل وجود مرشح.",
   "kind": "code",
   "tier": "strong",
   "prefer": "claude",
-  "files": ["trading/paper.py", "tests/trading/test_paper.py"],
+  "files": [
+    "trading/paper.py",
+    "trading/paper.json",
+    "tests/trading/test_paper.py",
+    ".github/workflows/paper-trading.yml"
+  ],
   "max_attempts": 3
 }

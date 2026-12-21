@@ -56,7 +56,14 @@ class CostModel:
         return fee
 
 
-# Provisional dynamic parameters, to be replaced by calibrate.py output on IEX quotes.
-# volume_scale stays 1 (IEX volume as if it were the whole market), which overstates
-# impact: conservative until calibrated.
-DYNAMIC = CostModel(spread_range_frac=0.15, impact_coef=0.5, volume_scale=1.0)
+# Calibrated on free IEX quotes, research run 50848288922 (2026-12-21): 15 sessions x
+# 5 sampled minutes each for SPY, QQQ, IWM (70-75 samples per symbol).
+#   quoted half-spread bps  p50 0.44-0.54   p75 0.69-1.72 (SPY widest)   p90 0.98-2.85
+#   half-spread / previous-minute range   p50 0.16-0.25   p75 0.33 (QQQ, IWM), 0.68 (SPY)
+# half_spread_bps stays 1.0: at or above p75 for QQQ and IWM and about 2x every p50.
+# spread_range_frac 0.33 = the QQQ/IWM p75 (0.15 before this was below every p50).
+# Both inputs lean conservative: IEX quotes are often wider than the national best
+# bid/offer, and IEX-only bars understate the range, which inflates the ratio.
+# impact_coef is not calibrated (that needs our own fills); volume_scale 1 treats IEX
+# volume as the whole market, which overstates impact.
+DYNAMIC = CostModel(spread_range_frac=0.33, impact_coef=0.5, volume_scale=1.0)

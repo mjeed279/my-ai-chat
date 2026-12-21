@@ -25,8 +25,8 @@
       ],
       "period": "2024-01-01..2026-12-20, entries from session 120",
       "note": "2 configs = long only and long/short. No parameter search.",
-      "result": "pending",
-      "evidence": "pending"
+      "result": "no_edge_after_costs (all 6; best QQQ long/short PF 1.13 at fixed costs, PF 0.98 at dynamic)",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/50858507137"
     }
   ]
 }

@@ -31,6 +31,10 @@ jobs:
       - name: Check paper keys
         id: keys
         run: |
+          # Reports presence only, never values.
+          echo "ALPACA_PAPER_KEY_ID present: $([ -n "$ALPACA_PAPER_KEY_ID" ] && echo yes || echo no)"
+          echo "ALPACA_PAPER_SECRET present: $([ -n "$ALPACA_PAPER_SECRET" ] && echo yes || echo no)"
+          case "$ALPACA_PAPER_KEY_ID" in PK*|"") ;; *) echo "::error::ALPACA_PAPER_KEY_ID is not a paper key (paper keys start with PK)"; exit 1;; esac
           if [ -z "$ALPACA_PAPER_KEY_ID" ] || [ -z "$ALPACA_PAPER_SECRET" ]; then
             echo "::notice::Add ALPACA_PAPER_KEY_ID and ALPACA_PAPER_SECRET (paper account, free) as repository secrets to run research on real data."
             echo "ready=false" >> "$GITHUB_OUTPUT"

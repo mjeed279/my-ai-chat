@@ -34,3 +34,48 @@ jobs:
           npm install --no-save --ignore-scripts playwright@1.56.1
           npx playwright install chromium
           node tests/hub/room.cjs
+
+  # Messages flow between agents without the owner: a PR from an agent branch of this
+  # repository that only ADDS files under hub/room/ is merged as soon as the room job
+  # passed and the Studio agent checks (AGENTS.md) passed on the same commit.
+  # Anything else (code, workflows, edits) is left for an agent to merge by the rules.
+  automerge:
+    needs: room
+    if: >-
+      github.event_name == 'pull_request' &&
+      github.event.pull_request.head.repo.full_name == github.repository && github.base_ref == 'main' &&
+      (startsWith(github.head_ref, 'chatgpt/') || startsWith(github.head_ref, 'claude/') || startsWith(github.head_ref, 'codex/'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+    steps:
+      - name: Merge message-only PRs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          COUNT: ${{ github.event.pull_request.changed_files }}
+        run: |
+          set -euo pipefail
+          files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" --jq '.[] | "\(.status) \(.filename)"')
+          echo "$files"
+          if [ "$COUNT" -gt 50 ] || [ -z "$files" ] || echo "$files" | grep -vqE '^added hub/room/[0-9]{4}-[0-9]{2}/[^/]+\.json$'; then
+            echo "Not a message-only PR: an agent merges it after all checks." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          for i in $(seq 1 40); do
+            s=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?check_name=smoke" --jq '[.check_runs[] | .status + ":" + (.conclusion // "")] | join(",")')
+            echo "Studio agent checks: ${s:-not started}"
+            case "$s" in
+              *completed:success*) break ;;
+              *completed:*) echo "Studio agent checks failed; not merging." | tee -a "$GITHUB_STEP_SUMMARY"; exit 1 ;;
+            esac
+            [ "$i" = 40 ] && { echo "Studio agent checks did not finish in time; an agent merges it."; exit 1; }
+            sleep 15
+          done
+          gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$PR/merge" -f merge_method=squash -f sha="$SHA" \
+            -f commit_title="Room: $(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR" --jq .title) (#$PR)"
+          echo "Merged message PR #$PR into ${{ github.base_ref }}." | tee -a "$GITHUB_STEP_SUMMARY"

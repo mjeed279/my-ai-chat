@@ -19,7 +19,7 @@ from collections import defaultdict
 from statistics import mean
 
 from .backtest import Backtester, Result
-from .costs import CostModel
+from .costs import DYNAMIC, CostModel
 from .data import load_csv, synthetic
 from .metrics import summarize
 from .risk import RiskLimits
@@ -114,6 +114,8 @@ def main(argv=None) -> dict:
     ap.add_argument("--allow-short", action="store_true")
     ap.add_argument("--out")
     ap.add_argument("--trials", type=int, help="override the trial count from trading/trials.json")
+    ap.add_argument("--costs", choices=["fixed", "dynamic"], default="dynamic",
+                    help="dynamic is never cheaper than fixed (see trading/costs.py)")
     a = ap.parse_args(argv)
     n_trials = a.trials or (trials_total() if a.csv_dir else None)
     report = {}
@@ -121,7 +123,8 @@ def main(argv=None) -> dict:
         bars = (load_csv(os.path.join(a.csv_dir, f"{sym}.csv"), sym) if a.csv_dir
                 else synthetic(a.synthetic, symbol=sym))
         report[sym] = walk_forward(bars, a.train_days, a.test_days, RiskLimits(allow_short=a.allow_short),
-                                   n_trials=n_trials)
+                                   costs=DYNAMIC if a.costs == "dynamic" else CostModel(), n_trials=n_trials)
+        report[sym]["costs"] = a.costs
     text = json.dumps(report, indent=2, default=str)
     if a.out:
         with open(a.out, "w") as f:
@@ -144,7 +147,7 @@ def compact(report: dict) -> dict:
     out = {}
     for sym, r in report.items():
         s = r["out_of_sample"] or {}
-        out[sym] = {"verdict": r["verdict"], "folds": len(r["folds"]),
+        out[sym] = {"verdict": r["verdict"], "costs": r.get("costs"), "folds": len(r["folds"]),
                     "configs_per_fold": r["configs_tried_per_fold"],
                     "in_sample_minus_oos_avg_r": _r(r["in_sample_minus_oos_avg_r"]),
                     **{k: _r(s.get(k)) for k in KEYS},

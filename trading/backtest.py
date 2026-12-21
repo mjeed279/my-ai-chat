@@ -47,6 +47,7 @@ class Backtester:
         self._cash = self.initial_equity
         self._pos: dict[str, Position] = {}
         self._marks: dict[str, float] = {}
+        self._prev: dict = {}   # last completed bar per symbol: the cost model's reference
         pending: dict[str, tuple[Signal, datetime]] = {}
         day = None
 
@@ -61,19 +62,22 @@ class Backtester:
 
             for bar in group:
                 sym = bar.symbol
+                ref = self._prev.get(sym)
                 if sym in pending:
                     sig, sig_ts = pending.pop(sym)
                     if sig.side == 0:
                         if sym in self._pos:
-                            self._close(sym, self.costs.market_fill(-self._pos[sym].side, bar.open),
+                            p = self._pos[sym]
+                            self._close(sym, self.costs.market_fill(-p.side, bar.open, ref, p.qty),
                                         ts, "signal_exit", res)
                     else:
                         self._enter(sig, sig_ts, bar, risk, res)
                 if sym in self._pos:
-                    hit = self._exit_hit(self._pos[sym], bar)
+                    hit = self._exit_hit(self._pos[sym], bar, ref)
                     if hit:
                         self._close(sym, hit[0], ts, hit[1], res)
                 self._marks[sym] = bar.close
+                self._prev[sym] = bar
 
             stop_all = risk.update(self._equity())
             if stop_all and (self._pos or pending):
@@ -104,12 +108,18 @@ class Backtester:
         return self._cash + sum(p.qty * self._marks.get(s, p.entry_price) for s, p in self._pos.items())
 
     def _enter(self, sig: Signal, sig_ts: datetime, bar: Bar, risk: RiskManager, res: Result) -> None:
-        price = self.costs.market_fill(sig.side, bar.open)
+        ref = self._prev.get(sig.symbol)
+        price = self.costs.market_fill(sig.side, bar.open, ref)
         marks = dict(self._marks)
         qty, why = risk.size(sig, price, self._equity(), self._pos, marks, bar.ts, sig_ts,
                              getattr(self.strategy, "max_signal_age", None))
         if not qty:
             res.rejections[why] += 1
+            return
+        price = self.costs.market_fill(sig.side, bar.open, ref, qty)   # add size-dependent impact
+        if sig.target is not None and (sig.target - price) * sig.side <= 0:
+            risk.trades_today -= 1   # sized but not taken
+            res.rejections["target_passed"] += 1
             return
         if bar.ts - sig_ts > timedelta(minutes=1):
             res.delayed_fills += 1
@@ -119,16 +129,16 @@ class Backtester:
         self._pos[sig.symbol] = Position(sig.symbol, signed, price, sig.stop, sig.target,
                                          bar.ts, fees, sig.reason)
 
-    def _exit_hit(self, p: Position, bar: Bar) -> tuple[float, str] | None:
+    def _exit_hit(self, p: Position, bar: Bar, ref=None) -> tuple[float, str] | None:
         s = p.side
         exit_side = -s
         if (bar.open - p.stop) * s <= 0:
-            return self.costs.market_fill(exit_side, bar.open), "stop_gap"
+            return self.costs.market_fill(exit_side, bar.open, ref, p.qty), "stop_gap"
         if ((bar.low if s > 0 else bar.high) - p.stop) * s <= 0:
-            return self.costs.market_fill(exit_side, p.stop), "stop"
+            return self.costs.market_fill(exit_side, p.stop, ref, p.qty), "stop"
         if p.target is not None:
             if (bar.open - p.target) * s > 0:
-                return self.costs.market_fill(exit_side, bar.open), "target_gap"
+                return self.costs.market_fill(exit_side, bar.open, ref, p.qty), "target_gap"
             if ((bar.high if s > 0 else bar.low) - p.target) * s > 0:
                 return p.target, "target"
         return None
@@ -148,5 +158,5 @@ class Backtester:
     def _flatten(self, ts: datetime, why: str, res: Result) -> None:
         for sym in list(self._pos):
             p = self._pos[sym]
-            self._close(sym, self.costs.market_fill(-p.side, self._marks.get(sym, p.entry_price)),
-                        ts, why, res)
+            self._close(sym, self.costs.market_fill(-p.side, self._marks.get(sym, p.entry_price),
+                                                    self._prev.get(sym), p.qty), ts, why, res)

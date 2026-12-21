@@ -1,8 +1,16 @@
 {
   "task": "paper-safety",
   "agent": "claude",
-  "status": "held",
+  "status": "done",
   "expires": "2026-12-22T00:50:09Z",
   "generation": 1,
-  "attempt": 1
+  "attempt": 1,
+  "checkpoint": {
+    "sha": "a131b5e2b3a4aaa98513d7e26f9ce51e7ad07066",
+    "tests": [
+      "tests/trading OK",
+      "broker-check run 50918763865 ok"
+    ],
+    "remaining": "measure live bar delay on 2026-12-22"
+  }
 }

@@ -1,0 +1,95 @@
+"""Judge a fixed-parameter strategy on real data, without any parameter search.
+
+A strategy whose rules were all fixed before testing needs no walk-forward
+selection: every session after the warm-up is out of sample. The verdict uses the
+same rule and the same trial ledger deflation as trading/research.py, and the
+report splits results by year so one lucky stretch cannot carry the verdict.
+
+    python -m trading.strategies.evaluate --csv-dir data/cache --symbols SPY,QQQ,IWM --costs dynamic
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from collections import defaultdict
+
+from ..backtest import Backtester, Result
+from ..costs import DYNAMIC, CostModel
+from ..data import load_csv, synthetic
+from ..metrics import summarize
+from ..research import by_day, trials_total, verdict
+from ..risk import RiskLimits
+from .noise import NoiseBoundaryMomentum
+
+FIXED_STRATEGIES = {"noise_momentum": NoiseBoundaryMomentum}
+KEYS = ("trades", "days", "total_return", "sharpe", "psr", "dsr", "n_trials", "max_drawdown",
+        "profit_factor", "win_rate", "avg_r")
+
+
+def evaluate(bars, strategy="noise_momentum", allow_short=False, costs=None, from_day=120,
+             warmup=20, n_trials=1, equity=100_000.0) -> dict:
+    """Feed ``warmup`` sessions before ``from_day`` for the strategy's history, and allow
+    entries only from session ``from_day`` (120 matches the first out-of-sample day of
+    research.py's default walk-forward, so results are comparable with ORB's)."""
+    days = by_day(bars)
+    if len(days) <= from_day:
+        return {"verdict": "insufficient_evidence", "reason": f"{len(days)} sessions <= from_day {from_day}"}
+    start = days[from_day][0].ts.date()
+    feed = [b for d in days[max(0, from_day - warmup):] for b in d]
+    strat = FIXED_STRATEGIES[strategy](allow_short=allow_short, trade_from=start)
+    res = Backtester(strat, RiskLimits(allow_short=allow_short), costs or CostModel(), equity).run(feed)
+    s = summarize(res, n_trials)
+    years = defaultdict(list)
+    for t in res.trades:
+        years[t.exit_ts.year].append(t)
+    by_year = {y: {"trades": len(ts), "avg_r": round(sum(t.r_multiple for t in ts) / len(ts), 4),
+                   "net_pnl": round(sum(t.net_pnl for t in ts), 2)} for y, ts in sorted(years.items())}
+    exits = defaultdict(int)
+    for t in res.trades:
+        exits[t.exit_reason] += 1
+    return {"strategy": strategy, "allow_short": allow_short, "from": str(start),
+            "summary": {k: s.get(k) for k in KEYS}, "by_year": by_year, "exits": dict(exits),
+            "rejections": dict(res.rejections), "verdict": verdict(s)}
+
+
+def main(argv=None) -> dict:
+    ap = argparse.ArgumentParser()
+    src = ap.add_mutually_exclusive_group(required=True)
+    src.add_argument("--csv-dir")
+    src.add_argument("--synthetic", type=int, metavar="DAYS")
+    ap.add_argument("--symbols", default="SPY")
+    ap.add_argument("--strategy", choices=sorted(FIXED_STRATEGIES), default="noise_momentum")
+    ap.add_argument("--allow-short", action="store_true")
+    ap.add_argument("--costs", choices=["fixed", "dynamic"], default="dynamic")
+    ap.add_argument("--from-day", type=int, default=120)
+    ap.add_argument("--out")
+    a = ap.parse_args(argv)
+    n_trials = trials_total() if a.csv_dir else 1
+    costs = DYNAMIC if a.costs == "dynamic" else CostModel()
+    report = {}
+    for i, sym in enumerate(a.symbols.split(",")):
+        bars = (load_csv(os.path.join(a.csv_dir, f"{sym}.csv"), sym) if a.csv_dir
+                else synthetic(a.synthetic, symbol=sym, seed=i))
+        report[sym] = {"costs": a.costs, **evaluate(bars, a.strategy, a.allow_short, costs, a.from_day,
+                                                     n_trials=n_trials)}
+    text = json.dumps(report, indent=1, default=str)
+    if a.out:
+        with open(a.out, "w") as f:
+            f.write(text)
+    print(text)
+    step = os.environ.get("GITHUB_STEP_SUMMARY")
+    if step:
+        with open(step, "a", encoding="utf-8") as f:
+            f.write(f"### {a.strategy} short={a.allow_short} costs={a.costs}\n\n")
+            f.write("| symbol | verdict | trades | return | sharpe | dsr | PF | avg R |\n|---|---|---|---|---|---|---|---|\n")
+            for sym, r in report.items():
+                s = r.get("summary") or {}
+                f.write(f"| {sym} | {r['verdict']} | {s.get('trades')} | {s.get('total_return')} | "
+                        f"{s.get('sharpe')} | {s.get('dsr')} | {s.get('profit_factor')} | {s.get('avg_r')} |\n")
+    return report
+
+
+if __name__ == "__main__":
+    main()

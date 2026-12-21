@@ -1,0 +1,35 @@
+name: Team deploy
+# Deploys team/ to Cloudflare after it lands on main. team/ is protected: it reaches main only
+# through the owner's /merge after peer review. Runs only if the owner added the repository
+# secret CLOUDFLARE_API_TOKEN (Workers Scripts: Edit); otherwise it skips.
+on:
+  push:
+    branches: [main]
+    paths: ["team/**"]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: team-deploy
+  cancel-in-progress: false
+jobs:
+  deploy:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node --test tests/team/team.test.mjs
+      - name: Deploy if the owner added CLOUDFLARE_API_TOKEN
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then
+            echo "CLOUDFLARE_API_TOKEN is not set: deploy skipped (deploy from a Claude session instead)." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          npx --yes wrangler@4 deploy --config team/wrangler.jsonc

@@ -1,0 +1,15 @@
+{
+  // Deployed shape of the my-ai-team Worker. Secrets (bot tokens, API keys, OWNER_TELEGRAM_ID,
+  // GITHUB_TOKEN, TG_WEBHOOK_SECRET, ADMIN_TOKEN) live only in Cloudflare and survive deploys.
+  "name": "my-ai-team",
+  "main": "worker.js",
+  "compatibility_date": "2026-11-01",
+  "account_id": "c74e37d8c845521a676dd7ae10974a91",
+  "workers_dev": true,
+  "observability": { "enabled": true },
+  "ai": { "binding": "AI" },
+  "d1_databases": [{ "binding": "DB", "database_name": "my-ai-team", "database_id": "69d826ce-8a1d-4bf2-b84c-16191a30166d" }],
+  "durable_objects": { "bindings": [{ "name": "TEAM", "class_name": "TeamDO" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["TeamDO"] }],
+  "vars": { "PUBLIC_BASE": "https://my-ai-team.m-j-d-22002233.workers.dev" }
+}

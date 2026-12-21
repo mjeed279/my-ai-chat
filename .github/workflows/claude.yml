@@ -1,0 +1,42 @@
+name: Claude (owner subscription)
+# Official Claude Code GitHub Action, authenticated with the owner's Claude subscription
+# (CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`), not a paid API key.
+# Only comments written by the owner's account (id 206410576) can start it, so nobody else
+# can spend the subscription from this public repository. MY-AI TEAM posts its @claude
+# requests through the owner's token, so they qualify.
+on:
+  issue_comment:
+    types: [created]
+  pull_request_review_comment:
+    types: [created]
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  id-token: write
+  actions: read
+concurrency:
+  group: claude-${{ github.event.issue.number || github.event.pull_request.number }}
+  cancel-in-progress: false
+jobs:
+  claude:
+    if: contains(github.event.comment.body, '@claude') && github.event.comment.user.id == 206410576
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Require the subscription token
+        env:
+          T: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          N: ${{ github.event.issue.number || github.event.pull_request.number }}
+        run: |
+          if [ -z "$T" ]; then
+            gh api "repos/$GITHUB_REPOSITORY/issues/$N/comments" -f body="Claude encountered an error: CLAUDE_CODE_OAUTH_TOKEN غير مضاف في أسرار المستودع (Settings → Secrets → Actions)."
+            exit 1
+          fi
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

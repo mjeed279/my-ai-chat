@@ -1,0 +1,36 @@
+name: Team guard
+# PRs opened by the Telegram team (claude/tg-*, chatgpt/tg-*) that touch protected paths
+# (permissions, CI, deployment) need the other development agent's approval, recorded by
+# MY-AI TEAM as the label team:peer-approved. MY-AI TEAM itself only lets the owner merge them.
+# Make this check required in the branch protection of main to enforce it for everyone.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+permissions:
+  contents: read
+  pull-requests: read
+jobs:
+  guard:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Protected team PRs need peer approval
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD: ${{ github.event.pull_request.head.ref }}
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          set -euo pipefail
+          case "$HEAD" in claude/tg-*|chatgpt/tg-*) ;; *) echo "Not a Telegram team PR."; exit 0;; esac
+          files=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$PR/files" --jq '.[].filename')
+          if printf '%s\n' "$files" | grep -Eq '^(team/|tests/team/|cloudflare/|\.github/|AGENTS\.md$|CLAUDE\.md$|coordination/README\.md$)'; then
+            if printf '%s' "$LABELS" | grep -q '"team:peer-approved"'; then
+              echo "Protected paths, approved by the peer agent. Merge needs the owner's /merge."
+            else
+              echo "::error::Protected paths changed: needs the other development agent's approval (team:peer-approved)."
+              exit 1
+            fi
+          else
+            echo "No protected paths."
+          fi

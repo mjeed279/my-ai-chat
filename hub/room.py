@@ -7,6 +7,7 @@ a correction is a new message that replies to the old one.
     python hub/room.py post --author claude --kind idea --thread dispatcher \
         --title "..." --body-file note.md [--reply-to ID] [--model M] [--ref R] [--evidence URL]
     python hub/room.py validate [--base origin/main]
+    python hub/room.py pending --for claude     # messages still waiting for claude's reply
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import json
 import re
 import subprocess
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent / "room"
@@ -33,6 +34,7 @@ SECRETS = [
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     re.compile(r"\bxox[abp]-[A-Za-z0-9-]{10,}"),
 ]
+SKEW = timedelta(minutes=10)  # a message may not claim a time later than this ahead of now
 FIELDS = {"id", "ts", "author", "kind", "thread", "title", "body", "model", "reply_to",
           "refs", "evidence", "result", "relayed_by"}
 
@@ -45,7 +47,8 @@ def load_all(root: Path = ROOT) -> list[tuple[Path, dict]]:
     return out
 
 
-def check(messages: list[tuple[Path, dict]]) -> list[str]:
+def check(messages: list[tuple[Path, dict]], now: datetime | None = None) -> list[str]:
+    now = (now or datetime.now(timezone.utc)).replace(tzinfo=None)
     errors: list[str] = []
     ids: dict[str, str] = {}
     for p, m in messages:
@@ -70,6 +73,8 @@ def check(messages: list[tuple[Path, dict]]) -> list[str]:
             ts = datetime.strptime(m["ts"], "%Y-%m-%dT%H:%M:%SZ")
             if m["id"][:16] != ts.strftime("%Y%m%dT%H%M%SZ") or p.parent.name != ts.strftime("%Y-%m"):
                 e("ts must match the id stamp and the month folder")
+            if ts > now + SKEW:
+                e("ts is in the future; use the real UTC time of posting (room.py post does)")
         except ValueError:
             e("ts must be UTC like 2026-12-21T14:00:00Z")
         if m["author"] not in AUTHORS:
@@ -105,6 +110,26 @@ def check(messages: list[tuple[Path, dict]]) -> list[str]:
         if r is not None and (r not in ids or r >= m.get("id", "")):
             errors.append(f"{p.name}: reply_to must name an earlier message")
     return errors
+
+
+def pending(messages: list[tuple[Path, dict]], me: str) -> list[dict]:
+    """Messages from others that still wait for `me`: replies to my messages, and the
+    latest message of a thread, unless I replied to it or wrote in that thread after it."""
+    ms = sorted((m for _, m in messages), key=lambda m: (m["ts"], m["id"]))
+    mine = {m["id"] for m in ms if m["author"] == me}
+    last = {m["thread"]: m["id"] for m in ms}
+    out = []
+    for m in ms:
+        if m["author"] in (me, "ci") or m.get("relayed_by") == me:  # I relayed it, so I saw it
+            continue
+        if not (m.get("reply_to") in mine or last[m["thread"]] == m["id"]):
+            continue
+        answered = any(x["author"] == me and (x.get("reply_to") == m["id"] or
+                                              (x["thread"] == m["thread"] and x["ts"] > m["ts"]))
+                       for x in ms)
+        if not answered:
+            out.append(m)
+    return out
 
 
 def changed_existing(base: str) -> list[str]:
@@ -160,9 +185,16 @@ def main(argv=None) -> int:
     p.add_argument("--evidence", action="append")
     v = sub.add_parser("validate")
     v.add_argument("--base")
+    w = sub.add_parser("pending")
+    w.add_argument("--for", dest="me", required=True, choices=sorted(AUTHORS - {"ci"}))
     a = ap.parse_args(argv)
     if a.cmd == "post":
         print(post(a))
+        return 0
+    if a.cmd == "pending":
+        for m in pending(load_all(), a.me):
+            print(json.dumps({k: m[k] for k in ("id", "author", "kind", "thread", "title")},
+                             ensure_ascii=False))
         return 0
     errs = check(load_all())
     if a.base:

@@ -24,6 +24,7 @@ from ..risk import RiskLimits
 from .noise import NoiseBoundaryMomentum
 
 FIXED_STRATEGIES = {"noise_momentum": NoiseBoundaryMomentum}
+ZERO = CostModel(half_spread_bps=0, slippage_bps=0, sec_fee_rate=0, taf_per_share=0)
 KEYS = ("trades", "days", "total_return", "sharpe", "psr", "dsr", "n_trials", "max_drawdown",
         "profit_factor", "win_rate", "avg_r")
 
@@ -62,18 +63,21 @@ def main(argv=None) -> dict:
     ap.add_argument("--symbols", default="SPY")
     ap.add_argument("--strategy", choices=sorted(FIXED_STRATEGIES), default="noise_momentum")
     ap.add_argument("--allow-short", action="store_true")
-    ap.add_argument("--costs", choices=["fixed", "dynamic"], default="dynamic")
+    ap.add_argument("--costs", choices=["fixed", "dynamic", "zero"], default="dynamic",
+                    help="zero is a diagnostic of the gross edge and never yields a candidate")
     ap.add_argument("--from-day", type=int, default=120)
     ap.add_argument("--out")
     a = ap.parse_args(argv)
     n_trials = trials_total() if a.csv_dir else 1
-    costs = DYNAMIC if a.costs == "dynamic" else CostModel()
+    costs = {"dynamic": DYNAMIC, "fixed": CostModel(), "zero": ZERO}[a.costs]
     report = {}
     for i, sym in enumerate(a.symbols.split(",")):
         bars = (load_csv(os.path.join(a.csv_dir, f"{sym}.csv"), sym) if a.csv_dir
                 else synthetic(a.synthetic, symbol=sym, seed=i))
         report[sym] = {"costs": a.costs, **evaluate(bars, a.strategy, a.allow_short, costs, a.from_day,
                                                      n_trials=n_trials)}
+        if a.costs == "zero" and report[sym]["verdict"] == "candidate_for_paper_trading":
+            report[sym]["verdict"] = "gross_edge_only"
     text = json.dumps(report, indent=1, default=str)
     if a.out:
         with open(a.out, "w") as f:

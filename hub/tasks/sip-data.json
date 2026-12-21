@@ -1,0 +1,9 @@
+{
+  "id": "sip-data",
+  "title": "Selectable bar feed (iex or sip; SIP history older than 15 minutes), IEX-vs-SIP comparison, zero-cost diagnostic row in the evaluator, and re-judging ORB and noise_momentum on SIP bars",
+  "kind": "code",
+  "tier": "strong",
+  "prefer": "claude",
+  "files": ["trading/alpaca_data.py", "trading/fetch.py", "trading/compare_feeds.py", "trading/strategies/evaluate.py", ".github/workflows/strategy-eval.yml", ".github/workflows/trading-research.yml", "trading/trials.json", "tests/trading/test_feeds.py"],
+  "max_attempts": 3
+}

@@ -11,6 +11,11 @@ on:
       start:
         description: First day (YYYY-MM-DD)
         default: '2024-01-01'
+      feed:
+        description: Bar feed (sip = consolidated tape, also compared with iex)
+        type: choice
+        options: [sip, iex]
+        default: sip
 permissions:
   contents: read
 jobs:
@@ -23,6 +28,7 @@ jobs:
       STRATEGY: ${{ inputs.strategy }}
       SYMBOLS: ${{ inputs.symbols }}
       START: ${{ inputs.start }}
+      FEED: ${{ inputs.feed }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -35,12 +41,18 @@ jobs:
           # Reports presence only, never values.
           case "$ALPACA_PAPER_KEY_ID" in PK*) ;; *) echo "::error::ALPACA_PAPER_KEY_ID missing or not a paper key (PK...)"; exit 1;; esac
           [ -n "$ALPACA_PAPER_SECRET" ] || { echo "::error::ALPACA_PAPER_SECRET missing"; exit 1; }
-      - name: Download free IEX minute bars (not committed)
-        run: python -m trading.fetch --symbols "$SYMBOLS" --start "$START" --end "$(date -u -d yesterday +%F)" --out data/cache
-      - name: Evaluate (dynamic costs decide the verdict; fixed costs shown for sensitivity)
+      - name: Download minute bars (not committed)
+        run: python -m trading.fetch --feed "$FEED" --symbols "$SYMBOLS" --start "$START" --end "$(date -u -d yesterday +%F)" --out data/cache
+      - name: Compare IEX with SIP (evidence only)
+        if: inputs.feed == 'sip'
+        continue-on-error: true
+        run: |
+          python -m trading.fetch --feed iex --symbols "$SYMBOLS" --start "$START" --end "$(date -u -d yesterday +%F)" --out data/iex
+          python -m trading.compare_feeds --iex-dir data/iex --sip-dir data/cache --symbols "$SYMBOLS" | tee feeds.json
+      - name: Evaluate (dynamic costs decide; fixed for sensitivity; zero = gross edge, diagnostic only)
         run: |
           set -e
-          for costs in dynamic fixed; do
+          for costs in dynamic fixed zero; do
             python -m trading.strategies.evaluate --csv-dir data/cache --symbols "$SYMBOLS" --strategy "$STRATEGY" --costs $costs --out long-$costs.json
             python -m trading.strategies.evaluate --csv-dir data/cache --symbols "$SYMBOLS" --strategy "$STRATEGY" --costs $costs --allow-short --out longshort-$costs.json
           done

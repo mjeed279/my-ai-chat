@@ -5,10 +5,28 @@
       "date": "2026-12-21",
       "strategy": "orb (OpeningRangeBreakout, long only)",
       "configs": 12,
-      "symbols": ["SPY", "QQQ", "IWM"],
+      "symbols": [
+        "SPY",
+        "QQQ",
+        "IWM"
+      ],
       "period": "2024-01-01..2026-12-20",
       "result": "no_edge_after_costs",
       "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/50823428272"
+    },
+    {
+      "date": "2026-12-21",
+      "strategy": "noise_momentum (NoiseBoundaryMomentum: lookback 14, checks every 30 min, VWAP trail; fixed before testing)",
+      "configs": 2,
+      "symbols": [
+        "SPY",
+        "QQQ",
+        "IWM"
+      ],
+      "period": "2024-01-01..2026-12-20, entries from session 120",
+      "note": "2 configs = long only and long/short. No parameter search.",
+      "result": "pending",
+      "evidence": "pending"
     }
   ]
 }

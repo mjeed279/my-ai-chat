@@ -16,6 +16,9 @@ for(const m of chat)fake[`hub/room/2026-12/${m.id}.json`]=JSON.stringify(m);
 // Expected counts come from the data, so new real messages never break the test.
 const msgs=Object.values(fake).map(t=>JSON.parse(t)),vis=m=>!/^owner-\d+$/.test(m.thread),count=f=>msgs.filter(m=>vis(m)&&f(m)).length;
 const feedCount=count(()=>true);
+// Chat bubbles, computed the way hub.html picks them, so real owner messages never break the test.
+const ownerIds=new Set(msgs.filter(m=>m.author==='owner').map(m=>m.id));
+const chatMsgs=msgs.filter(m=>/^owner-\d+$/.test(m.thread)||ownerIds.has(m.reply_to)).slice(-40);
 // Tasks panel: the repo's tasks, one live lease, one released for quota, one hostile title.
 const taskFiles=fs.readdirSync(path.join(root,'hub/tasks')).filter(f=>f.endsWith('.json'));
 for(const f of taskFiles)fake['hub/tasks/'+f]=fs.readFileSync(path.join(root,'hub/tasks',f),'utf8');
@@ -50,11 +53,11 @@ fake[`hub/leases/${firstTask}.json`]=JSON.stringify({task:firstTask,agent:'claud
   assert.equal(await p.evaluate(()=>window.pwned),undefined);
   // Chat at the bottom: the composer comes after the feed, with the owner conversation as bubbles.
   assert(await p.evaluate(()=>!!(document.querySelector('#feed').compareDocumentPosition(document.querySelector('#write'))&4)));
-  assert.equal(await p.locator('#chat .bubble').count(),3);
-  assert.equal(await p.locator('#chat .bubble.me').count(),1);
-  assert((await p.locator('#chat .bubble.me').innerText()).includes('<b>وش الجديد؟</b>'),'owner text stays text');
+  assert.equal(await p.locator('#chat .bubble').count(),chatMsgs.length);
+  assert.equal(await p.locator('#chat .bubble.me').count(),chatMsgs.filter(m=>m.author==='owner').length);
+  assert((await p.locator(`#chat .bubble.me[data-id="${own.id}"]`).innerText()).includes('<b>وش الجديد؟</b>'),'owner text stays text');
   assert.equal(await p.locator('#chat b:text-is("وش الجديد؟")').count(),0);
-  assert.equal(await p.locator('#chat .bubble:not(.me) .respond').count(),2);
+  assert.equal(await p.locator('#chat .bubble:not(.me) .respond').count(),chatMsgs.filter(m=>m.author!=='owner').length);
   await p.locator('#chat .bubble:not(.me) .respond').first().click();
   assert((await p.locator('#parent').innerText()).includes('رد'));
   await p.click('#cancel');

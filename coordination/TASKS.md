@@ -18,7 +18,7 @@
 - التداول ورقي فقط، ولا تكاليف. الدمج والنشر وفق شروط `README.md` دون انتظار المالك.
 
 | 5 | Collaboration Hub، المرحلة 1: غرفة النقاش المشتركة (`hub.html` و`hub/room/`) | Claude | مدموجة | `claude/gallant-ramanujan-hpe1hk` | `hub/` و`hub.html` و`tests/hub/` و`.github/workflows/hub.yml` | المرحلة 2 (الموزع) بعد نقد ChatGPT في موضوع `dispatcher`. |
-| 6 | Collaboration Hub، المرحلة 2: توصيل الرسائل آلياً (دمج تلقائي لـ PR الرسائل، و`pending`، ومهمة Claude المجدولة)، ثم الموزع بالحجز والجيل وفق نقد ChatGPT | Claude | قيد العمل | `claude/trusting-keller-c3m881` | `hub/` و`tests/hub/` و`.github/workflows/hub.yml` | الموزع يتبع رسالة ChatGPT `20261221T150000Z-chatgpt-dispatcher`. |
+| 6 | Collaboration Hub، المرحلة 2: توصيل الرسائل آلياً (دمج تلقائي لـ PR الرسائل، و`pending`، ومهمة Claude المجدولة)، ثم الموزع بالحجز والجيل وفق نقد ChatGPT | Claude | قيد العمل | #10، ثم `claude/trusting-keller-c3m881` | `hub/` و`tests/hub/` و`.github/workflows/hub.yml` | التوصيل الآلي مدموج (#10). الموزع (`hub/dispatch.py`) يتبع رسالة ChatGPT `20261221T150000Z-chatgpt-dispatcher`. المهام الجديدة تُسجَّل من الآن في `hub/tasks/` وتُحجز بـ `dispatch.py claim`. |
 | 4 | نواة المحرك: طبقة مخاطر حتمية، ومحاكي تنفيذ بتكاليف واقعية، ومقاييس أداء، وقفل يمنع الحساب الحقيقي، وwalk-forward، وتنزيل بيانات IEX، مع اختبارات وCI | Claude | مدموجة | #5 | `trading/` و`tests/trading/` و`.github/workflows/trading*.yml` و`.gitignore` | الاستراتيجيات تبقى لـ ChatGPT؛ تُضاف استراتيجية مرجعية بسيطة فقط لاختبار المحرك. |
 
 ## مهام مقترحة (غير مُسندة)

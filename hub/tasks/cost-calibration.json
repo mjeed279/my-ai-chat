@@ -1,0 +1,9 @@
+{
+  "id": "cost-calibration",
+  "title": "Set DYNAMIC cost parameters from the IEX quote calibration of research run 50848288922, with the evidence recorded next to them",
+  "kind": "code",
+  "tier": "light",
+  "prefer": "claude",
+  "files": ["trading/costs.py", "tests/trading/test_costs_dynamic.py"],
+  "max_attempts": 3
+}

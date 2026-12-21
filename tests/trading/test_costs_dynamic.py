@@ -49,6 +49,13 @@ class Model(unittest.TestCase):
         self.assertEqual(c.cost_bps(b(110, 90)), 30)
 
 
+    def test_calibrated_spread_term_on_a_wide_minute(self):
+        # a 9 bps previous-minute range (about p90 in the calibration) -> about 3 bps half-spread
+        self.assertAlmostEqual(DYNAMIC.cost_bps(b(100.045, 99.955), 0) - DYNAMIC.slippage_bps, 0.33 * 9, places=6)
+        # a calm 2.6 bps minute (p50) stays on the 1 bp floor
+        self.assertEqual(DYNAMIC.cost_bps(b(100.013, 99.987), 0), CostModel().cost_bps(None, 0))
+
+
 class Engine(unittest.TestCase):
     def test_uses_previous_bar_not_the_fill_bar(self):
         c = CostModel(spread_range_frac=0.5, slippage_bps=0, sec_fee_rate=0, taf_per_share=0)

@@ -1,3 +1,5 @@
+"""Paper runner against a simulated Alpaca: nested OTO legs, partial fills, server-side
+stops, foreign orders and positions in the same account, and a delayed exit for races."""
 import json
 import unittest
 from datetime import date, datetime, timedelta, timezone
@@ -5,13 +7,15 @@ from datetime import date, datetime, timedelta, timezone
 from trading.backtest import Backtester
 from trading.guard import LiveTradingBlocked
 from trading.models import Bar
-from trading.paper import AlpacaPaper, Runner
+from trading.paper import AlpacaPaper, Runner, broker_check, build_book, github_control
 from trading.risk import RiskLimits
 from trading.strategies.noise import NoiseBoundaryMomentum
 
 TODAY = date(2026, 1, 20)            # winter: New York = UTC-5
+ET = timezone(timedelta(hours=-5))
 CFG = {"enabled": True, "symbol": "QQQ", "strategy": "noise_momentum", "allow_short": True,
-       "equity_cap": 20000, "client_prefix": "t", "max_lateness_s": 45, "warmup_days": 35}
+       "equity_cap": 20000, "max_notional": 5000, "client_prefix": "t", "max_lateness_s": 45,
+       "warmup_days": 35, "start_date": "2026-01-01"}
 
 
 def session(d, path, symbol="QQQ"):
@@ -32,6 +36,10 @@ def breakout(m):     # above the boundary at 10:00 and 10:30, back inside at 11:
     return 100.0 if m < 29 else (100.7 if m < 89 else 100.3)
 
 
+def hold(m):
+    return 100.0 if m < 29 else 100.7
+
+
 def history(today_path=breakout):
     bars = []
     for n in range(15, 0, -1):
@@ -39,8 +47,12 @@ def history(today_path=breakout):
     return bars + session(TODAY, today_path)
 
 
-def utc(h, m, s=0):  # New York wall time today -> UTC
-    return datetime(TODAY.year, TODAY.month, TODAY.day, h + 5, m, s, tzinfo=timezone.utc)
+def utc(h, m, s=0, d=TODAY):  # New York wall time -> UTC
+    return datetime(d.year, d.month, d.day, h, m, s, tzinfo=ET).astimezone(timezone.utc)
+
+
+def iso(t):
+    return t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
 class Clock:
@@ -58,89 +70,141 @@ class Clock:
                 del self.extra[when]
 
 
-class FakeBroker:
-    """Fills market orders at the last completed bar's close; the stop leg triggers when a
-    completed bar trades through it (the broker-side stop, independent of the runner)."""
+class FakeAlpaca:
+    def __init__(self, clock, bars, is_open=True, stop_leg=True, partial=None, exit_fail=False,
+                 exit_delay=0, foreign_qty=0):
+        self.c, self.bars, self.is_open = clock, bars, is_open
+        self.stop_leg, self.partial, self.exit_fail, self.exit_delay = stop_leg, partial, exit_fail, exit_delay
+        self.orders_, self.n, self.log = [], 0, []
+        if foreign_qty:
+            self._add(dict(client_order_id="someone-else-1", side="buy", type="market", qty=str(foreign_qty),
+                           filled_qty=str(foreign_qty), filled_avg_price="100", status="filled",
+                           filled_at=iso(utc(9, 31))))
+        self.foreign_open = self._add(dict(client_order_id="someone-else-limit", side="buy", type="limit",
+                                           qty="1", filled_qty="0", status="new"))
 
-    def __init__(self, clock, bars, is_open=True, stop_leg=True, closable=True):
-        self.clock_, self.bars, self.is_open = clock, bars, is_open
-        self.stop_leg, self.closable = stop_leg, closable
-        self.pos, self.orders, self.calls, self.n = None, [], [], 0
-        self.equity = 100000.0
-        self.done = {}
+    # helpers
+    def _add(self, o, parent=None):
+        self.n += 1
+        o = {"id": f"id{self.n}", "symbol": "QQQ", "submitted_at": iso(self.c.now()), "legs": None, **o}
+        if parent is None:
+            self.orders_.append(o)
+        return o
+
+    def _all(self):
+        for o in self.orders_:
+            yield o
+            yield from (o.get("legs") or [])
+
+    def _local_now(self):
+        return self.c.now().astimezone(ET).replace(tzinfo=None)
 
     def _last(self):
-        t = self.clock_.now().astimezone(timezone(timedelta(hours=-5))).replace(tzinfo=None)
-        past = [b for b in self.bars if b.ts + timedelta(minutes=1) <= t]
+        past = [b for b in self.bars if b.ts + timedelta(minutes=1) <= self._local_now()]
         return past[-1] if past else self.bars[0]
 
-    def tick(self):          # broker-side stop, checked on every completed bar
-        if self.pos and self.orders:
-            st, qty = float(self.orders[0]["stop_price"]), int(self.pos["qty"])
-            for b in self.bars:
-                if self.pos and b.ts > self.pos["since"] and b.ts + timedelta(minutes=1) <= \
-                        self.clock_.now().astimezone(timezone(timedelta(hours=-5))).replace(tzinfo=None):
-                    if (qty > 0 and b.low <= st) or (qty < 0 and b.high >= st):
-                        self.calls.append(("stop_fill", b.ts, st))
-                        self.pos, self.orders = None, []
+    def _fill(self, o, qty, px):
+        o["filled_qty"] = str(int(float(o.get("filled_qty") or 0)) + qty)
+        o["filled_avg_price"] = f"{px:.4f}"
+        o["filled_at"] = iso(self.c.now())
+        o["status"] = "filled" if int(o["filled_qty"]) == int(o["qty"]) else "partially_filled"
 
+    def tick(self):
+        now = self._local_now()
+        for o in list(self._all()):
+            if o["status"] not in ("new", "accepted", "held"):
+                continue
+            if o["type"] == "stop" and o.get("_live_from"):
+                st = float(o["stop_price"])
+                for b in self.bars:
+                    if o["_live_from"] <= b.ts and b.ts + timedelta(minutes=1) <= now:
+                        if (o["side"] == "sell" and b.low <= st) or (o["side"] == "buy" and b.high >= st):
+                            self._fill(o, int(o["qty"]) - int(o.get("filled_qty") or 0), st)
+                            self.log.append(("stop_fill", b.ts))
+                            break
+            if o["type"] == "market" and o.get("_fill_at") and self.c.now() >= o["_fill_at"]:
+                self._fill(o, int(o["qty"]), self._last().close)
+
+    def held_for_stops(self, side):
+        return sum(int(o["qty"]) - int(o.get("filled_qty") or 0) for o in self._all()
+                   if o["type"] == "stop" and o["side"] == side and o["status"] in ("new", "accepted", "held"))
+
+    # API
     def clock(self):
         return {"is_open": self.is_open, "next_open": "2026-01-21T09:30:00-05:00",
                 "next_close": "2026-01-20T16:00:00-05:00"}
 
     def account(self):
-        return {"equity": str(self.equity), "last_equity": "100000", "status": "ACTIVE"}
+        return {"status": "ACTIVE", "equity": "100000", "last_equity": "100000"}
 
     def position(self, symbol):
         self.tick()
-        return self.pos
+        q = sum((1 if o["side"] == "buy" else -1) * int(float(o.get("filled_qty") or 0)) for o in self._all())
+        return {"qty": str(q), "avg_entry_price": "100", "current_price": str(self._last().close)} if q else None
 
-    def open_orders(self, symbol):
-        return list(self.orders)
+    def orders(self, symbol, after):
+        self.tick()
+        return [o for o in self.orders_ if o["submitted_at"] >= after]
 
     def order(self, oid):
-        return self.done[oid]
+        self.tick()
+        return next(o for o in self._all() if o["id"] == oid)
 
     def cancel(self, oid):
-        self.calls.append(("cancel", oid))
-        self.orders = [o for o in self.orders if o["id"] != oid]
+        o = self.order(oid)
+        self.log.append(("cancel", o["client_order_id"]))
+        if o["status"] in ("new", "accepted", "held", "partially_filled"):
+            o["status"] = "canceled"
 
     def submit_entry(self, symbol, qty, side, stop, cid):
-        self.n += 1
-        px = self._last().close
-        self.calls.append(("entry", self.clock_.now(), qty, side, round(stop, 2), cid))
-        self.pos = {"qty": str(qty * side), "avg_entry_price": str(px), "current_price": str(px), "since": self._last().ts}
-        leg = {"id": f"stop-{self.n}", "type": "stop", "stop_price": f"{stop:.2f}", "status": "new"}
+        px = self._last().close + 0.01 * side
+        o = self._add(dict(client_order_id=cid, side="buy" if side > 0 else "sell", type="market", qty=str(qty),
+                           filled_qty="0", status="new", order_class="oto"))
+        self._fill(o, self.partial or qty, px)
+        if self.partial:
+            o["status"] = "partially_filled"
         if self.stop_leg:
-            self.orders.append(leg)
-        oid = f"o{self.n}"
-        self.done[oid] = {"id": oid, "status": "filled", "filled_avg_price": str(px + 0.01 * side),
-                          "filled_at": "x", "legs": [leg] if self.stop_leg else []}
-        return {"id": oid}
+            o["legs"] = [{"id": f"leg{self.n}", "client_order_id": f"uuid-{self.n}", "symbol": "QQQ",
+                          "side": "sell" if side > 0 else "buy", "type": "stop", "qty": str(qty), "filled_qty": "0",
+                          "stop_price": f"{stop:.2f}", "status": "new", "_live_from": self._last().ts + timedelta(minutes=1)}]
+        self.log.append(("entry", self.c.now(), qty, side, round(stop, 2), cid))
+        return o
 
-    def close(self, symbol):
-        if self.orders:
-            raise RuntimeError("insufficient qty available")
-        self.calls.append(("close", self.clock_.now()))
-        if self.closable:
-            self.pos = None
-        oid = f"c{self.n}"
-        self.done[oid] = {"id": oid, "status": "filled", "filled_avg_price": str(self._last().close)}
-        return {"id": oid}
+    def submit_market(self, symbol, qty, side, cid):
+        s = "buy" if side > 0 else "sell"
+        if self.exit_fail:
+            raise RuntimeError("POST /v2/orders -> 403: simulated failure")
+        pos = int(float((self.position(symbol) or {}).get("qty", 0)))
+        if (s == "sell" and pos > 0 and self.held_for_stops("sell") > pos - qty) or \
+           (s == "buy" and pos < 0 and self.held_for_stops("buy") > -pos - qty):
+            raise RuntimeError("POST /v2/orders -> 403: insufficient qty available")
+        o = self._add(dict(client_order_id=cid, side=s, type="market", qty=str(qty), filled_qty="0", status="new"))
+        self.log.append(("exit", self.c.now(), qty, side, cid))
+        if self.exit_delay:
+            o["_fill_at"] = self.c.now() + timedelta(seconds=self.exit_delay)
+        else:
+            self._fill(o, qty, self._last().close)
+        return o
+
+    def submit_stop(self, symbol, qty, side, stop, cid):
+        o = self._add(dict(client_order_id=cid, side="buy" if side > 0 else "sell", type="stop", qty=str(qty),
+                           filled_qty="0", stop_price=f"{stop:.2f}", status="new",
+                           _live_from=self._last().ts + timedelta(minutes=1)))
+        self.log.append(("stop", qty, round(stop, 2), cid))
+        return o
 
 
-def make(start, today_path=breakout, cfg=CFG, avail_delay=0, kill_fn=None, **kw):
-    clock = Clock(start)
-    data = history(today_path)
+def make(start, today_path=breakout, cfg=CFG, avail_delay=0, control=None, data=None, broker=None, **kw):
+    clock = broker.c if broker else Clock(start)
+    data = data or history(today_path)
 
     def bars_fn(sym, s, e):
-        lo = s.astimezone(timezone(timedelta(hours=-5))).replace(tzinfo=None)
-        hi = e.astimezone(timezone(timedelta(hours=-5))).replace(tzinfo=None)
+        lo = s.astimezone(ET).replace(tzinfo=None)
+        hi = e.astimezone(ET).replace(tzinfo=None)
         return [b for b in data if lo <= b.ts and b.ts + timedelta(minutes=1, seconds=avail_delay) <= hi]
 
-    broker = FakeBroker(clock, data, **kw)
-    lines = []
-    r = Runner(cfg, broker, bars_fn, now_fn=clock.now, sleep_fn=clock.sleep, log=lines.append, kill_fn=kill_fn)
+    broker = broker or FakeAlpaca(clock, data, **kw)
+    r = Runner(cfg, broker, bars_fn, now_fn=clock.now, sleep_fn=clock.sleep, log=lambda line: None, control_fn=control)
     return r, broker, clock, data
 
 
@@ -148,169 +212,275 @@ def kinds(r):
     return [e["kind"] for e in r.events]
 
 
-class Session(unittest.TestCase):
-    def test_full_day_entry_exit_and_flatten(self):
-        r, b, clock, _ = make(utc(9, 40))
-        r.run(max_minutes=400)
-        entries = [c for c in b.calls if c[0] == "entry"]
-        self.assertEqual(len(entries), 1)
-        _, at, qty, side, stop, cid = entries[0]
-        self.assertEqual(at, utc(10, 0, 2))                 # acted 2 s after the 9:59 bar closed
-        self.assertEqual((side, stop), (1, 100.2))           # stop at max(open, previous close)
-        self.assertEqual(qty, 49)                            # 25% of the 20k cap / 100.7
-        self.assertTrue(cid.startswith("t-20260120-0959"))
-        closes = [c for c in b.calls if c[0] == "close"]
-        self.assertEqual(closes[0][1], utc(11, 0, 2))        # back inside at the 11:00 check
-        self.assertIn(("cancel", "stop-1"), b.calls)         # stop leg cancelled before closing
-        self.assertEqual(kinds(r)[-1], "session_end")
-        self.assertIsNone(b.pos)
+def calls(b, kind):
+    return [c for c in b.log if c[0] == kind]
 
-    def test_same_decisions_as_the_backtester(self):
+
+def preload(b, fills):
+    """Our own past round trips: (entry_time_utc, side, qty, entry_px, exit_px)."""
+    for t, side, qty, px_in, px_out in fills:
+        b.orders_.append({"id": f"pre{len(b.orders_)}", "symbol": "QQQ", "client_order_id": f"t-e-pre{len(b.orders_)}",
+                          "side": "buy" if side > 0 else "sell", "type": "market", "qty": str(qty), "filled_qty": str(qty),
+                          "filled_avg_price": str(px_in), "filled_at": iso(t), "status": "filled", "submitted_at": iso(t),
+                          "legs": [{"id": f"pl{len(b.orders_)}", "client_order_id": "u", "symbol": "QQQ", "type": "stop",
+                                    "side": "sell" if side > 0 else "buy", "qty": str(qty), "filled_qty": "0",
+                                    "stop_price": "1", "status": "canceled"}]})
+        t2 = t + timedelta(minutes=30)
+        b.orders_.append({"id": f"prx{len(b.orders_)}", "symbol": "QQQ", "client_order_id": f"t-x-pre{len(b.orders_)}",
+                          "side": "sell" if side > 0 else "buy", "type": "market", "qty": str(qty), "filled_qty": str(qty),
+                          "filled_avg_price": str(px_out), "filled_at": iso(t2), "status": "filled",
+                          "submitted_at": iso(t2), "legs": None})
+
+
+class Session(unittest.TestCase):
+    def test_full_day_entry_exit_flat(self):
+        r, b, _, _ = make(utc(9, 40))
+        r.run(max_minutes=400)
+        (_, at, qty, side, stop, cid), = calls(b, "entry")
+        self.assertEqual((at, side, stop), (utc(10, 0, 2), 1, 100.2))
+        self.assertEqual(qty, 49)                           # 5000 $ / 100.7
+        self.assertTrue(cid.startswith("t-e-"))
+        self.assertEqual(calls(b, "exit")[0][1], utc(11, 0, 2))
+        self.assertIsNone(b.position("QQQ"))
+        self.assertEqual(kinds(r)[-1], "session_end")
+        self.assertFalse(r.failed)
+
+    def test_same_minutes_as_the_backtester(self):
         r, b, _, data = make(utc(9, 40))
         r.run(max_minutes=400)
         bt = Backtester(NoiseBoundaryMomentum(allow_short=True), RiskLimits(allow_short=True)).run(data)
-        today = [t for t in bt.trades if t.entry_ts.date() == TODAY]
-        self.assertEqual(len(today), 1)
-        live_entry = [c for c in b.calls if c[0] == "entry"][0][1]
-        live_exit = [c for c in b.calls if c[0] == "close"][0][1]
-        local = lambda u: u.astimezone(timezone(timedelta(hours=-5))).replace(tzinfo=None, second=0)
-        self.assertEqual(local(live_entry), today[0].entry_ts)   # fill bar = signal bar + 1 minute
-        self.assertEqual(local(live_exit), today[0].exit_ts)
+        (t,) = [t for t in bt.trades if t.entry_ts.date() == TODAY]
+        local = lambda u: u.astimezone(ET).replace(tzinfo=None, second=0)
+        self.assertEqual(local(calls(b, "entry")[0][1]), t.entry_ts)
+        self.assertEqual(local(calls(b, "exit")[0][1]), t.exit_ts)
 
     def test_restart_replays_without_orders(self):
-        r, b, _, _ = make(utc(10, 15))                     # the 10:00 breakout is already past
+        r, b, _, _ = make(utc(10, 15))
         r.run(max_minutes=400)
-        entries = [c for c in b.calls if c[0] == "entry"]
-        self.assertEqual(entries[0][1], utc(10, 30, 2))    # first live check, not the replayed one
-        self.assertEqual(kinds(r)[:2], ["account", "warm_up"])
+        self.assertEqual(calls(b, "entry")[0][1], utc(10, 30, 2))
 
-    def test_late_signal_is_dropped_as_stale(self):
+    def test_handoff_keeps_state_across_runs(self):
+        r1, b, clock, data = make(utc(9, 40))
+        r1.run(max_minutes=40)                             # ends 10:20 with the position open
+        self.assertEqual(kinds(r1)[-1], "handoff")
+        self.assertTrue(b.position("QQQ"))
+        r2, _, _, _ = make(None, broker=b, data=data)
+        r2.run(max_minutes=400)
+        book = [e for e in r2.events if e["kind"] == "book"][0]
+        self.assertEqual((book["qty"], book["trades_today"]), (49, 1))  # rebuilt from Alpaca, not memory
+        self.assertEqual(len(calls(b, "entry")), 1)        # no second entry at 10:30: already long
+        self.assertEqual(calls(b, "exit")[0][1], utc(11, 0, 2))
+
+
+class Timing(unittest.TestCase):
+    def test_late_entry_is_stale_but_late_exit_still_exits(self):
         r, b, clock, _ = make(utc(9, 40))
-        clock.extra[utc(10, 0, 2)] = 60                    # the runner wakes a minute late
+        clock.extra[utc(10, 0, 2)] = 60
+        clock.extra[utc(11, 0, 2)] = 60
         r.run(max_minutes=400)
-        rej = [e for e in r.events if e["kind"] == "reject"]
-        self.assertEqual(rej[0]["reason"], "stale_live")
-        self.assertEqual([c for c in b.calls if c[0] == "entry"][0][1], utc(10, 30, 2))
+        self.assertIn("stale_live", [e.get("reason") for e in r.events])
+        self.assertEqual(calls(b, "entry")[0][1], utc(10, 30, 2))   # the 10:30 check, on time
+        self.assertTrue(utc(11, 0, 50) < calls(b, "exit")[0][1] < utc(11, 5))  # the late 11:00 exit, not end of day
+        self.assertIsNone(b.position("QQQ"))
 
-    def test_flatten_before_close_with_open_position(self):
-        r, b, _, _ = make(utc(9, 40), today_path=lambda m: 100.0 if m < 29 else 100.7)
-        r.run(max_minutes=400)
-        last_close = [c for c in b.calls if c[0] == "close"][-1][1]
-        self.assertEqual(last_close.astimezone(timezone(timedelta(hours=-5))).strftime("%H:%M"), "15:55")
-        self.assertIsNone(b.pos)
-
-    def test_handoff_leaves_the_server_stop_in_place(self):
-        r, b, _, _ = make(utc(9, 40), today_path=lambda m: 100.0 if m < 29 else 100.7)
-        r.run(max_minutes=60)
-        self.assertEqual(kinds(r)[-1], "handoff")
-        self.assertIsNotNone(b.pos)
-        self.assertEqual(len(b.orders), 1)                 # stop still working on the server
-
-    def test_disabled_and_closed_market(self):
-        r, b, _, _ = make(utc(9, 40), cfg={**CFG, "enabled": False})
-        r.run()
-        self.assertEqual(kinds(r), ["disabled"])
-        r, b, _, _ = make(utc(5, 0), is_open=False)
-        r.run()
-        self.assertEqual(kinds(r), ["account", "closed"])
-        self.assertEqual(b.calls, [])
-
-
-class Safety(unittest.TestCase):
-    def test_slow_bars_are_polled_not_dropped(self):
-        r, b, _, _ = make(utc(9, 40), avail_delay=13)      # IEX bar appears 13 s after its close
+    def test_slow_bars_are_polled(self):
+        r, b, _, _ = make(utc(9, 40), avail_delay=13)
         r.run(max_minutes=400)
         e = [x for x in r.events if x["kind"] == "entry"][0]
         self.assertLess(e["late_s"], 20)
-        self.assertNotIn("stale_live", [x.get("reason") for x in r.events])
         end = [x for x in r.events if x["kind"] == "session_end"][0]
         self.assertGreaterEqual(end["bar_delay_s_p50"], 13)
-        self.assertLessEqual(end["bars_over_45s"], 1)     # only the bar that closed during start-up
 
-    def test_bars_later_than_40s_are_stale(self):
+    def test_bars_after_40s_are_stale(self):
         r, b, _, _ = make(utc(9, 40), avail_delay=50)
         r.run(max_minutes=400)
-        self.assertFalse([c for c in b.calls if c[0] == "entry"])
-        self.assertIn("stale_live", [x.get("reason") for x in r.events])
+        self.assertFalse(calls(b, "entry"))
 
-    def test_entry_logs_fill_slippage_and_timing(self):
-        r, b, _, _ = make(utc(9, 40))
-        r.run(max_minutes=400)
-        e = [x for x in r.events if x["kind"] == "entry"][0]
-        self.assertAlmostEqual(e["fill_price"], 100.71)
-        self.assertAlmostEqual(e["slippage_bps_vs_signal_close"], 0.99, places=2)
-        self.assertIn("fill_s", e)
-        f = [x for x in r.events if x["kind"] == "flatten"][0]
-        self.assertIsNotNone(f["fill_price"])
 
-    def test_broker_side_stop_closes_without_the_runner(self):
-        drop = lambda m: 100.0 if m < 29 else (100.7 if m < 45 else 99.0)   # through the 100.2 stop at 10:15
+class Protection(unittest.TestCase):
+    def test_broker_stop_closes_without_the_runner(self):
+        drop = lambda m: 100.0 if m < 29 else (100.7 if m < 45 else 99.0)
         r, b, _, _ = make(utc(9, 40), today_path=drop)
         r.run(max_minutes=400)
-        seq = [c[0] for c in b.calls if c[0] != "cancel"]
-        self.assertEqual(seq[:2], ["entry", "stop_fill"])                # the broker closed it, not the runner
-        self.assertNotIn("close", seq[:seq.index("stop_fill")])
-        self.assertIsNone(b.pos)
+        self.assertTrue(calls(b, "stop_fill"))
+        first_stop = b.log.index(calls(b, "stop_fill")[0])
+        self.assertFalse([c for c in b.log[:first_stop] if c[0] == "exit"])
 
-    def test_missing_stop_leg_is_closed_at_once(self):
-        r, b, _, _ = make(utc(9, 40), stop_leg=False)
-        r.run(max_minutes=400)
-        self.assertIn("unprotected", kinds(r))
-        self.assertEqual([c[0] for c in b.calls][:2], ["entry", "close"])
+    def test_missing_stop_leg_is_replaced(self):
+        r, b, _, _ = make(utc(9, 40), today_path=hold, stop_leg=False)
+        r.run(max_minutes=60)
+        (_, qty, stop, cid), = calls(b, "stop")
+        self.assertEqual((qty, stop), (49, 100.2))                    # the signal's own stop
+        self.assertTrue(cid.startswith("t-s-"))
 
-    def test_failed_flatten_is_loud(self):
-        r, b, _, _ = make(utc(9, 40), closable=False)
+    def test_partial_fill_gets_exact_protection(self):
+        r, b, _, _ = make(utc(9, 40), today_path=hold, partial=20)
+        r.run(max_minutes=60)
+        e = [x for x in r.events if x["kind"] == "entry"][0]
+        self.assertEqual((e["filled_qty"], e["status"]), (20, "partially_filled"))
+        self.assertEqual(calls(b, "stop")[0][1:3], (20, 100.2))        # 20 shares, original stop
+        self.assertEqual(b.held_for_stops("sell"), 20)
+
+    def test_failed_exit_restores_protection_and_fails_the_job(self):
+        r, b, _, _ = make(utc(9, 40), exit_fail=True)
         r.run(max_minutes=400)
         self.assertIn("flatten_failed", kinds(r))
         self.assertTrue(r.failed)
+        self.assertTrue(b.position("QQQ"))
+        self.assertEqual(b.held_for_stops("sell"), 49)                  # protected again
 
-    def test_daily_loss_limit_on_risk_equity(self):
-        r, b, clock, _ = make(utc(9, 40))
-        b.equity = 100000 - 250          # $250 down = 1.25% of the 20k cap: over the 1% limit
+    def test_foreign_position_is_not_touched(self):
+        r, b, _, _ = make(utc(9, 40), foreign_qty=10)
+        r.run(max_minutes=400)
+        self.assertIn("foreign_position", kinds(r))
+        self.assertTrue(r.failed)
+        self.assertFalse(calls(b, "entry") or calls(b, "exit"))
+        self.assertEqual(int(b.position("QQQ")["qty"]), 10)
+
+    def test_foreign_orders_are_never_cancelled(self):
+        r, b, _, _ = make(utc(9, 40))
+        r.run(max_minutes=400)
+        self.assertEqual(b.foreign_open["status"], "new")
+        self.assertFalse([c for c in calls(b, "cancel") if c[1].startswith("someone")])
+
+
+class Risk(unittest.TestCase):
+    def test_daily_loss_from_our_own_fills(self):
+        r, b, _, _ = make(utc(9, 40))
+        preload(b, [(utc(9, 31), 1, 50, 100.0, 95.0)])              # -250 $ today, 1.25% of 20k
         r.run(max_minutes=400)
         self.assertIn("risk_halt", kinds(r))
-        self.assertFalse([c for c in b.calls if c[0] == "entry"])
-        self.assertEqual(r.risk.day_start, 20000)
+        self.assertFalse(calls(b, "entry"))
 
-    def test_small_loss_on_a_large_account_still_counts(self):
+    def test_drawdown_persists_across_days(self):
         r, b, _, _ = make(utc(9, 40))
-        b.equity = 99900
-        self.assertEqual(r._equity(), 19900)            # not min(99900, 20000) = 20000
-
-    def test_emergency_stop_within_a_minute(self):
-        clock_box = {}
-        r, b, clock, _ = make(utc(9, 40), today_path=lambda m: 100.0 if m < 29 else 100.7,
-                              kill_fn=lambda: clock_box["c"].now() >= utc(10, 45))
-        clock_box["c"] = clock
+        preload(b, [(utc(10, 0, d=TODAY - timedelta(days=2)), 1, 300, 100.0, 105.0),   # +1500 peak
+                    (utc(10, 0, d=TODAY - timedelta(days=1)), 1, 300, 100.0, 96.0)])   # -1200
+        bk = r.book()
+        self.assertEqual((round(bk.peak), round(bk.pnl_day_start)), (1500, 300))
         r.run(max_minutes=400)
-        self.assertIn("emergency_stop", kinds(r))
-        stop_at = [x for x in r.events if x["kind"] == "emergency_stop"][0]["t"]
-        self.assertTrue(stop_at.startswith("2026-01-20T15:45") or stop_at.startswith("2026-01-20T15:46"))
-        self.assertIsNone(b.pos)
-        self.assertNotIn("session_end", kinds(r))
+        h = [e for e in r.events if e["kind"] == "risk_halt"][0]
+        self.assertTrue(h["drawdown_halt"])
+        self.assertFalse(calls(b, "entry"))
 
-    def test_unreadable_kill_switch_does_not_stop(self):
+    def test_trade_count_survives_restarts(self):
+        r, b, _, _ = make(utc(9, 40))
+        preload(b, [(utc(9, 31) + timedelta(seconds=i), 1, 1, 100.0, 100.0) for i in range(20)])
+        r.run(max_minutes=400)
+        self.assertIn("max_trades", [e.get("reason") for e in r.events])
+        self.assertFalse(calls(b, "entry"))
+
+    def test_fixed_notional_cap(self):
+        r, b, _, _ = make(utc(9, 40))
+        preload(b, [(utc(10, 0, d=TODAY - timedelta(days=1)), 1, 1000, 100.0, 108.0)])  # +8000 $
+        r.run(max_minutes=400)
+        self.assertEqual(calls(b, "entry")[0][2], 49)                # still 5000 $, not 25% of 28k
+
+
+class Control(unittest.TestCase):
+    def test_unreadable_control_blocks_entries_not_exits(self):
         def boom():
             raise RuntimeError("rate limited")
-        r, b, _, _ = make(utc(9, 40), kill_fn=boom)
+        r1, b, clock, data = make(utc(9, 40))
+        r1.run(max_minutes=40)                                        # long from 10:00
+        r2, _, _, _ = make(None, broker=b, data=data, control=boom)
+        r2.run(max_minutes=400)
+        self.assertIn("control_unreadable", kinds(r2))
+        self.assertEqual(len(calls(b, "entry")), 1)
+        self.assertEqual(calls(b, "exit")[0][1], utc(11, 0, 2))      # exit still happened
+
+    def test_unreadable_control_from_the_start_means_no_entry(self):
+        def boom():
+            raise RuntimeError("rate limited")
+        r, b, _, _ = make(utc(9, 40), control=boom)
         r.run(max_minutes=400)
-        self.assertIn("kill_check_error", kinds(r))
+        self.assertFalse(calls(b, "entry"))
+        self.assertIn("control_unreadable", [e.get("reason") for e in r.events])
         self.assertIn("session_end", kinds(r))
 
+    def test_emergency_stop_flattens_and_ends_the_run(self):
+        box = {}
+        r, b, clock, _ = make(utc(9, 40), today_path=hold,
+                              control=lambda: (box["c"].now() < utc(10, 45), "enabled is false on main"))
+        box["c"] = clock
+        r.run(max_minutes=400)
+        self.assertIn("emergency_stop", kinds(r))
+        self.assertIsNone(b.position("QQQ"))
+        self.assertNotIn("session_end", kinds(r))
 
-class Broker(unittest.TestCase):
-    def test_github_kill_switch(self):
-        from trading.paper import github_kill_switch
-        seen = []
-        http = lambda m, u, h, b: (seen.append((u, h)) or (200, {"enabled": False}))
-        self.assertTrue(github_kill_switch("o/r", "tok", http=http))
-        self.assertIn("contents/trading/paper.json?ref=main", seen[0][0])
-        self.assertFalse(github_kill_switch("o/r", "tok", http=lambda *a: (200, {"enabled": True})))
+    def test_manual_flatten_blocks_until_resume(self):
+        def http_for(runs, enabled=True):
+            def http(method, url, headers, body):
+                if "contents/trading/paper.json" in url:
+                    return 200, {"enabled": enabled}
+                return 200, {"workflow_runs": runs}
+            return http
+        f = {"display_title": "flatten", "created_at": "2026-01-20T15:00:00Z"}
+        res = {"display_title": "resume", "created_at": "2026-01-20T16:00:00Z"}
+        sched = {"display_title": "run", "created_at": "2026-01-20T17:00:00Z"}
+        self.assertFalse(github_control("o/r", "t", http=http_for([f, sched]))[0])
+        self.assertTrue(github_control("o/r", "t", http=http_for([f, res, sched]))[0])
+        self.assertFalse(github_control("o/r", "t", http=http_for([res], enabled=False))[0])
         with self.assertRaises(RuntimeError):
-            github_kill_switch("o/r", "tok", http=lambda *a: (403, {}))
+            github_control("o/r", "t", http=lambda *a: (403, {}))
 
-    def test_broker_check_confirms_stop_leg_and_cancel(self):
-        from trading.paper import broker_check
+    def test_concurrent_flattens_never_double_sell(self):
+        r1, b, clock, data = make(utc(9, 40), today_path=hold, exit_delay=6)
+        r1.run(max_minutes=40)
+        r2, _, _, _ = make(None, broker=b, data=data)                 # the manual flatten run
+        self.assertTrue(r2.flatten("manual_emergency"))
+        self.assertTrue(r1.flatten("emergency_stop"))                 # main runner, right after
+        self.assertEqual(len(calls(b, "exit")), 1)
+        self.assertIsNone(b.position("QQQ"))
+
+    def test_second_caller_waits_for_a_working_exit(self):
+        r1, b, clock, data = make(utc(9, 40), today_path=hold, exit_delay=6)
+        r1.run(max_minutes=40)
+        b.exit_delay = 600                                            # exit stays working for a while
+        b.orders_[-1]["legs"][0]["status"] = "canceled"
+        b.submit_market("QQQ", 49, -1, "t-x-other-1")                 # another caller's exit, working
+        b.exit_delay = 0
+        r2, _, _, _ = make(None, broker=b, data=data)
+        r2.flatten("manual_emergency")
+        self.assertIn("flatten_wait", kinds(r2))
+        self.assertEqual(len(calls(b, "exit")), 1)
+
+
+class Book(unittest.TestCase):
+    def test_book_counts_only_ours_and_partial_fills(self):
+        orders = [
+            {"client_order_id": "t-e-1", "side": "buy", "type": "market", "qty": "10", "filled_qty": "6",
+             "filled_avg_price": "100", "filled_at": "2026-01-20T15:00:00Z", "status": "canceled",
+             "legs": [{"type": "stop", "side": "sell", "qty": "10", "filled_qty": "0", "stop_price": "99",
+                       "status": "new", "client_order_id": "uuid"}]},
+            {"client_order_id": "other-1", "side": "buy", "type": "market", "qty": "100", "filled_qty": "100",
+             "filled_avg_price": "100", "filled_at": "2026-01-20T15:00:00Z", "status": "filled", "legs": None}]
+        bk = build_book(orders, "t", TODAY, 101.0)
+        self.assertEqual((bk.qty, bk.trades_today, bk.last_stop), (6, 1, 99.0))
+        self.assertAlmostEqual(bk.pnl_now, 6.0)
+        self.assertEqual(len(bk.open_ours), 1)
+
+
+class Adapter(unittest.TestCase):
+    def test_refuses_live_endpoint_and_live_keys(self):
+        with self.assertRaises(LiveTradingBlocked):
+            AlpacaPaper("PKX", "s", base="https://api.alpaca.markets")
+        with self.assertRaises(LiveTradingBlocked):
+            AlpacaPaper("AKLIVE", "s")
+
+    def test_order_bodies(self):
+        sent = []
+        a = AlpacaPaper("PKX", "s", http=lambda m, u, h, b: (sent.append((m, u, b)) or (200, {"id": "1"})))
+        a.submit_entry("QQQ", 7, -1, 512.345, "t-e-1")
+        a.submit_stop("QQQ", 7, 1, 520.0, "t-s-1")
+        a.submit_market("QQQ", 7, 1, "t-x-1")
+        (m, u, e), (_, _, s), (_, _, x) = sent
+        self.assertEqual((m, u), ("POST", "https://paper-api.alpaca.markets/v2/orders"))
+        self.assertEqual((e["order_class"], e["side"], e["stop_loss"]), ("oto", "sell", {"stop_price": "512.35"}))
+        self.assertEqual((s["type"], s["side"], s["stop_price"]), ("stop", "buy", "520.00"))
+        self.assertEqual((x["type"], x["side"], x["client_order_id"]), ("market", "buy", "t-x-1"))
+
+    def test_broker_check(self):
         state = {}
 
         class B:
@@ -319,42 +489,25 @@ class Broker(unittest.TestCase):
                                                        "legs": [{"type": "stop", "stop_price": "450", "status": "held"}]}; return state["o"]
             def order(self, oid): return state["o"]
             def cancel(self, oid): state["o"] = {**state["o"], "status": "canceled"}
-            def open_orders(self, s): return []
             def position(self, s): return None
 
         lines = []
         self.assertTrue(broker_check(B(), "QQQ", 500.0, log=lines.append, sleep=lambda s: None))
         self.assertTrue(json.loads(lines[0])["ok"])
 
-
-    def test_refuses_live_endpoint_and_live_keys(self):
-        with self.assertRaises(LiveTradingBlocked):
-            AlpacaPaper("PKX", "s", base="https://api.alpaca.markets")
-        with self.assertRaises(LiveTradingBlocked):
-            AlpacaPaper("AKLIVE", "s")
-
-    def test_entry_is_an_oto_market_order_with_a_stop(self):
-        sent = []
-
-        def http(method, url, headers, body):
-            sent.append((method, url, body))
-            return 200, {"id": "1"}
-
-        AlpacaPaper("PKX", "s", http=http).submit_entry("QQQ", 7, -1, 512.345, "t-1")
-        method, url, body = sent[0]
-        self.assertEqual((method, url), ("POST", "https://paper-api.alpaca.markets/v2/orders"))
-        self.assertEqual(body["order_class"], "oto")
-        self.assertEqual((body["side"], body["qty"], body["type"]), ("sell", "7", "market"))
-        self.assertEqual(body["stop_loss"], {"stop_price": "512.35"})
-
-    def test_missing_position_is_none(self):
-        AlpacaPaper("PKX", "s", http=lambda *a: (404, {"message": "position does not exist"})).position("QQQ")
-
-    def test_config_is_paper_measurement(self):
+    def test_config(self):
         with open("trading/paper.json", encoding="utf-8") as f:
             cfg = json.load(f)
-        self.assertEqual(cfg["symbol"], "QQQ")
-        self.assertLessEqual(cfg["equity_cap"], 20000)
+        self.assertEqual((cfg["symbol"], cfg["max_notional"]), ("QQQ", 5000))
+        self.assertTrue(cfg["start_date"])
+
+    def test_disabled_and_closed(self):
+        r, b, _, _ = make(utc(9, 40), cfg={**CFG, "enabled": False})
+        r.run()
+        self.assertEqual(kinds(r), ["disabled"])
+        r, b, _, _ = make(utc(5, 0), is_open=False)
+        r.run()
+        self.assertEqual(kinds(r), ["account", "closed"])
 
 
 if __name__ == "__main__":

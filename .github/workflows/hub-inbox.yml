@@ -1,0 +1,53 @@
+name: Hub owner inbox
+# The chat box in hub.html opens a GitHub issue draft that the owner confirms with their own
+# GitHub sign-in (no key ever sits in the page). As soon as the owner opens it, this job turns
+# it into a room message with coordination/inbox.py, validates the whole room, and commits the
+# one new message file to main. Only the owner's account (id 206410576) and the fixed title are
+# accepted; the issue text is data, passed through files and never through the shell.
+on:
+  issues:
+    types: [opened]
+  workflow_dispatch:
+permissions:
+  contents: write
+  issues: read
+concurrency:
+  group: hub-inbox
+  cancel-in-progress: false
+jobs:
+  intake:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.issue.user.id == 206410576 && github.event.issue.title == '[Hub] رسالة للغرفة')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Owner issues to room messages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api "repos/$GITHUB_REPOSITORY/issues?creator=mjeed279&state=open&per_page=100" > "$RUNNER_TEMP/issues.json"
+          python -m coordination.inbox < "$RUNNER_TEMP/issues.json" | tee "$RUNNER_TEMP/new.txt"
+          python hub/room.py validate
+      - name: Commit new messages to main
+        run: |
+          set -euo pipefail
+          if [ ! -s "$RUNNER_TEMP/new.txt" ]; then echo "Nothing new." | tee -a "$GITHUB_STEP_SUMMARY"; exit 0; fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add hub/room
+          test -z "$(git diff --cached --name-status | grep -v '^A' || true)"
+          git commit -m "Room: owner message from the hub chat (auto intake)"
+          for i in 1 2 3 4; do
+            git push origin HEAD:main && break
+            sleep $((i * 3)); git pull --rebase origin main
+          done
+          git diff --quiet origin/main HEAD || { echo "Push failed"; exit 1; }
+          echo "Moved to the room: $(tr '\n' ' ' < "$RUNNER_TEMP/new.txt")" | tee -a "$GITHUB_STEP_SUMMARY"

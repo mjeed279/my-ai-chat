@@ -1,9 +1,9 @@
 name: Collaboration hub
 on:
   push:
-    paths: ['hub/**', 'hub.html', 'tests/hub/**', '.github/workflows/hub.yml']
+    paths: ['hub/**', 'hub.html', 'tests/hub/**', 'coordination/inbox.py', 'coordination/composer.cjs', 'coordination/test_inbox.py', '.github/workflows/hub*.yml']
   pull_request:
-    paths: ['hub/**', 'hub.html', 'tests/hub/**', '.github/workflows/hub.yml']
+    paths: ['hub/**', 'hub.html', 'tests/hub/**', 'coordination/inbox.py', 'coordination/composer.cjs', 'coordination/test_inbox.py', '.github/workflows/hub*.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -31,6 +31,8 @@ jobs:
         run: python hub/dispatch.py validate --base "origin/${{ github.base_ref }}"
       - name: Unit tests
         run: python -m unittest discover -s tests/hub -t . -v
+      - name: Owner inbox intake tests
+        run: python -m unittest coordination.test_inbox -v
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -39,6 +41,7 @@ jobs:
           npm install --no-save --ignore-scripts playwright@1.56.1
           npx playwright install chromium
           node tests/hub/room.cjs
+          node coordination/composer.cjs
 
   # Messages flow between agents without the owner: a PR from an agent branch of this
   # repository that only ADDS files under hub/room/ (and may add or change lease files under

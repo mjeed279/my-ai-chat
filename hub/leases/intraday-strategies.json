@@ -1,8 +1,16 @@
 {
   "task": "intraday-strategies",
   "agent": "chatgpt",
-  "status": "held",
+  "status": "released",
   "expires": "2026-12-21T17:48:28Z",
   "generation": 1,
-  "attempt": 1
+  "attempt": 1,
+  "checkpoint": {
+    "sha": "da1376cf3eee7e783f7b45f474a1f6d0fd3b6c6a",
+    "tests": [
+      "52 trading, 23 hub; seeded 200-session noise rejected"
+    ],
+    "remaining": "After research-factory, reserve ledger and register before walk-forward on real data. No promotion."
+  },
+  "reason": "handoff"
 }

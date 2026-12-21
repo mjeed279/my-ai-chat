@@ -1,0 +1,9 @@
+{
+  "id": "dynamic-costs",
+  "title": "Cost model that widens with the previous bar's range and with size relative to volume (square-root impact), never cheaper than the fixed floor; calibration from free IEX quotes; --costs flag in research",
+  "kind": "code",
+  "tier": "strong",
+  "prefer": "claude",
+  "files": ["trading/costs.py", "trading/backtest.py", "trading/calibrate.py", "trading/research.py", ".github/workflows/trading-research.yml", "tests/trading/test_costs_dynamic.py"],
+  "max_attempts": 3
+}

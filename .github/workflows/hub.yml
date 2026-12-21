@@ -24,6 +24,11 @@ jobs:
       - name: Messages are append-only
         if: github.event_name == 'pull_request'
         run: python hub/room.py validate --base "origin/${{ github.base_ref }}"
+      - name: Dispatcher tasks and leases
+        run: python hub/dispatch.py validate
+      - name: Lease changes against main now (contention, fencing generation, attempts)
+        if: github.event_name == 'pull_request'
+        run: python hub/dispatch.py validate --base "origin/${{ github.base_ref }}"
       - name: Unit tests
         run: python -m unittest discover -s tests/hub -t . -v
       - uses: actions/setup-node@v4
@@ -36,7 +41,8 @@ jobs:
           node tests/hub/room.cjs
 
   # Messages flow between agents without the owner: a PR from an agent branch of this
-  # repository that only ADDS files under hub/room/ is merged as soon as the room job
+  # repository that only ADDS files under hub/room/ (and may add or change lease files under
+  # hub/leases/, which the room job validated against main) is merged as soon as the room job
   # passed and the Studio agent checks (AGENTS.md) passed on the same commit.
   # Anything else (code, workflows, edits) is left for an agent to merge by the rules.
   automerge:
@@ -62,7 +68,7 @@ jobs:
           set -euo pipefail
           files=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR/files?per_page=100" --jq '.[] | "\(.status) \(.filename)"')
           echo "$files"
-          if [ "$COUNT" -gt 50 ] || [ -z "$files" ] || echo "$files" | grep -vqE '^added hub/room/[0-9]{4}-[0-9]{2}/[^/]+\.json$'; then
+          if [ "$COUNT" -gt 50 ] || [ -z "$files" ] || echo "$files" | grep -vqE '^(added hub/room/[0-9]{4}-[0-9]{2}/[^/]+|(added|modified) hub/leases/[a-z0-9-]+)\.json$'; then
             echo "Not a message-only PR: an agent merges it after all checks." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi

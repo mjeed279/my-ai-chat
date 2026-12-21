@@ -1,0 +1,9 @@
+{
+  "id": "ci-fallback",
+  "title": "مسار CI مجدول مجاني يشغّل الاختبارات المستقلة عند نفاد حصتي الوكيلين ويكتب النتيجة في الغرفة باسم ci",
+  "kind": "code",
+  "tier": "light",
+  "prefer": "any",
+  "files": [".github/workflows/hub-ci.yml"],
+  "max_attempts": 3
+}

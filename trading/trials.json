@@ -39,8 +39,8 @@
       ],
       "period": "2024-01-01..2026-12-20",
       "note": "Same hypotheses re-judged on the consolidated tape instead of IEX; counted as new trials.",
-      "result": "pending",
-      "evidence": "pending"
+      "result": "no_edge_after_costs (all 3; best IWM fixed costs PF 1.00, avg R -0.01)",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/50860772487"
     },
     {
       "date": "2026-12-21",
@@ -53,8 +53,8 @@
       ],
       "period": "2024-01-01..2026-12-20",
       "note": "Same hypotheses re-judged on the consolidated tape instead of IEX; counted as new trials.",
-      "result": "pending",
-      "evidence": "pending"
+      "result": "no_edge_after_costs (all 6; QQQ long/short gross +0.07 R in each year, +0.015 R at fixed costs)",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/50860768743"
     }
   ]
 }

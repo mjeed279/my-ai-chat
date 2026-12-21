@@ -1,0 +1,14 @@
+{
+  "rule": "Append one entry before judging any new strategy or parameter grid on real data. research.py deflates the verdict by the total number of trials (configs x symbols) across all entries.",
+  "trials": [
+    {
+      "date": "2026-12-21",
+      "strategy": "orb (OpeningRangeBreakout, long only)",
+      "configs": 12,
+      "symbols": ["SPY", "QQQ", "IWM"],
+      "period": "2024-01-01..2026-12-20",
+      "result": "no_edge_after_costs",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/50823428272"
+    }
+  ]
+}

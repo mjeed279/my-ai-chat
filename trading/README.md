@@ -41,7 +41,9 @@ python -m trading.research --synthetic 260 --out report.json
 
 `research.py` يعطي واحداً من ثلاثة أحكام بناءً على النتائج **خارج العينة** فقط:
 - `insufficient_evidence`: أقل من 100 صفقة.
-- `candidate_for_paper_trading`: PSR ≥ 0.95، ومتوسط R موجب، ومعامل ربح > 1.1.
+- `candidate_for_paper_trading`: **Deflated Sharpe ≥ 0.95**، ومتوسط R موجب، ومعامل ربح > 1.1.
 - `no_edge_after_costs`: غير ذلك.
+
+**سجل التجارب (`trials.json`):** قبل الحكم على أي استراتيجية أو شبكة إعدادات جديدة ببيانات حقيقية، أضف مدخلاً إلى `trials.json`. الحكم يُخفَّض بعدد كل التجارب السابقة (الإعدادات × الرموز)، فلا تصنع كثرة المحاولات على نفس التاريخ استراتيجية «ناجحة» بالصدفة.
 
 لا تنتقل أي استراتيجية إلى التداول الورقي الآلي قبل حكم `candidate_for_paper_trading` على بيانات حقيقية.

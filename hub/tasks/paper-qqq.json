@@ -1,0 +1,9 @@
+{
+  "id": "paper-qqq",
+  "title": "Owner-approved paper execution measurement (2026-12-21): noise_momentum on QQQ in the Alpaca paper account through guard.py and risk.py, before any strategy is a candidate",
+  "kind": "code",
+  "tier": "strong",
+  "prefer": "claude",
+  "files": ["trading/paper.py", "trading/paper.json", "tests/trading/test_paper.py", ".github/workflows/paper-trading.yml"],
+  "max_attempts": 3
+}

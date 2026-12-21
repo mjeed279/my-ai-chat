@@ -1,0 +1,11 @@
+{
+  "enabled": true,
+  "purpose": "Execution measurement approved by the owner on 2026-12-21: real paper fills, slippage and data delay. noise_momentum has no proven edge (trials.json).",
+  "symbol": "QQQ",
+  "strategy": "noise_momentum",
+  "allow_short": true,
+  "equity_cap": 20000,
+  "client_prefix": "myai-noise",
+  "max_lateness_s": 45,
+  "warmup_days": 35
+}

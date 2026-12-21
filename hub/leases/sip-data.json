@@ -1,8 +1,16 @@
 {
   "task": "sip-data",
   "agent": "claude",
-  "status": "held",
+  "status": "done",
   "expires": "2026-12-21T19:40:13Z",
   "generation": 1,
-  "attempt": 1
+  "attempt": 1,
+  "checkpoint": {
+    "sha": "b3712bfd0b7ef912e5b14c47354d7bfea7e9d8af",
+    "tests": [
+      "tests/trading 86 OK",
+      "strategy-eval 50860768743 and trading-research 50860772487 on SIP"
+    ],
+    "remaining": "feed-specific cost calibration; passive limit-entry fill model"
+  }
 }

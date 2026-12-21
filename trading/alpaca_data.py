@@ -1,4 +1,8 @@
-"""Read-only download of Alpaca minute bars (free IEX feed) to a local CSV cache.
+"""Read-only download of Alpaca minute bars to a local CSV cache.
+
+Feeds: ``iex`` (one exchange, a few percent of volume) or ``sip`` (the consolidated
+tape: official open/close, full range and volume). The free plan serves SIP
+history except the most recent 15 minutes, so ``end`` must be older than that.
 
 Uses only paper-account keys (checked) and the market-data host; it never talks to
 a trading endpoint. Raw data stays in the cache directory and is not committed:
@@ -32,6 +36,8 @@ def fetch_bars(symbols: list[str], start: str, end: str, key_id: str, secret: st
                feed: str = "iex", timeframe: str = "1Min", getter=_get) -> dict[str, list[dict]]:
     if not key_id or not key_id.startswith("PK"):
         raise LiveTradingBlocked("data download needs an Alpaca paper key (PK...)")
+    if feed not in ("iex", "sip"):
+        raise ValueError(f"unknown feed {feed!r}")
     headers = {"APCA-API-KEY-ID": key_id, "APCA-API-SECRET-KEY": secret}
     out: dict[str, list[dict]] = {s: [] for s in symbols}
     token = None

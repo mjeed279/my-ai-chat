@@ -8,6 +8,11 @@ on:
       start:
         description: First day (YYYY-MM-DD)
         default: '2024-01-01'
+      feed:
+        description: Bar feed (iex or sip)
+        type: choice
+        options: [iex, sip]
+        default: iex
   schedule:
     - cron: '17 23 * * 6'
 permissions:
@@ -21,6 +26,7 @@ jobs:
       ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
       SYMBOLS: ${{ inputs.symbols || 'SPY,QQQ,IWM' }}
       START: ${{ inputs.start || '2024-01-01' }}
+      FEED: ${{ inputs.feed || 'iex' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -43,7 +49,7 @@ jobs:
           fi
       - name: Download free IEX minute bars (not committed)
         if: steps.keys.outputs.ready == 'true'
-        run: python -m trading.fetch --symbols "$SYMBOLS" --start "$START" --end "$(date -u -d yesterday +%F)" --out data/cache
+        run: python -m trading.fetch --feed "$FEED" --symbols "$SYMBOLS" --start "$START" --end "$(date -u -d yesterday +%F)" --out data/cache
       - name: Calibrate costs from IEX quotes (sampled minutes)
         if: steps.keys.outputs.ready == 'true'
         continue-on-error: true   # evidence only; research must still run

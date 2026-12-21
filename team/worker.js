@@ -35,6 +35,10 @@ export const NOTE_KINDS = {
 export const PROTECTED = { [ROOM_REPO]: ["team/", "tests/team/", "cloudflare/", ".github/", "AGENTS.md", "CLAUDE.md", "coordination/README.md"], "*": [".github/"] };
 export const isProtected = (repo, path) => (PROTECTED[repo] || PROTECTED["*"]).some(p => path === p || path.startsWith(p));
 
+// Check runs that must exist and succeed on the head commit before any merge through the team.
+export const REQUIRED_CHECKS = { [ROOM_REPO]: ["guard"] };
+export const approvalLabel = sha => `team:peer-approved-${String(sha).slice(0, 12)}`; // bound to the reviewed commit
+
 export const LIMITS = { maxDepth: 3, maxJobsPerRound: 10, maxTurnsPerAgentPerRound: 3, maxActions: 5, defaultCap: 40,
   helperNeuronsPerDay: 6000, autoEveryMin: 60, autoCyclesPerDay: 8, fileChars: 12000, savedFileBytes: 100000,
   bridgeTimeoutMin: { routine: 120, action: 45, codex: 60, room: 180, review: 90 },
@@ -94,6 +98,15 @@ export const MIGRATIONS = [
   "CREATE INDEX IF NOT EXISTS bridges_status ON bridges(status)",
 ];
 export async function migrate(env) {
+  const changed = await migrateBase(env);
+  // Separate flag: an older version still sees schema 2, so a rollback stays safe.
+  if ((await cfg(env, "prs_reviewed_sha")) !== "1") {
+    try { await env.DB.prepare("ALTER TABLE prs ADD COLUMN reviewed_sha TEXT").run(); } catch (e) { if (!/duplicate column/i.test(e.message)) throw e; }
+    await setCfg(env, "prs_reviewed_sha", "1");
+  }
+  return changed;
+}
+async function migrateBase(env) {
   if ((await cfg(env, "schema", "1")) === "2") return false;
   for (const s of MIGRATIONS) { try { await env.DB.prepare(s).run(); } catch (e) { if (!/duplicate column/i.test(e.message)) throw e; } }
   const P = (slug, name, desc, repo) => q(env, "INSERT INTO projects(slug,name,description,repo,created_ts) VALUES(?1,?2,?3,?4,?5) ON CONFLICT(slug) DO NOTHING", slug, name, desc, repo, now());
@@ -430,6 +443,15 @@ export async function runAction(env, who, role, act, job, proj) {
   return `${type}: غير معروف`;
 }
 
+// Every changed path, including the old name of a renamed file. complete=false means GitHub did not list them all.
+export async function prPaths(env, repo, pr) {
+  const files = [];
+  for (let page = 1; page <= 30; page++) {
+    const f = await gh(env, "GET", `/repos/${repo}/pulls/${pr.number}/files?per_page=100&page=${page}`);
+    files.push(...f); if (f.length < 100) break;
+  }
+  return { paths: files.flatMap(f => [f.filename, f.previous_filename].filter(Boolean)), complete: pr.changed_files === undefined || files.length >= pr.changed_files };
+}
 async function ensureLabel(env, repo, name, color) { try { await gh(env, "POST", `/repos/${repo}/labels`, { name, color }); } catch { } }
 async function addLabel(env, repo, n, name, color) { await ensureLabel(env, repo, name, color); await gh(env, "POST", `/repos/${repo}/issues/${n}/labels`, { labels: [name] }).catch(() => { }); }
 
@@ -472,31 +494,37 @@ async function reviewPR(env, who, act, proj) {
   if (!n || !verdict || !act.notes) return "review_pr: يلزم رقم وقرار وأسباب";
   if (!env.GITHUB_TOKEN || !proj.repo) return "⛔ review_pr: لا وصول إلى GitHub";
   const row = await q(env, "SELECT * FROM prs WHERE repo=?1 AND number=?2", proj.repo, n).first();
-  const head = String((await gh(env, "GET", `/repos/${proj.repo}/pulls/${n}`)).head?.ref || "");
+  const pr = await gh(env, "GET", `/repos/${proj.repo}/pulls/${n}`);
+  const head = String(pr.head?.ref || ""), sha1 = String(pr.head?.sha || "");
   if (row?.author === who || head.startsWith(`${who}/`)) { await audit(env, who, "review_pr_self", false, `#${n}`); return "⛔ review_pr: لا يراجع أحد عمله"; }
-  await gh(env, "POST", `/repos/${proj.repo}/issues/${n}/comments`, { body: `**مراجعة ${nameOf(who)} (MY-AI TEAM):** ${verdict === "approve" ? "✅ موافقة" : "❌ يحتاج تعديلات"}\n\n${cut(scrub(act.notes), 4000)}` });
-  if (row) await q(env, "UPDATE prs SET reviewer=?3, verdict=?4, review_notes=?5 WHERE repo=?1 AND number=?2", proj.repo, n, who, verdict, cut(scrub(act.notes), 2000)).run();
-  else await q(env, "INSERT INTO prs(repo,number,project,author,reviewer,verdict,review_notes,ts) VALUES(?1,?2,?3,'external',?4,?5,?6,?7)", proj.repo, n, proj.slug, who, verdict, cut(scrub(act.notes), 2000), now()).run();
-  if (verdict === "approve") await addLabel(env, proj.repo, n, "team:peer-approved", "0e8a16");
+  await gh(env, "POST", `/repos/${proj.repo}/issues/${n}/comments`, { body: `**مراجعة ${nameOf(who)} (MY-AI TEAM):** ${verdict === "approve" ? "✅ موافقة" : "❌ يحتاج تعديلات"} على \`${sha1.slice(0, 12)}\`\n\n${cut(scrub(act.notes), 4000)}` });
+  if (row) await q(env, "UPDATE prs SET reviewer=?3, verdict=?4, review_notes=?5, reviewed_sha=?6 WHERE repo=?1 AND number=?2", proj.repo, n, who, verdict, cut(scrub(act.notes), 2000), sha1).run();
+  else await q(env, "INSERT INTO prs(repo,number,project,author,reviewer,verdict,review_notes,ts,reviewed_sha) VALUES(?1,?2,?3,'external',?4,?5,?6,?7,?8)", proj.repo, n, proj.slug, who, verdict, cut(scrub(act.notes), 2000), now(), sha1).run();
+  if (verdict === "approve") await addLabel(env, proj.repo, n, approvalLabel(sha1), "0e8a16");
   return `🧐 مراجعة #${n}: ${verdict === "approve" ? "موافقة" : "تعديلات مطلوبة"}`;
 }
 
 // Merge rules: CI fully green, no conflicts, approved by a development agent other than the author.
-// Protected PRs merge only through the owner's /merge. The owner may add "force" to skip peer review.
+// The approval counts only for the exact commit that was reviewed. Protected PRs merge only through the owner's
+// /merge and always need it; "force" skips peer review on unprotected PRs only.
 export async function mergePR(env, who, n, proj, { byOwner, force = false }) {
   if (!env.GITHUB_TOKEN || !proj?.repo) return "⛔ merge: لا وصول إلى GitHub";
   const pr = await gh(env, "GET", `/repos/${proj.repo}/pulls/${n}`);
   if (pr.state !== "open") return `merge: PR #${n} ليس مفتوحاً`;
   if (/^team\/bridge-/.test(pr.head.ref)) return "⛔ merge: هذا PR قناة الجسر ولا يُدمج";
-  const files = await gh(env, "GET", `/repos/${proj.repo}/pulls/${n}/files?per_page=100`);
-  const prot = files.some(f => isProtected(proj.repo, f.filename));
+  const { paths, complete } = await prPaths(env, proj.repo, { ...pr, number: n });
+  const prot = !complete || paths.some(f => isProtected(proj.repo, f));
   if (prot && !byOwner) { await audit(env, who, "merge_protected", false, `#${n}`); return `🔒 PR #${n} محمي: يدمجه المالك فقط بـ /merge ${n}`; }
   const row = await q(env, "SELECT * FROM prs WHERE repo=?1 AND number=?2", proj.repo, n).first();
-  const approved = row?.verdict === "approve" && !!row.reviewer && row.reviewer !== row.author && AGENTS[row.reviewer]?.role === "dev";
+  const approved = row?.verdict === "approve" && !!row.reviewer && row.reviewer !== row.author && AGENTS[row.reviewer]?.role === "dev" && row.reviewed_sha === pr.head.sha;
+  if (!approved && prot) return `⛔ PR #${n}: محمي، ويلزم موافقة زميل التطوير على آخر commit (${String(pr.head.sha).slice(0, 7)}). لا يتجاوزها force.`;
   if (!approved && !(byOwner && force)) return `⛔ PR #${n}: لا موافقة من زميل التطوير بعد${byOwner ? ` (أو /merge ${n} force)` : ""}`;
   const checks = await gh(env, "GET", `/repos/${proj.repo}/commits/${pr.head.sha}/check-runs?per_page=100`);
   const runs = checks.check_runs || [];
   const bad = runs.filter(c => c.status !== "completed" || !["success", "skipped", "neutral"].includes(c.conclusion));
+  const missing = (REQUIRED_CHECKS[proj.repo] || []).filter(c => !runs.some(x => x.name === c && x.conclusion === "success"));
+  if (runs.length && missing.length) return `⛔ PR #${n}: فحص مطلوب غائب أو لم ينجح: ${missing.join("، ")}`;
+  if ((checks.total_count || 0) > runs.length) return `⛔ PR #${n}: عدد الفحوص أكبر مما يمكن التحقق منه`;
   if (!runs.length || bad.length) return `⏳ PR #${n}: الفحوص ${runs.length ? "غير مكتملة أو فاشلة: " + bad.map(c => c.name).join("، ") : "لم تبدأ بعد"}`;
   if (pr.mergeable === false) return `⛔ PR #${n}: يوجد تعارض مع main`;
   if (byOwner) await addLabel(env, proj.repo, n, "team:owner-approved", "5319e7");
@@ -556,8 +584,8 @@ async function recordPR(env, who, act, proj) {
   const n = Number(act.number); if (!n || !proj.repo) return "pr_opened: رقم غير صالح";
   const pr = await gh(env, "GET", `/repos/${proj.repo}/pulls/${n}`);
   if (!String(pr.head?.ref || "").startsWith(`${who}/`)) return `⛔ pr_opened: #${n} ليس من فروع ${who}/`;
-  const files = await gh(env, "GET", `/repos/${proj.repo}/pulls/${n}/files?per_page=100`);
-  const prot = files.some(f => isProtected(proj.repo, f.filename));
+  const { paths, complete } = await prPaths(env, proj.repo, { ...pr, number: n });
+  const prot = !complete || paths.some(f => isProtected(proj.repo, f));
   await q(env, "INSERT INTO prs(repo,number,project,author,branch,title,url,protected,ts) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(repo,number) DO NOTHING",
     proj.repo, n, proj.slug, who, pr.head.ref, cut(scrub(pr.title || ""), 200), `https://github.com/${proj.repo}/pull/${n}`, prot ? 1 : 0, now()).run();
   if (env.GITHUB_TOKEN && (await cfg(env, "bridge:chatgpt", "")).includes("codex")) await startBridge(env, "chatgpt", "review", proj, n, null, "@codex review", null).catch(() => { });

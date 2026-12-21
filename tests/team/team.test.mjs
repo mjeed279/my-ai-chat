@@ -27,7 +27,7 @@ let env, calls, providerReply, gh;
 beforeEach(async () => {
   calls = [];
   providerReply = () => ({ status: 200, body: { choices: [{ message: { content: "رد تجريبي رقم " + Math.random() } }], usage: { prompt_tokens: 10, completion_tokens: 5 } } });
-  gh = { checks: [{ name: "test", status: "completed", conclusion: "success" }], files: [{ filename: "trading/a.py" }], comments: [], reviews: [], room: [], head: "claude/tg-x", nextIssue: 500 };
+  gh = { sha: "h1", checks: [{ name: "guard", status: "completed", conclusion: "success" }, { name: "test", status: "completed", conclusion: "success" }], files: [{ filename: "trading/a.py" }], comments: [], reviews: [], room: [], head: "claude/tg-x", nextIssue: 500 };
   globalThis.fetch = async (url, init = {}) => {
     url = String(url); const method = init.method || "GET"; calls.push({ url, method, init });
     const J = (o, s = 200) => new Response(JSON.stringify(o), { status: s });
@@ -39,12 +39,12 @@ beforeEach(async () => {
     if (url.includes("api.github.com")) {
       const p = url.replace("https://api.github.com", "").split("?")[0];
       if (p.endsWith("/git/ref/heads/main")) return J({ object: { sha: "abc123" } });
-      if (/\/pulls\/\d+\/files$/.test(p)) return J(gh.files);
+      if (/\/pulls\/\d+\/files$/.test(p)) { const pg = Number(new URL(url).searchParams.get("page") || 1); return J(gh.files.slice((pg - 1) * 100, pg * 100)); }
       if (/\/pulls\/\d+\/reviews$/.test(p)) return J(gh.reviews);
       if (/\/pulls\/\d+\/merge$/.test(p)) return J({ merged: true, sha: "deadbeef1234" });
-      if (/\/pulls\/\d+$/.test(p)) return J({ state: "open", mergeable: true, head: { sha: "h1", ref: gh.head } });
+      if (/\/pulls\/\d+$/.test(p)) return J({ state: "open", mergeable: true, changed_files: gh.changed, head: { sha: gh.sha, ref: gh.head } });
       if (p.endsWith("/pulls") && method === "POST") return J({ number: 77, html_url: "https://github.com/x/pull/77" });
-      if (/\/check-runs$/.test(p)) return J({ check_runs: gh.checks });
+      if (/\/check-runs$/.test(p)) return J({ total_count: gh.checks.length, check_runs: gh.checks });
       if (/\/issues\/\d+\/comments$/.test(p) && method === "GET") return J(gh.comments);
       if (/\/issues\/\d+\/comments$/.test(p)) return J({ id: 1000 });
       if (p.endsWith("/issues") && method === "POST") return J({ number: gh.nextIssue });
@@ -143,15 +143,17 @@ test("mutual review and merge rules", async () => {
   await W.runAction(env, "claude", "dev", { type: "propose_pr", topic: "x", title: "t", files: [{ path: "trading/a.py", content: "x" }] }, job, P);
   assert.match(await W.runAction(env, "claude", "dev", { type: "review_pr", number: 77, verdict: "approve", notes: "جيد" }, job, P), /لا يراجع أحد عمله/);
   assert.match(await W.runAction(env, "claude", "dev", { type: "merge_pr", number: 77 }, job, P), /لا موافقة/);
-  gh.checks = [{ name: "test", status: "completed", conclusion: "failure" }];
+  gh.checks = [{ name: "guard", status: "completed", conclusion: "success" }, { name: "test", status: "completed", conclusion: "failure" }];
   assert.match(await W.runAction(env, "chatgpt", "dev", { type: "review_pr", number: 77, verdict: "approve", notes: "الاختبارات تغطي الحالة" }, job, P), /موافقة/);
   assert.match(await W.runAction(env, "claude", "dev", { type: "merge_pr", number: 77 }, job, P), /فاشلة: test/);
-  gh.checks = [{ name: "test", status: "completed", conclusion: "success" }];
+  gh.checks = [{ name: "guard", status: "completed", conclusion: "success" }, { name: "test", status: "completed", conclusion: "success" }];
   assert.match(await W.runAction(env, "claude", "dev", { type: "merge_pr", number: 77 }, job, P), /دُمج PR #77/);
   gh.files = [{ filename: ".github/workflows/x.yml" }];
   assert.match(await W.runAction(env, "claude", "dev", { type: "merge_pr", number: 77 }, job, P), /محمي/);
   assert.match(await W.mergePR(env, "owner", 77, P, { byOwner: true }), /دُمج/);
   gh.files = [{ filename: "team/x.js" }];
+  assert.match(await W.mergePR(env, "owner", 88, P, { byOwner: true, force: true }), /لا يتجاوزها force/);
+  gh.files = [{ filename: "trading/x.py" }];
   assert.match(await W.mergePR(env, "owner", 88, P, { byOwner: true }), /force/);
   assert.match(await W.mergePR(env, "owner", 88, P, { byOwner: true, force: true }), /دُمج/);
   gh.head = "team/bridge-trading";
@@ -430,4 +432,29 @@ test("basic group: each bot has its own message_id, yet the owner's message is p
   assert.equal(rows("SELECT * FROM messages WHERE author='owner'").length, 1);
   assert.equal(rows("SELECT reply_to_tg FROM jobs WHERE agent='claude'")[0].reply_to_tg, null, "chatgpt's message_id means nothing to claude's bot");
   assert.notEqual(await W.handleUpdate(env, g(11, 1005), "claude"), "duplicate", "the same text later is a new message");
+});
+
+// ---------- ChatGPT's review of PR #43 ----------
+const approve = n => W.runAction(env, "chatgpt", "dev", { type: "review_pr", number: n, verdict: "approve", notes: "سليم" }, { round: 1, depth: 0 }, proj("trading"));
+const ownerMerge = (n, force = false) => W.mergePR(env, "owner", n, proj("trading"), { byOwner: true, force });
+
+test("review #43 (a): a commit pushed after the approval voids it", async () => {
+  env.GITHUB_TOKEN = "gh"; gh.files = [{ filename: "team/x.js" }]; await approve(90);
+  assert.ok(calls.some(c => c.url.endsWith("/issues/90/labels") && c.init.body.includes("team:peer-approved-h1")));
+  gh.sha = "h2"; assert.match(await ownerMerge(90), /على آخر commit/);
+  await approve(90); assert.match(await ownerMerge(90), /دُمج/);
+});
+
+test("review #43 (b): protected files are found past the first 100, by old name, and when the list is incomplete", async () => {
+  env.GITHUB_TOKEN = "gh"; const many = Array.from({ length: 100 }, (_, i) => ({ filename: `docs/${i}.md` }));
+  gh.files = [...many, { filename: ".github/workflows/x.yml" }]; assert.match(await ownerMerge(91, true), /محمي/);
+  gh.files = [{ filename: "docs/a.js", previous_filename: "team/worker.js" }]; assert.match(await ownerMerge(91, true), /محمي/);
+  gh.files = many; gh.changed = 5000; assert.match(await ownerMerge(91, true), /محمي/);
+});
+
+test("review #43 (d): a merge needs Team guard to have run and succeeded", async () => {
+  env.GITHUB_TOKEN = "gh"; const ok = { status: "completed", conclusion: "success" };
+  gh.checks = [{ name: "test", ...ok }]; assert.match(await ownerMerge(92, true), /فحص مطلوب غائب.*guard/);
+  gh.checks = [{ name: "guard", status: "completed", conclusion: "skipped" }]; assert.match(await ownerMerge(92, true), /فحص مطلوب غائب/);
+  gh.checks = [{ name: "guard", ...ok }]; assert.match(await ownerMerge(92, true), /دُمج/);
 });

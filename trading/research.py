@@ -26,6 +26,16 @@ from .risk import RiskLimits
 from .strategy import OpeningRangeBreakout
 
 GRID = {"minutes": [5, 15, 30], "r_target": [1.0, 1.5, 2.0, 3.0]}
+TRIALS = os.path.join(os.path.dirname(__file__), "trials.json")
+
+
+def trials_total(path: str = TRIALS) -> int:
+    """Every strategy variant ever judged on real data counts as a trial. The verdict is
+    deflated by the total, so trying many ideas on the same history cannot manufacture
+    a candidate. Append an entry to trials.json before evaluating a new strategy."""
+    with open(path, encoding="utf-8") as f:
+        entries = json.load(f)["trials"]
+    return max(1, sum(int(e["configs"]) * len(e["symbols"]) for e in entries))
 
 
 def by_day(bars):
@@ -49,7 +59,7 @@ def score(s: dict) -> float:
 
 
 def walk_forward(bars, train_days=120, test_days=20, limits=None, costs=None, grid=GRID,
-                 equity=100_000.0) -> dict:
+                 equity=100_000.0, n_trials: int | None = None) -> dict:
     limits, costs = limits or RiskLimits(), costs or CostModel()
     days = by_day(bars)
     folds, oos = [], Result(equity)
@@ -72,9 +82,11 @@ def walk_forward(bars, train_days=120, test_days=20, limits=None, costs=None, gr
         folds.append({"test_from": str(test[0].ts.date()), "test_to": str(test[-1].ts.date()), "params": best,
                       "in_sample_avg_r": ins["avg_r"], "oos_avg_r": st["avg_r"], "oos_trades": st["trades"],
                       "oos_return": st["total_return"]})
-    summary = summarize(oos) if folds else None
+    n_trials = n_trials or len(list(configs(grid)))
+    summary = summarize(oos, n_trials) if folds else None
     return {
         "configs_tried_per_fold": len(list(configs(grid))),
+        "n_trials": n_trials,
         "folds": folds,
         "out_of_sample": summary,
         "in_sample_minus_oos_avg_r": (mean(f["in_sample_avg_r"] - (f["oos_avg_r"] or 0) for f in folds)
@@ -86,7 +98,7 @@ def walk_forward(bars, train_days=120, test_days=20, limits=None, costs=None, gr
 def verdict(s) -> str:
     if not s or s["trades"] < 100:
         return "insufficient_evidence"
-    if (s["psr"] or 0) >= 0.95 and (s["avg_r"] or 0) > 0 and (s["profit_factor"] or 0) > 1.1:
+    if (s["dsr"] or 0) >= 0.95 and (s["avg_r"] or 0) > 0 and (s["profit_factor"] or 0) > 1.1:
         return "candidate_for_paper_trading"
     return "no_edge_after_costs"
 
@@ -101,12 +113,15 @@ def main(argv=None) -> dict:
     ap.add_argument("--test-days", type=int, default=20)
     ap.add_argument("--allow-short", action="store_true")
     ap.add_argument("--out")
+    ap.add_argument("--trials", type=int, help="override the trial count from trading/trials.json")
     a = ap.parse_args(argv)
+    n_trials = a.trials or (trials_total() if a.csv_dir else None)
     report = {}
     for sym in a.symbols.split(","):
         bars = (load_csv(os.path.join(a.csv_dir, f"{sym}.csv"), sym) if a.csv_dir
                 else synthetic(a.synthetic, symbol=sym))
-        report[sym] = walk_forward(bars, a.train_days, a.test_days, RiskLimits(allow_short=a.allow_short))
+        report[sym] = walk_forward(bars, a.train_days, a.test_days, RiskLimits(allow_short=a.allow_short),
+                                   n_trials=n_trials)
     text = json.dumps(report, indent=2, default=str)
     if a.out:
         with open(a.out, "w") as f:
@@ -121,7 +136,7 @@ def main(argv=None) -> dict:
     return report
 
 
-KEYS = ["trades", "days", "total_return", "sharpe", "psr", "max_drawdown", "profit_factor",
+KEYS = ["trades", "days", "total_return", "sharpe", "psr", "dsr", "n_trials", "max_drawdown", "profit_factor",
         "win_rate", "avg_r", "fees"]
 
 

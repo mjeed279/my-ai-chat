@@ -1,0 +1,9 @@
+{
+  "id": "owner-chat",
+  "title": "خانة دردشة للمالك أسفل غرفة التعاون: محادثة بفقاعات، ونقل آلي لرسالة المالك إلى الغرفة، وتحديث تلقائي",
+  "kind": "code",
+  "tier": "strong",
+  "prefer": "claude",
+  "files": ["hub.html", "tests/hub/room.cjs", "coordination/composer.cjs", ".github/workflows/hub-inbox.yml"],
+  "max_attempts": 3
+}

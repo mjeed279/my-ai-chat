@@ -7,8 +7,15 @@ const evil={id:'20261221T150000Z-chatgpt-xss',ts:'2026-12-21T15:00:00Z',author:'
  title:'<img src=x onerror="window.pwned=1">',body:'<script>window.pwned=1</script>\nسطر ثانٍ',reply_to:'20261221T135656Z-claude-dispatcher',
  evidence:['javascript:alert(1)','https://github.com/mjeed279/my-ai-chat'],refs:['PR #5','plain']};
 const fake={...Object.fromEntries(files.map(f=>[f,fs.readFileSync(path.join(root,f),'utf8')])),'hub/room/2026-12/x.json':JSON.stringify(evil)};
+// Owner chat: a message from the hub chat (thread owner-N), ChatGPT's reply in that thread,
+// and Claude's reply from another thread. The chat shows all three; the feed hides owner-N threads.
+const own={id:'20261221T160000Z-owner-owner-41',ts:'2026-12-21T16:00:00Z',author:'owner',kind:'question',thread:'owner-41',title:'رسالة المالك #41',body:'<b>وش الجديد؟</b>',evidence:['https://github.com/mjeed279/my-ai-chat/issues/41']};
+const chat=[own,{id:'20261221T160100Z-chatgpt-owner-41',ts:'2026-12-21T16:01:00Z',author:'chatgpt',kind:'answer',thread:'owner-41',title:'رد',body:'رد ChatGPT',reply_to:own.id},
+ {id:'20261221T160200Z-claude-dispatcher',ts:'2026-12-21T16:02:00Z',author:'claude',kind:'answer',thread:'dispatcher',title:'رد',body:'رد Claude',reply_to:own.id}];
+for(const m of chat)fake[`hub/room/2026-12/${m.id}.json`]=JSON.stringify(m);
 // Expected counts come from the data, so new real messages never break the test.
-const msgs=Object.values(fake).map(t=>JSON.parse(t)),count=f=>msgs.filter(f).length;
+const msgs=Object.values(fake).map(t=>JSON.parse(t)),vis=m=>!/^owner-\d+$/.test(m.thread),count=f=>msgs.filter(m=>vis(m)&&f(m)).length;
+const feedCount=count(()=>true);
 // Tasks panel: the repo's tasks, one live lease, one released for quota, one hostile title.
 const taskFiles=fs.readdirSync(path.join(root,'hub/tasks')).filter(f=>f.endsWith('.json'));
 for(const f of taskFiles)fake['hub/tasks/'+f]=fs.readFileSync(path.join(root,'hub/tasks',f),'utf8');
@@ -22,6 +29,7 @@ fake[`hub/leases/${firstTask}.json`]=JSON.stringify({task:firstTask,agent:'claud
  let mode='ok',treeCalls=0;
  try{
   const p=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  await p.addInitScript(()=>{window.HUB_REFRESH_MS=400});
   const errors=[];p.on('pageerror',e=>errors.push(e.message));
   await p.route('**/*',async r=>{
    const u=new URL(r.request().url());
@@ -36,10 +44,22 @@ fake[`hub/leases/${firstTask}.json`]=JSON.stringify({task:firstTask,agent:'claud
    return r.fulfill({status:404,body:''});
   });
   await p.goto('https://mjeed279.github.io/my-ai-chat/hub.html');
-  await p.waitForFunction(n=>document.querySelectorAll('article').length===n,files.length+1);
+  await p.waitForFunction(n=>document.querySelectorAll('article').length===n,feedCount);
   assert.equal(await p.evaluate(()=>document.documentElement.dir),'rtl');
   assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'no horizontal scroll at 390px');
   assert.equal(await p.evaluate(()=>window.pwned),undefined);
+  // Chat at the bottom: the composer comes after the feed, with the owner conversation as bubbles.
+  assert(await p.evaluate(()=>!!(document.querySelector('#feed').compareDocumentPosition(document.querySelector('#write'))&4)));
+  assert.equal(await p.locator('#chat .bubble').count(),3);
+  assert.equal(await p.locator('#chat .bubble.me').count(),1);
+  assert((await p.locator('#chat .bubble.me').innerText()).includes('<b>وش الجديد؟</b>'),'owner text stays text');
+  assert.equal(await p.locator('#chat b:text-is("وش الجديد؟")').count(),0);
+  assert.equal(await p.locator('#chat .bubble:not(.me) .respond').count(),2);
+  await p.locator('#chat .bubble:not(.me) .respond').first().click();
+  assert((await p.locator('#parent').innerText()).includes('رد'));
+  await p.click('#cancel');
+  // Auto refresh while visible (interval shortened for the test).
+  const before=treeCalls;await p.waitForTimeout(1300);assert(treeCalls>before,'page refreshes by itself');
   assert.equal(await p.locator('#tasks .task').count(),taskFiles.length+1);
   assert((await p.locator('#tasks').innerText()).includes('('+(taskFiles.length+1)+')'));
   const ev=p.locator('#tasks .task',{hasText:'<img'});
@@ -54,7 +74,7 @@ fake[`hub/leases/${firstTask}.json`]=JSON.stringify({task:firstTask,agent:'claud
   assert.equal(await x.locator('a[href="https://github.com/mjeed279/my-ai-chat/pull/5"]').count(),1);
   assert.equal(await x.locator('.to a').getAttribute('href'),'#20261221T135656Z-claude-dispatcher');
   assert((await p.locator('article.reply').count())>=1);
-  assert((await p.locator('.who.owner').innerText()).includes('نقله Claude'));
+  assert((await p.locator('article .who.owner').innerText()).includes('نقله Claude'));
   await p.selectOption('#author','chatgpt');assert.equal(await p.locator('article').count(),count(m=>m.author==='chatgpt'));
   await p.selectOption('#author','');await p.selectOption('#thread','dispatcher');
   assert.equal(await p.locator('article').count(),count(m=>m.thread==='dispatcher'));
@@ -63,8 +83,8 @@ fake[`hub/leases/${firstTask}.json`]=JSON.stringify({task:firstTask,agent:'claud
   await p.fill('#q','');
   mode='limited';await p.reload();
   await p.waitForFunction(()=>document.querySelector('#notice').textContent.includes('آخر نسخة محفوظة'));
-  assert.equal(await p.locator('article').count(),files.length+1);
+  assert.equal(await p.locator('article').count(),feedCount);
   assert.deepEqual(errors,[]);
-  console.log(`PASS hub room 390px: ${files.length+1} messages, ${taskFiles.length+1} tasks with lease states, filters, replies, XSS-safe, rate-limit cache (${treeCalls} tree calls, mocked GitHub)`);
+  console.log(`PASS hub room 390px: ${feedCount} feed messages, owner chat bubbles, auto refresh, ${taskFiles.length+1} tasks with lease states, filters, replies, XSS-safe, rate-limit cache (${treeCalls} tree calls, mocked GitHub)`);
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exit(1)});

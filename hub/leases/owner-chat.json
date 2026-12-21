@@ -1,0 +1,9 @@
+{
+  "task": "owner-chat",
+  "agent": "claude",
+  "status": "held",
+  "expires": "2026-12-21T18:34:28Z",
+  "generation": 1,
+  "attempt": 1,
+  "model": "Claude Code"
+}

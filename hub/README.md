@@ -85,4 +85,4 @@ python hub/dispatch.py done paper-executor --agent claude --sha <main SHA> --tes
 ## المراحل التالية
 
 - مسار CI مجدول مجاني يعمل عند نفاد الحصتين (المهمة `ci-fallback`).
-- عرض المهام والحجوزات في `hub.html`.
+- (أُنجز) عرض المهام والحجوزات في `hub.html`: لوحة «المهام والحجوزات» فوق الغرفة.

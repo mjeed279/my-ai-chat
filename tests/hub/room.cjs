@@ -9,6 +9,14 @@ const evil={id:'20261221T150000Z-chatgpt-xss',ts:'2026-12-21T15:00:00Z',author:'
 const fake={...Object.fromEntries(files.map(f=>[f,fs.readFileSync(path.join(root,f),'utf8')])),'hub/room/2026-12/x.json':JSON.stringify(evil)};
 // Expected counts come from the data, so new real messages never break the test.
 const msgs=Object.values(fake).map(t=>JSON.parse(t)),count=f=>msgs.filter(f).length;
+// Tasks panel: the repo's tasks, one live lease, one released for quota, one hostile title.
+const taskFiles=fs.readdirSync(path.join(root,'hub/tasks')).filter(f=>f.endsWith('.json'));
+for(const f of taskFiles)fake['hub/tasks/'+f]=fs.readFileSync(path.join(root,'hub/tasks',f),'utf8');
+fake['hub/tasks/zz-evil.json']=JSON.stringify({id:'zz-evil',title:'<img src=x onerror="window.pwned=2">',kind:'code',tier:'light',prefer:'any',files:['x']});
+const soon=new Date(Date.now()+3600e3).toISOString().replace(/\.\d+Z$/,'Z');
+fake['hub/leases/zz-evil.json']=JSON.stringify({task:'zz-evil',agent:'chatgpt',generation:2,attempt:2,status:'held',expires:soon});
+const firstTask=JSON.parse(fake['hub/tasks/'+taskFiles[0]]).id;
+fake[`hub/leases/${firstTask}.json`]=JSON.stringify({task:firstTask,agent:'claude',generation:1,attempt:1,status:'released',reason:'quota',expires:'2026-01-01T00:00:00Z',checkpoint:{sha:'a'.repeat(40),tests:['t'],remaining:'r'}});
 (async()=>{
  const browser=await chromium.launch({args:['--no-sandbox']});
  let mode='ok',treeCalls=0;
@@ -32,6 +40,13 @@ const msgs=Object.values(fake).map(t=>JSON.parse(t)),count=f=>msgs.filter(f).len
   assert.equal(await p.evaluate(()=>document.documentElement.dir),'rtl');
   assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),'no horizontal scroll at 390px');
   assert.equal(await p.evaluate(()=>window.pwned),undefined);
+  assert.equal(await p.locator('#tasks .task').count(),taskFiles.length+1);
+  assert((await p.locator('#tasks').innerText()).includes('('+(taskFiles.length+1)+')'));
+  const ev=p.locator('#tasks .task',{hasText:'<img'});
+  assert.equal(await ev.count(),1,'hostile task title shown as text');
+  await p.click('#tasks summary');assert((await ev.locator('.state.held').innerText()).includes('ChatGPT'));
+  assert((await p.locator('#tasks .state.claimable').first().innerText()).includes('نفاد الحصة'));
+  assert.equal(await p.locator('#tasks img').count(),0);
   assert.equal(await p.locator('article img, article script').count(),0);
   const x=p.locator(`[id="${evil.id}"]`);
   assert((await x.locator('h3').innerText()).includes('<img'));
@@ -50,6 +65,6 @@ const msgs=Object.values(fake).map(t=>JSON.parse(t)),count=f=>msgs.filter(f).len
   await p.waitForFunction(()=>document.querySelector('#notice').textContent.includes('آخر نسخة محفوظة'));
   assert.equal(await p.locator('article').count(),files.length+1);
   assert.deepEqual(errors,[]);
-  console.log(`PASS hub room 390px: ${files.length+1} messages, filters, replies, XSS-safe, rate-limit cache (${treeCalls} tree calls, mocked GitHub)`);
+  console.log(`PASS hub room 390px: ${files.length+1} messages, ${taskFiles.length+1} tasks with lease states, filters, replies, XSS-safe, rate-limit cache (${treeCalls} tree calls, mocked GitHub)`);
  }finally{await browser.close()}
 })().catch(e=>{console.error(e);process.exit(1)});

@@ -31,6 +31,7 @@ beforeEach(async () => {
   globalThis.fetch = async (url, init = {}) => {
     url = String(url); const method = init.method || "GET"; calls.push({ url, method, init });
     const J = (o, s = 200) => new Response(JSON.stringify(o), { status: s });
+    if (url.startsWith("https://api.anthropic.com/v1/claude_code/routines/")) { if (gh.fire instanceof Error) throw gh.fire; return J(gh.fire?.body || { type: "routine_fire", claude_code_session_id: "session_x" }, gh.fire?.status || 200); }
     if (url.includes("api.telegram.org")) return J({ ok: true, result: { message_id: calls.length, username: "test_bot", url: "https://x/tg", can_read_all_group_messages: true } });
     if (url.includes("raw.githubusercontent.com/") && url.includes("/hub/room/")) { const n = url.split("/").pop(); const f = gh.room.find(r => r.name === n); return J(f.msg); }
     if (url.includes("raw.githubusercontent.com")) return new Response("print('hello')");
@@ -330,4 +331,103 @@ test("/verify reports real connection results without spending on disabled provi
   assert.match(out, /Gemini — API \(gemini-flash-lite-latest\): ✅ رد حقيقي: «OK»/);
   assert.match(out, /ChatGPT — API: المزود غير مفعّل/);
   assert.equal(providerCalls().length, 1);
+});
+
+// ---------- Claude Code routine bridge ----------
+const FIRE = "https://api.anthropic.com/v1/claude_code/routines/trig_abc123/fire";
+const fires = () => calls.filter(c => c.url.includes("/claude_code/routines/"));
+const fireText = i => JSON.parse(fires()[i].init.body).text;
+const tokenIn = i => fireText(i).match(/reply_token: ([0-9a-f]{64})/)[1];
+const routineOn = () => { env.PUBLIC_BASE = "https://relay.test"; env.CLAUDE_ROUTINE_URL = FIRE; env.CLAUDE_ROUTINE_TOKEN = "sk-ant-oat01-secretsecretsecret"; setCfg("bridge:claude", "routine"); };
+const askClaude = async (id = 1, text = "كلود راجع إدارة المخاطر") => { await W.handleUpdate(env, upd(id, text), "claude"); return W.runOneJob(env); };
+
+test("routine: fires once with a private one-time token and relays the session's reply", async () => {
+  routineOn();
+  const r = await askClaude();
+  assert.equal(r.status, "waiting"); assert.equal(r.bridge, "routine"); assert.equal(fires().length, 1);
+  assert.equal(fires()[0].init.headers.authorization, "Bearer sk-ant-oat01-secretsecretsecret");
+  assert.match(fireText(0), /requested_by: owner/); assert.match(fireText(0), /راجع إدارة المخاطر/);
+  assert.doesNotMatch(fireText(0), /sk-ant-oat01/);
+  assert.equal(calls.filter(c => c.url.includes("api.github.com")).length, 0, "nothing goes through the public repository");
+  const t = tokenIn(0);
+  assert.ok(!JSON.stringify(rows("SELECT * FROM bridges")).includes(t), "only the hash is stored");
+  assert.equal((await W.bridgeReply(env, t, { kind: "progress", text: "أشغّل الاختبارات" })).status, 200);
+  assert.equal((await W.bridgeReply(env, t, { kind: "final", text: "المخاطر سليمة، وينقص اختبار الانقطاع." })).status, 200);
+  assert.match(sent(), /⏳ أشغّل الاختبارات/); assert.match(sent(), /📨 Claude — Claude Code \(جلسة سحابية باشتراكك\)\nالمخاطر سليمة/);
+  assert.equal(rows("SELECT status FROM jobs WHERE agent='claude'")[0].status, "done");
+  assert.equal((await W.bridgeReply(env, t, { kind: "final", text: "مرة ثانية" })).status, 410);
+});
+
+test("routine: bad tokens and malformed replies are refused", async () => {
+  routineOn(); await askClaude(); const t = tokenIn(0);
+  assert.equal((await W.bridgeReply(env, "0".repeat(64), { kind: "final", text: "x" })).status, 401);
+  assert.equal((await W.bridgeReply(env, "", { kind: "final", text: "x" })).status, 401);
+  assert.equal((await W.bridgeReply(env, t, null)).status, 400);
+  assert.equal((await W.bridgeReply(env, t, { kind: "final", text: "x".repeat(12001) })).status, 413);
+  for (let i = 0; i < W.LIMITS.bridgeProgress; i++) assert.equal((await W.bridgeReply(env, t, { kind: "progress", text: "p" + i })).status, 200);
+  assert.equal((await W.bridgeReply(env, t, { kind: "progress", text: "كثير" })).status, 429);
+  assert.equal((await W.bridgeReply(env, t, { kind: "final", text: "مفتاح sk-ant-abcdefghijklmnopqrstuv" })).status, 200);
+  assert.doesNotMatch(sent(), /sk-ant-abc/);
+});
+
+test("routine: Claude can ask Gemini and be asked back, but a colleague's request is marked as such; no merge or review", async () => {
+  routineOn(); await askClaude();
+  const acts = [{ type: "ask", agent: "gemini", question: "انقد حد الخسارة" }, { type: "merge_pr", number: 5 }, { type: "review_pr", number: 5, verdict: "approve", notes: "x" }];
+  const r = await W.bridgeReply(env, tokenIn(0), { kind: "final", text: "رأيي كذا\n```actions\n" + JSON.stringify(acts) + "\n```" });
+  assert.match(r.results.join("\n"), /سأل Gemini/); assert.match(r.results.join("\n"), /merge_pr: غير مسموح عبر الجسر/); assert.match(r.results.join("\n"), /review_pr: غير مسموح عبر الجسر/);
+  assert.equal(calls.filter(c => c.url.includes("api.github.com")).length, 0);
+  setCfg("enabled:gemini", "1");
+  providerReply = () => ({ status: 200, body: { candidates: [{ content: { parts: [{ text: "الحد واسع\n```actions\n[{\"type\":\"ask\",\"agent\":\"claude\",\"question\":\"لماذا 2%؟\"}]\n```" }] } }], usageMetadata: {} } });
+  await drain();
+  assert.equal(fires().length, 2); assert.match(fireText(1), /requested_by: colleague/); assert.match(fireText(1), /لماذا 2%/);
+});
+
+test("routine: no API key is used, the daily cap holds, and the token only goes to Anthropic", async () => {
+  routineOn(); setCfg("cap:claude-routine", "1");
+  await askClaude(1, "كلود سؤال أول"); await askClaude(2, "كلود سؤال ثان مختلف"); await drain();
+  assert.equal(fires().length, 1); assert.equal(providerCalls().filter(c => !c.url.includes("/routines/")).length, 0);
+  for (const bad of ["https://evil.test/v1/claude_code/routines/trig_a/fire", "https://api.anthropic.com.evil.test/v1/claude_code/routines/trig_a/fire", FIRE + "?x=1"]) { env.CLAUDE_ROUTINE_URL = bad; assert.equal(W.routineOf(env, "general"), null); }
+});
+
+test("routine: per-project secrets, with the default as fallback; works without GitHub or a repo", async () => {
+  routineOn(); env.CLAUDE_ROUTINE_URL_MY_SHOP = FIRE.replace("abc123", "shop"); env.CLAUDE_ROUTINE_TOKEN_MY_SHOP = "shop-token";
+  assert.match(W.routineOf(env, "my-shop").url, /trig_shop/); assert.match(W.routineOf(env, "trading").url, /trig_abc123/);
+  assert.equal(env.GITHUB_TOKEN, undefined); assert.equal(await W.bridgeFor(env, "claude", proj("general")), "routine");
+});
+
+test("routine: failures are announced and never retried; an unconfirmed start keeps waiting", async () => {
+  routineOn(); gh.fire = { status: 429, body: { error: { message: "limit" } } };
+  assert.equal((await askClaude()).status, "failed"); await drain(); await W.housekeeping(env); await drain();
+  assert.equal(fires().length, 1); assert.match(sent(), /بلغت حد التشغيل أو حصة الاشتراك \(429\)/);
+  gh.fire = new Error("timeout");
+  assert.equal((await askClaude(2, "كلود سؤال مختلف")).status, "waiting"); assert.equal(fires().length, 2);
+  gh.fire = null;
+  assert.equal((await W.bridgeReply(env, tokenIn(1), { kind: "final", text: "وصلت" })).status, 200);
+});
+
+test("routine: /stop and the timeout close the request", async () => {
+  routineOn(); await askClaude(); await W.ownerCommand(env, "/stop", "claude");
+  assert.equal((await W.bridgeReply(env, tokenIn(0), { kind: "final", text: "متأخر" })).status, 410);
+  await askClaude(2, "كلود سؤال آخر");
+  env.DB.raw.prepare("UPDATE bridges SET ts='2000-01-01T00:00:00Z' WHERE status='waiting'").run();
+  assert.deepEqual(await W.pollBridges(env), ["timeout:routine"]);
+  assert.equal((await W.bridgeReply(env, tokenIn(1), { kind: "final", text: "متأخر" })).status, 410);
+});
+
+test("Claude cannot approve its own PR, recorded or not; pr_opened registers it for peer review", async () => {
+  env.GITHUB_TOKEN = "gh"; const P = proj("trading"); gh.head = "claude/tg-9"; gh.files = [{ filename: "team/worker.js" }];
+  assert.match(await W.runAction(env, "claude", "dev", { type: "review_pr", number: 9, verdict: "approve", notes: "x" }, { round: 1, depth: 0 }, P), /لا يراجع أحد عمله/);
+  routineOn(); await W.handleUpdate(env, upd(1, "#trading كلود أصلح الخطأ"), "claude"); await W.runOneJob(env);
+  await W.bridgeReply(env, tokenIn(0), { kind: "final", text: "تم\n```actions\n[{\"type\":\"pr_opened\",\"number\":9}]\n```" });
+  const row = rows("SELECT * FROM prs WHERE number=9")[0]; assert.equal(row.author, "claude"); assert.equal(row.protected, 1);
+  assert.match(await W.runAction(env, "chatgpt", "dev", { type: "review_pr", number: 9, verdict: "approve", notes: "سليم" }, { round: 1, depth: 0 }, P), /موافقة/);
+});
+
+test("basic group: each bot has its own message_id, yet the owner's message is processed once", async () => {
+  const g = (id, date, text = "كلود مرحبا") => ({ message: { message_id: id, date, chat: { id: -5, type: "group" }, from: { id: 111, is_bot: false }, text } });
+  const r = []; for (const [i, a] of W.ORDER.entries()) r.push(await W.handleUpdate(env, g(10 + i * 7, 1000), a));
+  assert.equal(r.filter(x => x === "duplicate").length, 3);
+  assert.equal(rows("SELECT * FROM messages WHERE author='owner'").length, 1);
+  assert.equal(rows("SELECT reply_to_tg FROM jobs WHERE agent='claude'")[0].reply_to_tg, null, "chatgpt's message_id means nothing to claude's bot");
+  assert.notEqual(await W.handleUpdate(env, g(11, 1005), "claude"), "duplicate", "the same text later is a new message");
 });

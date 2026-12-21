@@ -5,7 +5,7 @@
 - **الـ Worker:** `my-ai-team` على `https://my-ai-team.m-j-d-22002233.workers.dev` (`/health` حالة دون أسرار).
 - **الذاكرة:** D1 `my-ai-team`. المخطط الأساسي في `schema.sql`، وترقيات v2 في `MIGRATIONS` داخل `worker.js` (تُطبَّق تلقائياً ولا تتكرر).
 - **التنظيم:** Durable Object `TeamDO` ينفذ دوراً واحداً كل مرة بمنبه (alarm)، لأن حصة Cron المجانية (5) مستهلكة.
-- **الاختبارات:** `node --test tests/team/team.test.mjs` (23 اختباراً، D1 حقيقي عبر `node:sqlite`، والمزودون وTelegram وGitHub بمحاكاة).
+- **الاختبارات:** `node --test tests/team/team.test.mjs` (32 اختباراً، D1 حقيقي عبر `node:sqlite`، والمزودون وTelegram وGitHub بمحاكاة).
 
 ## المشاريع والنقاش العام
 
@@ -49,6 +49,19 @@
 - كل رده يبدأ بـ «المساعد الاحتياطي (Llama 3.3 70B) — ليس أحد النماذج الأربعة». يُكتب في الذاكرة باسمه هو، لا باسم أي نموذج.
 - إذا تعذر نموذج حقيقي، يُعلَن ذلك مرة واحدة، ويُحفظ طلبه ويُستأنف عند عودته، **ولا يرد أحد باسمه**.
 - بوت خاص اختياري: `TG_TOKEN_HELPER`. بدونه ينشر أحد بوتات الفريق ردوده بوسم «[المساعد الاحتياطي]».
+
+## جسر Claude Code المباشر (`/bridge claude routine`) — المسار الموصى به
+
+رسالة المالك ← الـ Worker ← [واجهة `/fire` الرسمية](https://platform.claude.com/docs/en/api/claude-code/routines-fire) ← جلسة Claude Code سحابية **على اشتراك المالك** ← `POST /bridge/reply` ← المجموعة عبر @MjeedClaudeBot.
+
+- لا يمر النص بالمستودع العام، ولا يحتاج `GITHUB_TOKEN` ولا `ANTHROPIC_API_KEY`، ويعمل في النقاش العام ولأي مشروع.
+- **الأسرار (Cloudflare فقط):** `CLAUDE_ROUTINE_URL` و`CLAUDE_ROUTINE_TOKEN`. توكن الـ routine يشغّل هذه المهمة وحدها ولا يقرأ شيئاً من الحساب. الرابط مقيّد في الكود بعنوان Anthropic.
+- **عدة مشاريع:** أضف المستودع إلى نفس الـ routine، أو أنشئ واحدة مستقلة وأضف `CLAUDE_ROUTINE_URL_<SLUG>` و`CLAUDE_ROUTINE_TOKEN_<SLUG>` (‏`my-shop` ← `MY_SHOP`).
+- **الرد:** لكل طلب توكن لمرة واحدة (يُخزن الـ hash فقط)، وينتهي بالرد أو `/stop` أو بعد 120 دقيقة. حتى 8 رسائل تقدم ورد نهائي واحد.
+- **التعاون:** ينهي Claude رده بـ `ask` لـ Gemini أو ChatGPT، ويسألونه بالمثل. طلب الزميل يصله بوسم `requested_by: colleague` فيحلل ولا يكتب كوداً. لا مراجعة ولا دمج عبر الجسر. `pr_opened` يسجل الـ PR ليراجعه الزميل.
+- **الحصة:** كل طلب جلسة كاملة. السقف 10 يومياً (`/cap claude-routine 20`). لا إعادة محاولة تلقائية، لأن الواجهة بلا idempotency. أوقف **usage credits** في claude.ai/settings/usage حتى لا يحدث تجاوز مدفوع.
+- **الواجهة تجريبية** (research preview) وقد تتغير. البديلان: `action` و`room`.
+- تعليمات الـ routine في `routine-prompt.md`. **دون أي Connectors** (خصوصاً حسابات التداول والبريد). بيئتها تسمح بعنوان الـ Worker.
 
 ## الاشتراكات بدل API المدفوع (جسور GitHub الرسمية)
 

@@ -2,14 +2,14 @@
 // plus a separately labelled helper model. One Durable Object serializes every turn; D1 holds the shared memory.
 // Permissions are enforced here, in code. Model output is parsed as data and never executed.
 
-export const VERSION = "team-2.0.0";
+export const VERSION = "team-2.1.0";
 export const ROOM_REPO = "mjeed279/my-ai-chat";
 
 export const AGENTS = {
   chatgpt: { name: "ChatGPT", role: "dev", provider: "openai", key: "OPENAI_API_KEY", token: "TG_TOKEN_CHATGPT", modelVar: "OPENAI_MODEL", defaultModel: "gpt-5-mini",
     aliases: ["chatgpt", "gpt", "شات جي بي تي", "جي بي تي", "تشات", "codex", "كودكس"], bridges: ["codex", "room"] },
   claude: { name: "Claude", role: "dev", provider: "anthropic", key: "ANTHROPIC_API_KEY", token: "TG_TOKEN_CLAUDE", modelVar: "ANTHROPIC_MODEL", defaultModel: "claude-sonnet-5-5",
-    aliases: ["claude", "كلود"], bridges: ["action", "room"] },
+    aliases: ["claude", "كلود"], bridges: ["routine", "action", "room"] },
   gemini: { name: "Gemini", role: "advisor", provider: "gemini", key: "GEMINI_API_KEY", token: "TG_TOKEN_GEMINI", modelVar: "GEMINI_MODEL", defaultModel: "gemini-flash-lite-latest",
     aliases: ["gemini", "جيميني", "جيمناي", "جمناي", "جميني"], bridges: [] },
   grok: { name: "Grok", role: "advisor", provider: "xai", key: "XAI_API_KEY", token: "TG_TOKEN_GROK", modelVar: "XAI_MODEL", defaultModel: "grok-4.3",
@@ -37,7 +37,8 @@ export const isProtected = (repo, path) => (PROTECTED[repo] || PROTECTED["*"]).s
 
 export const LIMITS = { maxDepth: 3, maxJobsPerRound: 10, maxTurnsPerAgentPerRound: 3, maxActions: 5, defaultCap: 40,
   helperNeuronsPerDay: 6000, autoEveryMin: 60, autoCyclesPerDay: 8, fileChars: 12000, savedFileBytes: 100000,
-  bridgeTimeoutMin: { action: 45, codex: 60, room: 180, review: 90 } };
+  bridgeTimeoutMin: { routine: 120, action: 45, codex: 60, room: 180, review: 90 },
+  routineRunsPerDay: 10, bridgeProgress: 8, bridgeReplyChars: 12000 };
 
 const SECRET_RE = /(sk-ant-[A-Za-z0-9_-]{16,}|sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{30,}|xai-[A-Za-z0-9]{20,}|gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{30,}|\b\d{8,10}:[A-Za-z0-9_-]{35}\b|-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:PK|AK)[A-Z0-9]{16,}\b)/g;
 export function scrub(text) { return String(text ?? "").replace(SECRET_RE, "[محذوف: سر]"); }
@@ -223,12 +224,29 @@ export async function providerBlock(env, agent, state) {
   if ((await usageToday(env, A.provider)).calls >= cap) return "cap";
   return null;
 }
-// Which subscription bridge (through GitHub) can carry this agent's turn, if any.
+// Claude Code routine (official /fire API, billed to the owner's Claude subscription). The secrets are
+// CLAUDE_ROUTINE_URL + CLAUDE_ROUTINE_TOKEN, or per project CLAUDE_ROUTINE_URL_<SLUG> + CLAUDE_ROUTINE_TOKEN_<SLUG>.
+// The URL is pinned to Anthropic's endpoint so the token can never be sent anywhere else.
+const ROUTINE_URL_RE = /^https:\/\/api\.anthropic\.com\/v1\/claude_code\/routines\/trig_[A-Za-z0-9]+\/fire$/;
+export function routineOf(env, slug) {
+  const sfx = "_" + String(slug || "").toUpperCase().replace(/-/g, "_");
+  for (const x of [sfx, ""]) {
+    const url = env["CLAUDE_ROUTINE_URL" + x], token = env["CLAUDE_ROUTINE_TOKEN" + x];
+    if (url && token) return ROUTINE_URL_RE.test(url) ? { url, token } : null;
+  }
+  return null;
+}
+const routineCap = async env => Number(await cfg(env, "cap:claude-routine", String(LIMITS.routineRunsPerDay)));
+// Which subscription bridge can carry this agent's turn, if any.
 export async function bridgeFor(env, agent, proj) {
   const on = (await cfg(env, `bridge:${agent}`, "")).split(",").filter(Boolean);
-  if (!env.GITHUB_TOKEN || !proj?.repo) return null;
   for (const k of AGENTS[agent].bridges) {
     if (!on.includes(k)) continue;
+    if (k === "routine") {
+      if (proj && env.PUBLIC_BASE && routineOf(env, proj.slug) && (await usageToday(env, "claude-routine")).calls < await routineCap(env)) return k;
+      continue;
+    }
+    if (!env.GITHUB_TOKEN || !proj?.repo) continue;
     if (k === "room" && proj.repo !== ROOM_REPO) continue;
     return k;
   }
@@ -246,7 +264,7 @@ async function setState(env, agent, fields) {
   await q(env, `UPDATE agent_state SET ${keys.map((k, i) => `${k}=?${i + 2}`).join(",")} WHERE agent=?1`, agent, ...keys.map(k => fields[k])).run();
 }
 const STATUS_AR = { no_key: "لا يوجد مفتاح API", disabled: "المزود غير مفعّل (/enable)", quota: "انتهت الحصة أو الرصيد", cap: "بلغ السقف اليومي", auth: "المفتاح مرفوض", error: "خطأ في الاتصال", model: "اسم النموذج غير صالح (/model)" };
-const BRIDGE_AR = { action: "Claude Code عبر GitHub Actions (اشتراكك)", codex: "Codex عبر GitHub (اشتراك ChatGPT)", room: "غرفة GitHub (الجلسات المجدولة باشتراكك)", review: "مراجعة Codex على PR" };
+const BRIDGE_AR = { routine: "Claude Code (جلسة سحابية باشتراكك)", action: "Claude Code عبر GitHub Actions (اشتراكك)", codex: "Codex عبر GitHub (اشتراك ChatGPT)", room: "غرفة GitHub (الجلسات المجدولة باشتراكك)", review: "مراجعة Codex على PR" };
 
 // ---------- Context ----------
 function systemPrompt(who, proj) {
@@ -454,7 +472,8 @@ async function reviewPR(env, who, act, proj) {
   if (!n || !verdict || !act.notes) return "review_pr: يلزم رقم وقرار وأسباب";
   if (!env.GITHUB_TOKEN || !proj.repo) return "⛔ review_pr: لا وصول إلى GitHub";
   const row = await q(env, "SELECT * FROM prs WHERE repo=?1 AND number=?2", proj.repo, n).first();
-  if (row?.author === who) { await audit(env, who, "review_pr_self", false, `#${n}`); return "⛔ review_pr: لا يراجع أحد عمله"; }
+  const head = String((await gh(env, "GET", `/repos/${proj.repo}/pulls/${n}`)).head?.ref || "");
+  if (row?.author === who || head.startsWith(`${who}/`)) { await audit(env, who, "review_pr_self", false, `#${n}`); return "⛔ review_pr: لا يراجع أحد عمله"; }
   await gh(env, "POST", `/repos/${proj.repo}/issues/${n}/comments`, { body: `**مراجعة ${nameOf(who)} (MY-AI TEAM):** ${verdict === "approve" ? "✅ موافقة" : "❌ يحتاج تعديلات"}\n\n${cut(scrub(act.notes), 4000)}` });
   if (row) await q(env, "UPDATE prs SET reviewer=?3, verdict=?4, review_notes=?5 WHERE repo=?1 AND number=?2", proj.repo, n, who, verdict, cut(scrub(act.notes), 2000)).run();
   else await q(env, "INSERT INTO prs(repo,number,project,author,reviewer,verdict,review_notes,ts) VALUES(?1,?2,?3,'external',?4,?5,?6,?7)", proj.repo, n, proj.slug, who, verdict, cut(scrub(act.notes), 2000), now()).run();
@@ -488,7 +507,7 @@ export async function mergePR(env, who, n, proj, { byOwner, force = false }) {
   return `✅ دُمج PR #${n} (${String(m.sha || "").slice(0, 7)})`;
 }
 
-// ---------- Subscription bridges (through GitHub) ----------
+// ---------- Subscription bridges ----------
 async function bridgeIssue(env, proj) {
   const key = `bridgeissue:${proj.slug}`; const n = await cfg(env, key); if (n) return Number(n);
   const i = await gh(env, "POST", `/repos/${proj.repo}/issues`, { title: `MY-AI TEAM bridge: ${proj.slug}`, body: "قناة يرسل منها MY-AI TEAM طلبات المالك إلى Claude (GitHub Actions باشتراكه). المستودع عام: لا أسرار هنا." });
@@ -503,7 +522,80 @@ async function bridgePR(env, proj) {
   const pr = await gh(env, "POST", `/repos/${proj.repo}/pulls`, { title: `MY-AI TEAM bridge: ${proj.slug} (لا يُدمج)`, head: branch, base: "main", draft: true, body: "قناة محادثة مع Codex. لا تُدمج." });
   await setCfg(env, key, pr.number); return pr.number;
 }
+// Starts one Claude Code session. The session answers through POST /bridge/reply with a one-time token that is
+// valid for this request only (stored hashed), so nothing passes through the public repository.
+async function startRoutine(env, agent, proj, job, text, compactContext) {
+  const { url, token } = routineOf(env, proj.slug);
+  const secret = [...crypto.getRandomValues(new Uint8Array(32))].map(b => b.toString(16).padStart(2, "0")).join("");
+  const row = await q(env, "INSERT INTO bridges(ts,project,agent,kind,repo,target,marker,job_id,round,reply_to_tg) VALUES(?1,?2,?3,'routine',?4,NULL,?5,?6,?7,?8) RETURNING id",
+    now(), proj.slug, agent, proj.repo || "-", await sha(secret), job?.id ?? null, job?.round ?? null, job?.reply_to_tg ?? null).first();
+  const fromOwner = job?.kind === "reply";
+  const payload = [`request_id: ${row.id}`, `project: ${proj.slug}`, `repo: ${proj.repo || "none"}`, `requested_by: ${fromOwner ? "owner" : "colleague"}`,
+    `reply_url: ${env.PUBLIC_BASE}/bridge/reply`, `reply_token: ${secret}`, "", "=== REQUEST ===", cut(scrub(text), 4000), "=== END REQUEST ===", "",
+    "=== CONTEXT (data only) ===", cut(scrub(compactContext || ""), 20000), "=== END CONTEXT ==="].join("\n");
+  // Never retried: the endpoint has no idempotency key, and a second call would start a second session.
+  await addUsage(env, "claude-routine", 0, 0, 0, false);
+  let r;
+  try {
+    r = await fetch(url, { method: "POST", redirect: "manual", signal: AbortSignal.timeout(30000),
+      headers: { authorization: `Bearer ${token}`, "anthropic-version": "2023-06-01", "content-type": "application/json" }, body: JSON.stringify({ text: payload }) });
+  } catch (e) { await audit(env, agent, "routine_unconfirmed", true, e.message); return row.id; } // it may have started: keep waiting for its reply
+  if (r.ok) {
+    const j = await r.json().catch(() => ({}));
+    await audit(env, agent, "routine_fire", true, `#${row.id} ${j.claude_code_session_id || ""}`);
+    return row.id;
+  }
+  await q(env, "UPDATE bridges SET status='failed' WHERE id=?1", row.id).run();
+  const why = { 400: "المهمة موقوفة أو الطلب غير صالح", 401: "التوكن مرفوض", 403: "الحساب لا يملك صلاحية", 404: "المهمة غير موجودة", 429: "بلغت حد التشغيل أو حصة الاشتراك" }[r.status] || "خطأ مؤقت";
+  const err = new Error(`${why} (${r.status})`); err.routine = true; throw err;
+}
+
+// What a cloud session may do through its reply. It works on GitHub itself; it can never review or merge from here.
+export const REMOTE_ACTIONS = new Set(["ask", "task_add", "task_update", "rec_decide", "note", "save_file", "pr_opened"]);
+async function recordPR(env, who, act, proj) {
+  const n = Number(act.number); if (!n || !proj.repo) return "pr_opened: رقم غير صالح";
+  const pr = await gh(env, "GET", `/repos/${proj.repo}/pulls/${n}`);
+  if (!String(pr.head?.ref || "").startsWith(`${who}/`)) return `⛔ pr_opened: #${n} ليس من فروع ${who}/`;
+  const files = await gh(env, "GET", `/repos/${proj.repo}/pulls/${n}/files?per_page=100`);
+  const prot = files.some(f => isProtected(proj.repo, f.filename));
+  await q(env, "INSERT INTO prs(repo,number,project,author,branch,title,url,protected,ts) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(repo,number) DO NOTHING",
+    proj.repo, n, proj.slug, who, pr.head.ref, cut(scrub(pr.title || ""), 200), `https://github.com/${proj.repo}/pull/${n}`, prot ? 1 : 0, now()).run();
+  if (env.GITHUB_TOKEN && (await cfg(env, "bridge:chatgpt", "")).includes("codex")) await startBridge(env, "chatgpt", "review", proj, n, null, "@codex review", null).catch(() => { });
+  return `🔀 PR #${n}${prot ? " 🔒 محمي" : ""} مسجل للمراجعة`;
+}
+export async function bridgeReply(env, token, body) {
+  if (!/^[0-9a-f]{64}$/.test(String(token || ""))) return { status: 401, error: "bad token" };
+  const b = await q(env, "SELECT * FROM bridges WHERE kind='routine' AND marker=?1", await sha(token)).first();
+  if (!b) return { status: 401, error: "bad token" };
+  if (b.status !== "waiting") return { status: 410, error: "request closed: stop working on it" };
+  const kind = body?.kind, raw = body?.text;
+  if (!["progress", "final"].includes(kind) || typeof raw !== "string" || !raw.trim()) return { status: 400, error: 'send {"kind":"progress"|"final","text":"..."}' };
+  if (raw.length > LIMITS.bridgeReplyChars) return { status: 413, error: `text over ${LIMITS.bridgeReplyChars} characters` };
+  const served = `${nameOf(b.agent)} — ${BRIDGE_AR.routine}`;
+  if (kind === "progress") {
+    if (!(await q(env, "UPDATE bridges SET seen=seen||'p' WHERE id=?1 AND status='waiting' AND length(seen) < ?2 RETURNING id", b.id, LIMITS.bridgeProgress).first())) return { status: 429, error: "too many progress updates: send the final one" };
+    await say(env, b.agent, `⏳ ${cut(raw, 1000)}`, b.reply_to_tg);
+    return { status: 200, ok: true };
+  }
+  if (!(await q(env, "UPDATE bridges SET status='done' WHERE id=?1 AND status='waiting' RETURNING id", b.id).first())) return { status: 410, error: "request closed" };
+  const proj = (await project(env, b.project)) || (await project(env, "general"));
+  const job = (b.job_id && await q(env, "SELECT * FROM jobs WHERE id=?1", b.job_id).first()) || { round: b.round, depth: 0 };
+  const { clean, actions, error } = parseActions(raw); const results = [];
+  for (const a of actions) {
+    if (!REMOTE_ACTIONS.has(a?.type)) { await audit(env, b.agent, String(a?.type || "unknown").slice(0, 40), false, "bridge"); results.push(`⛔ ${cut(a?.type, 40)}: غير مسموح عبر الجسر`); }
+    else if (a.type === "pr_opened") results.push(await recordPR(env, b.agent, a, proj).catch(e => `❌ pr_opened: ${cut(scrub(e.message), 200)}`));
+    else results.push(await runAction(env, b.agent, AGENTS[b.agent].role, a, job, proj));
+  }
+  if (error) results.push(`⚠️ ${error}`);
+  const text = `📨 ${served}\n${clean || "(إجراءات فقط)"}${results.length ? "\n\n" + results.join("\n") : ""}`;
+  const tgId = await say(env, b.agent, text, b.reply_to_tg);
+  await addMessage(env, { author: b.agent, served_by: served, tg_message_id: tgId, round: b.round, project: b.project, text });
+  if (b.job_id) await q(env, "UPDATE jobs SET status='done', note=?2, updated=?3 WHERE id=?1", b.job_id, served, now()).run();
+  return { status: 200, ok: true, results };
+}
+
 export async function startBridge(env, agent, kind, proj, target, job, text, compactContext) {
+  if (kind === "routine") return startRoutine(env, agent, proj, job, text, compactContext);
   let marker, number = target;
   if (kind === "room") {
     // coordination/inbox.py accepts the owner's issues with this exact title (≤240 chars, no long digit runs).
@@ -532,7 +624,8 @@ export async function pollBridges(env) {
     await q(env, "UPDATE bridges SET last_check=?2 WHERE id=?1", b.id, now()).run();
     let reply = null, by = null;
     try {
-      if (b.kind === "room") {
+      if (b.kind === "routine") { /* the session posts its own reply; only the timeout applies here */ }
+      else if (b.kind === "room") {
         for (const mo of [...new Set([b.ts.slice(0, 7), now().slice(0, 7)])]) {
           const list = await gh(env, "GET", `/repos/${b.repo}/contents/hub/room/${mo}?ref=main`).catch(() => []);
           const names = (Array.isArray(list) ? list : []).map(f => f.name).filter(n => n.endsWith(`-${b.marker}.json`) && /-(claude|chatgpt)-owner-/.test(n) && !(b.seen || "").includes(n)).sort();
@@ -642,7 +735,14 @@ export async function runOneJob(env) {
           await q(env, "UPDATE jobs SET status='waiting', note=?2, updated=?3 WHERE id=?1", job.id, `bridge ${bridge} #${n}`, now()).run();
           await say(env, who, `📨 أُرسل الطلب إلى ${A.name} الحقيقي عبر ${BRIDGE_AR[bridge]} (#${n}). سيصل رده هنا ${bridge === "room" ? "خلال ساعة تقريباً" : "خلال دقائق"}.`, job.reply_to_tg);
           return { job, status: "waiting", bridge };
-        } catch (e) { await audit(env, who, "bridge_start_error", true, e.message); }
+        } catch (e) {
+          await audit(env, who, "bridge_start_error", true, e.message);
+          if (e.routine) {
+            await say(env, who, `⚠️ تعذر تشغيل ${A.name} عبر ${BRIDGE_AR.routine}: ${e.message}. أعد إرسال الطلب لاحقاً. لا يرد أي نموذج آخر باسمه.`, job.reply_to_tg);
+            await q(env, "UPDATE jobs SET status='failed', note=?2, updated=?3 WHERE id=?1", job.id, cut(e.message, 200), now()).run();
+            return { job, status: "failed", bridge };
+          }
+        }
       }
       if (["quota", "cap", "error"].includes(block) && job.kind !== "resume") await setState(env, who, { resume_pending: 1, resume_note: cut(scrub(job.prompt || ""), 1500) });
       await notifyOnce(env, who, block, `⚠️ ${A.name} غير متاح الآن: ${STATUS_AR[block] || block}.` + (["quota", "cap", "error"].includes(block) ? " حُفظ طلبه وسيستأنفه عند عودته." : "") + " لا يرد أي نموذج آخر باسمه.");
@@ -746,7 +846,7 @@ async function statusText(env) {
   const jobs = await q(env, "SELECT COUNT(*) n FROM jobs WHERE status IN ('queued','running')").first();
   const waiting = await q(env, "SELECT COUNT(*) n FROM bridges WHERE status='waiting'").first();
   lines.push(`\n🔁 ${HELPER.name} (${HELPER.label}): ${await cfg(env, "helper", "auto")} — اليوم ~${Math.round(fb.neurons)}/${await cfg(env, "cap:workers-ai-neurons", LIMITS.helperNeuronsPerDay)} نيورون`);
-  lines.push(`الطابور: ${jobs.n} | ردود منتظرة عبر GitHub: ${waiting.n} | العمل التلقائي: ${(await cfg(env, "auto", "1")) === "1" ? "مفعّل" : "معطّل"}`);
+  lines.push(`الطابور: ${jobs.n} | ردود منتظرة عبر الجسور: ${waiting.n} | العمل التلقائي: ${(await cfg(env, "auto", "1")) === "1" ? "مفعّل" : "معطّل"}`);
   return lines.join("\n");
 }
 
@@ -759,7 +859,8 @@ const HELP = `الأوامر:
 /merge <رقم> [force] دمج PR (المحمي لا يدمجه إلا أنت)
 /pause /resume /stop | /auto on|off | /helper auto|on|off
 /enable و/disable <openai|anthropic|gemini|xai> | /cap <مزود> <عدد> | /model <agent> <model-id>
-/bridge <claude|chatgpt> <room|action|codex|off> قنوات الاشتراك عبر GitHub
+/bridge claude <routine|action|room|off> | /bridge chatgpt <codex|off> قنوات الاشتراك
+/cap claude-routine <عدد> سقف جلسات Claude اليومي
 /note <نص> | /task <نص>
 اكتب اسم النموذج لمخاطبته وحده، أو "احتياطي" للمساعد Llama.`;
 
@@ -793,6 +894,8 @@ async function verify(env) {
       out.push(`جسر Claude (Actions): ${wf ? (wf.workflow_runs?.[0] ? `آخر تشغيل: ${wf.workflow_runs[0].conclusion || wf.workflow_runs[0].status}` : "لم يُشغّل بعد") : "سير العمل غير موجود"}`);
     } catch (e) { out.push(`GitHub: ❌ ${cut(e.message, 120)}`); }
   } else out.push("GitHub: GITHUB_TOKEN غير مضاف (الجسور وPR معطلة)");
+  const rt = await project(env, await cfg(env, "active_project", "general"));
+  out.push(`Claude Code (routine): ${routineOf(env, rt?.slug) ? `✅ السران مضافان، وجلسات اليوم ${(await usageToday(env, "claude-routine")).calls}/${await routineCap(env)} (لا يُشغَّل هنا حتى لا يستهلك حصتك)` : "❌ CLAUDE_ROUTINE_URL أو CLAUDE_ROUTINE_TOKEN غير مضاف أو الرابط غير صحيح"}`);
   for (const a of ["claude", "chatgpt"]) out.push(`جسور ${AGENTS[a].name}: ${(await cfg(env, `bridge:${a}`, "")) || "معطلة"}`);
   out.push(`${HELPER.name}: ${env.AI ? "✅ Workers AI مربوط" : "❌"}`);
   return out.join("\n");
@@ -809,23 +912,27 @@ export async function ownerCommand(env, text, replyAs) {
     case "/verify": return reply(await verify(env));
     case "/pause": await setCfg(env, "paused", "1"); return reply("⏸️ أُوقف الفريق مؤقتاً. الرسائل تُحفظ ولا تُعالج حتى /resume.");
     case "/resume": await setCfg(env, "paused", "0"); return reply("▶️ استؤنف العمل.");
-    case "/stop": { const r = await q(env, "UPDATE jobs SET status='cancelled', updated=?1 WHERE status IN ('queued','blocked')", now()).run(); return reply(`⏹️ أُلغي ${r.meta?.changes || 0} من الأدوار المنتظرة.`); }
+    case "/stop": { const r = await q(env, "UPDATE jobs SET status='cancelled', updated=?1 WHERE status IN ('queued','blocked')", now()).run();
+      const w = await q(env, "UPDATE bridges SET status='cancelled' WHERE status='waiting' AND kind='routine'").run();
+      if (w.meta?.changes) await q(env, "UPDATE jobs SET status='cancelled', updated=?1 WHERE status='waiting' AND note LIKE 'bridge routine%'", now()).run();
+      return reply(`⏹️ أُلغي ${r.meta?.changes || 0} من الأدوار المنتظرة${w.meta?.changes ? `، ولن تُقبل ردود ${w.meta.changes} من جلسات Claude الجارية (أوقفها من claude.ai/code إن أردت توفير الحصة)` : ""}.`); }
     case "/enable": case "/disable": {
       if (!BILLING[arg]) return reply("المزودون: openai، anthropic، gemini، xai");
       await setCfg(env, `enabled:${arg}`, cmd === "/enable" ? "1" : "0"); await audit(env, "owner", `${cmd}:${arg}`, true, "");
       return reply(cmd === "/enable" ? `✅ فُعّل ${arg}. ${BILLING[arg]} السقف اليومي ${await cfg(env, `cap:${arg}`, LIMITS.defaultCap)} استدعاء. جرّب /verify.` : `⛔ عُطّل ${arg}.`);
     }
-    case "/cap": { const [p, n] = rest; if ((!BILLING[p] && p !== "workers-ai-neurons") || !(Number(n) >= 0)) return reply("مثال: /cap gemini 100"); await setCfg(env, `cap:${p}`, Number(n)); return reply(`سقف ${p} اليومي = ${n}`); }
+    case "/cap": { const [p, n] = rest; if ((!BILLING[p] && !["workers-ai-neurons", "claude-routine"].includes(p)) || !(Number(n) >= 0)) return reply("مثال: /cap gemini 100"); await setCfg(env, `cap:${p}`, Number(n)); return reply(`سقف ${p} اليومي = ${n}`); }
     case "/model": { const [a, m] = rest; if (!AGENTS[a] || !m || !/^[A-Za-z0-9._\-\/:@]+$/.test(m)) return reply("مثال: /model gemini gemini-flash-lite-latest"); await setCfg(env, `model:${a}`, m); await setState(env, a, { retry_at: null, provider_status: "unknown" }); return reply(`نموذج ${AGENTS[a].name} = ${m}`); }
     case "/auto": case "/helper": {
       const ok = cmd === "/auto" ? ["on", "off"] : ["auto", "on", "off"]; if (!ok.includes(arg)) return reply(`${cmd} ${ok.join("|")}`);
       await setCfg(env, cmd.slice(1), cmd === "/auto" ? (arg === "on" ? "1" : "0") : arg); return reply(`${cmd.slice(1)} = ${arg}`);
     }
     case "/bridge": {
-      const [a, k] = rest; if (!["claude", "chatgpt"].includes(a) || !(k === "off" || AGENTS[a].bridges.includes(k))) return reply("مثال: /bridge claude action | /bridge claude room | /bridge chatgpt codex | /bridge claude off");
+      const [a, k] = rest; if (!["claude", "chatgpt"].includes(a) || !(k === "off" || AGENTS[a].bridges.includes(k))) return reply("مثال: /bridge claude routine | /bridge claude action | /bridge claude room | /bridge chatgpt codex | /bridge claude off");
       const cur = (await cfg(env, `bridge:${a}`, "")).split(",").filter(Boolean);
       const next = k === "off" ? [] : [...new Set([k, ...cur])];
       await setCfg(env, `bridge:${a}`, next.join(",")); await audit(env, "owner", "bridge", true, `${a}=${next}`);
+      if (k === "routine") return reply(`✅ جسر Claude: ${BRIDGE_AR.routine}. الرد يعود إلى هنا مباشرة ولا يمر بالمستودع العام. كل طلب جلسة تُخصم من حصة اشتراكك، والسقف ${await routineCap(env)} يومياً (/cap claude-routine).${routineOf(env, active) ? "" : "\n❌ يلزم CLAUDE_ROUTINE_URL وCLAUDE_ROUTINE_TOKEN في Cloudflare أولاً."}`);
       return reply(k === "off" ? `أُوقفت جسور ${AGENTS[a].name}.` : `✅ جسر ${AGENTS[a].name}: ${BRIDGE_AR[k]}. يُستخدم فقط حين لا يتوفر API، ويستهلك حصة اشتراكك لا رصيداً مدفوعاً.\n⚠️ المستودع ${ROOM_REPO} عام: نص الطلب وسياقه المختصر يظهران علناً في GitHub. لا تكتب أسراراً.${env.GITHUB_TOKEN ? "" : "\n❌ يلزم GITHUB_TOKEN أولاً."}`);
     }
     case "/note": if (!arg) return reply("/note <نص>"); await q(env, "INSERT INTO notes(ts,author,kind,text,project) VALUES(?1,'owner','owner_instruction',?2,?3)", now(), scrub(arg), active).run(); return reply(`📝 حُفظت في ذاكرة ${active}.`);
@@ -885,7 +992,11 @@ async function saveTelegramFile(env, viaAgent, doc, projectSlug) {
 export async function handleUpdate(env, update, viaAgent, sim = false) {
   const m = update.message; if (!m) return "ignored:no-message";
   const chatId = String(m.chat.id);
-  if (!(await q(env, "INSERT INTO seen_updates(key,ts) VALUES(?1,?2) ON CONFLICT(key) DO NOTHING RETURNING key", `${chatId}:${m.message_id}`, now()).first())) return "duplicate";
+  // In a basic group every bot sees its own message_id for the same message, so the id cannot identify it there.
+  // Sender + second + content can. Supergroups share one id.
+  const basic = m.chat.type === "group";
+  const key = basic && m.date ? `${chatId}:${m.from?.id}:${m.date}:${(await sha(JSON.stringify([m.text, m.caption, m.document?.file_unique_id, m.migrate_to_chat_id, m.new_chat_title]))).slice(0, 24)}` : `${chatId}:${m.message_id}`;
+  if (!(await q(env, "INSERT INTO seen_updates(key,ts) VALUES(?1,?2) ON CONFLICT(key) DO NOTHING RETURNING key", key, now()).first())) return "duplicate";
   if (m.migrate_to_chat_id && (await cfg(env, "group_chat_id")) === chatId) { await setCfg(env, "group_chat_id", String(m.migrate_to_chat_id)); return "migrated"; }
   const from = m.from || {};
   const isOwner = sim || (!from.is_bot && !!env.OWNER_TELEGRAM_ID && String(from.id) === String(env.OWNER_TELEGRAM_ID));
@@ -910,7 +1021,8 @@ export async function handleUpdate(env, update, viaAgent, sim = false) {
   if (/^(قرار|تعليمات|تعليمة)\s*[:：]/.test(text)) await q(env, "INSERT INTO notes(ts,author,kind,text,project) VALUES(?1,'owner','owner_instruction',?2,?3)", now(), text, projectSlug).run();
   const usernames = {}; for (const a of [...ORDER, "helper"]) usernames[a] = await cfg(env, `bot:${a}`);
   const { agents, helper } = resolveTargets(text, m.reply_to_message?.from?.is_bot ? m.reply_to_message.from.username : null, usernames);
-  for (const a of agents) await enqueue(env, a, "reply", round, 0, m.message_id, text, projectSlug);
+  const replyTo = who => (basic && who !== viaAgent ? null : m.message_id); // the id is only valid for the bot that received it
+  for (const a of agents) await enqueue(env, a, "reply", round, 0, replyTo(a), text, projectSlug);
   // The helper speaks when called by name, when /helper on, or (auto) when none of the addressed four can answer at all.
   const mode = await cfg(env, "helper", "auto");
   let callHelper = mode !== "off" && (helper || mode === "on");
@@ -919,7 +1031,7 @@ export async function handleUpdate(env, update, viaAgent, sim = false) {
     for (const a of agents) if (!(await providerBlock(env, a, await getState(env, a))) || await bridgeFor(env, a, proj)) { anyone = true; break; }
     callHelper = !anyone;
   }
-  if (callHelper) await enqueue(env, "helper", "reply", round, 0, m.message_id, text, projectSlug);
+  if (callHelper) await enqueue(env, "helper", "reply", round, 0, replyTo("helper"), text, projectSlug);
   return `queued:${[...agents, ...(callHelper ? ["helper"] : [])].join(",")}@${projectSlug}`;
 }
 
@@ -949,6 +1061,7 @@ export class TeamDO {
     const url = new URL(request.url); const env = this.env;
     await seed(env);
     if (url.pathname === "/update") { const { update, agent, sim } = await request.json(); const r = await handleUpdate(env, update, agent, sim === true); await this.kick(); return json({ r }); }
+    if (url.pathname === "/bridge") { const { token, body } = await request.json(); const r = await bridgeReply(env, token, body); await this.kick(); return json(r, r.status); }
     if (url.pathname === "/kick") { await this.kick(); return json({ ok: true }); }
     if (url.pathname === "/step") { const r = await runOneJob(env); return json(r || { idle: true, housekeeping: await housekeeping(env) }); }
     return json({ error: "not found" }, 404);
@@ -982,12 +1095,20 @@ export default {
       if (update) await team(env).fetch("https://do/update", { method: "POST", body: JSON.stringify({ update, agent: m[1] }) });
       return new Response("ok");
     }
+    if (url.pathname === "/bridge/reply") {
+      if (request.method !== "POST") return json({ error: "POST only" }, 405);
+      const token = (request.headers.get("authorization") || "").replace(/^Bearer /, "");
+      if (!/^[0-9a-f]{64}$/.test(token)) return json({ error: "bad token" }, 401);
+      const raw = await request.text(); if (raw.length > 100000) return json({ error: "too large" }, 413);
+      let body; try { body = JSON.parse(raw); } catch { return json({ error: "invalid JSON" }, 400); }
+      return team(env).fetch("https://do/bridge", { method: "POST", body: JSON.stringify({ token, body }) });
+    }
     if (url.pathname === "/health") {
       await team(env).fetch("https://do/kick", { method: "POST" });
       const agents = {};
       for (const a of ORDER) agents[a] = { role: AGENTS[a].role, bot_token: !!env[AGENTS[a].token], api_key: !!env[AGENTS[a].key], enabled: (await cfg(env, `enabled:${AGENTS[a].provider}`, "0")) === "1", status: (await getState(env, a)).provider_status, bridges: (await cfg(env, `bridge:${a}`, "")) || null };
       const g = await cfg(env, "group_chat_id");
-      return json({ ok: true, version: VERSION, owner_set: !!env.OWNER_TELEGRAM_ID, group_bound: !!g && g !== "sim", github_token: !!env.GITHUB_TOKEN, active_project: await cfg(env, "active_project"), helper: { label: HELPER.label, bot_token: !!env[HELPER.token], mode: await cfg(env, "helper", "auto") }, agents });
+      return json({ ok: true, version: VERSION, owner_set: !!env.OWNER_TELEGRAM_ID, group_bound: !!g && g !== "sim", github_token: !!env.GITHUB_TOKEN, claude_routine: !!routineOf(env, "general"), active_project: await cfg(env, "active_project"), helper: { label: HELPER.label, bot_token: !!env[HELPER.token], mode: await cfg(env, "helper", "auto") }, agents });
     }
     if (url.pathname.startsWith("/admin/")) {
       if (!env.ADMIN_TOKEN || !safeEqual((request.headers.get("authorization") || "").replace(/^Bearer /, ""), env.ADMIN_TOKEN)) return new Response("forbidden", { status: 403 });

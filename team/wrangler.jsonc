@@ -2,7 +2,7 @@
   // Deployed shape of the my-ai-team Worker. Secrets (bot tokens, API keys, OWNER_TELEGRAM_ID,
   // GITHUB_TOKEN, TG_WEBHOOK_SECRET, ADMIN_TOKEN) live only in Cloudflare and survive deploys.
   "name": "my-ai-team",
-  "main": "worker.js",
+  "main": "entry.js",
   "compatibility_date": "2026-11-01",
   "account_id": "c74e37d8c845521a676dd7ae10974a91",
   "workers_dev": true,

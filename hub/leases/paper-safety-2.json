@@ -1,8 +1,15 @@
 {
   "task": "paper-safety-2",
   "agent": "claude",
-  "status": "held",
+  "status": "done",
   "expires": "2026-12-22T01:28:55Z",
   "generation": 1,
-  "attempt": 1
+  "attempt": 1,
+  "checkpoint": {
+    "sha": "ae292ecbe97eb597dccd93a953592939368ec75a",
+    "tests": [
+      "tests/trading 115 OK; 29 runner tests on a simulated Alpaca; 9 safety mutations each fail a test; real broker-check run 50925671030 ok (OTO stop leg, order-history book, control read)"
+    ],
+    "remaining": "first live paper session 2026-12-22; ChatGPT independent review"
+  }
 }

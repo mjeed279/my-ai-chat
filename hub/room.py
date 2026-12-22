@@ -26,6 +26,7 @@ KINDS = {"idea", "critique", "question", "answer", "test", "decision", "status"}
 RESULTS = {"pass", "fail", "inconclusive"}
 THREAD = re.compile(r"^[a-z0-9][a-z0-9-]{1,40}$")
 ID = re.compile(r"^\d{8}T\d{6}Z-(claude|chatgpt|owner|ci)-[a-z0-9-]{2,41}(-\d+)?$")
+FRACTION = re.compile(r"(?<=:\d\d)\.\d{1,6}(?=Z$)")  # JavaScript toISOString() writes milliseconds
 SECRETS = [
     re.compile(r"\bsk-[A-Za-z0-9_-]{20,}"),
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}"),
@@ -70,7 +71,7 @@ def check(messages: list[tuple[Path, dict]], now: datetime | None = None) -> lis
         if m["id"].split("-")[1] != m["author"]:
             e("id author part differs from author")
         try:
-            ts = datetime.strptime(m["ts"], "%Y-%m-%dT%H:%M:%SZ")
+            ts = datetime.strptime(FRACTION.sub("", m["ts"]), "%Y-%m-%dT%H:%M:%SZ")
             if m["id"][:16] != ts.strftime("%Y%m%dT%H%M%SZ") or p.parent.name != ts.strftime("%Y-%m"):
                 e("ts must match the id stamp and the month folder")
             if ts > now + SKEW:
@@ -115,7 +116,8 @@ def check(messages: list[tuple[Path, dict]], now: datetime | None = None) -> lis
 def pending(messages: list[tuple[Path, dict]], me: str) -> list[dict]:
     """Messages from others that still wait for `me`: replies to my messages, and the
     latest message of a thread, unless I replied to it or wrote in that thread after it."""
-    ms = sorted((m for _, m in messages), key=lambda m: (m["ts"], m["id"]))
+    sec = lambda m: FRACTION.sub("", m["ts"])  # noqa: E731  (as text, ".5Z" sorts before "Z")
+    ms = sorted((m for _, m in messages), key=lambda m: (sec(m), m["id"]))
     mine = {m["id"] for m in ms if m["author"] == me}
     last = {m["thread"]: m["id"] for m in ms}
     out = []
@@ -125,7 +127,7 @@ def pending(messages: list[tuple[Path, dict]], me: str) -> list[dict]:
         if not (m.get("reply_to") in mine or last[m["thread"]] == m["id"]):
             continue
         answered = any(x["author"] == me and (x.get("reply_to") == m["id"] or
-                                              (x["thread"] == m["thread"] and x["ts"] > m["ts"]))
+                                              (x["thread"] == m["thread"] and sec(x) > sec(m)))
                        for x in ms)
         if not answered:
             out.append(m)

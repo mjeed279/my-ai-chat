@@ -1,0 +1,9 @@
+{
+  "id": "fill-audit",
+  "title": "Read-only paper fill audit: each paper order against the national best bid/offer at submission, the bar open the backtester assumes and the stop price, plus latency; scheduled after each session; research workflow option new = regime + forecast without quote calibration",
+  "kind": "code",
+  "tier": "strong",
+  "prefer": "claude",
+  "files": ["trading/fills.py", "tests/trading/test_fills.py", ".github/workflows/paper-fills.yml", ".github/workflows/research-study.yml"],
+  "max_attempts": 3
+}

@@ -95,8 +95,114 @@
       ],
       "period": "last 40 trading days to 2026-12-21",
       "note": "8 models (CatBoost bars only, CatBoost bars+flow+cross-asset, ridge, rules on OFI, microprice, tick imbalance, momentum, reversal) x 3 horizons (5/15/30 min); walk-forward by day, real quoted spread at entry and exit, verdict at 0.25 bps slippage per side (0-1 bps reported as sensitivity). Recorded before the run.",
-      "result": "pending",
-      "evidence": "pending"
+      "result": "no_edge_after_costs (all 24) on 19 test days of 39. Flow measures carry little: OFI IC -0.01..-0.04, tick imbalance about 0; the strongest IC is mean reversion to the open/VWAP/volume POC (5 min IC -0.16/-0.15/-0.11, t -14/-11/-8). CatBoost bars-only at 30 min +3.0 bps net per trade at 0.25 bps slippage (IC 0.16, 647 trades) but too few days for the deflated Sharpe; flow features did not improve it (+2.1). Tick rule agrees with Lee-Ready 80%.",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/50964901940",
+      "correction": "2026-12-22: the IC and t of the distances to the open/VWAP/POC were compared with zero. On a random walk with no signal the same code gives about -0.13/-0.11/-0.09 (trading/ic_null.py). They are not evidence of mean reversion; the no_edge verdict is unchanged."
+    },
+    {
+      "date": "2026-12-22",
+      "strategy": "regime-based dynamic strategy selection (trading/regime.py)",
+      "configs": 14,
+      "symbols": [
+        "SPY",
+        "QQQ",
+        "IWM"
+      ],
+      "period": "2024-01-01..2026-12-21 (SIP minute bars)",
+      "note": "5 fixed families (momentum, reversal, VWAP reversion, VWAP trend, opening-range breakout) and 2 selectors (best family per volatility x efficiency-ratio regime over the previous 6 months, t>1 or mean>0) x 2 holds (15/30 min); monthly walk-forward, NBBO costs. Recorded before the run.",
+      "result": "no_edge_after_costs (all 14). Every family loses after NBBO costs in every regime (-0.9..-3.2 bps per decision, gross -0.4..+0.6); the selectors found no family with a positive past mean at 15 min and stayed flat; at 30 min they traded rarely and lost (-3.1/-3.7 bps). Leverage simulation on those daily results: every level loses; 4x on select_any: median year -24%, P(20% drawdown) 73%.",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/50985188653"
+    },
+    {
+      "date": "2026-12-22",
+      "strategy": "MLForecast and tsfresh vs simple statistical models (trading/forecast.py)",
+      "configs": 16,
+      "symbols": [
+        "SPY",
+        "QQQ",
+        "IWM"
+      ],
+      "period": "2024-01-01..2026-12-21 (SIP minute bars, 5-minute decisions)",
+      "note": "MLForecast lag features with LightGBM and ridge, AR(1), last move x 3 holds (5/15/30 min); tsfresh (FRESH-selected on the first 6 months) with CatBoost and ridge, MLForecast LightGBM and last move at 30-minute decisions, 30-minute hold. Quarterly walk-forward, 1.52 bps round trip. Recorded before the run.",
+      "result": "no_edge_after_costs (all 16), test 2024-07..2026-12, 132k-142k decisions per horizon. IC of every model |0.01| or less; best net mlf_ridge -0.58 (5 min) / -0.60 (15 min); tsfresh+CatBoost -0.71 at 30 min (gross +0.81). No model beats the simple ones by a margin that matters. tsfresh kept all 27 measures (FRESH relevance or its fallback).",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/51036623430"
+    },
+    {
+      "date": "2026-12-22",
+      "strategy": "order-flow models on the SIP tape, extended to 120 trading days",
+      "configs": 24,
+      "symbols": [
+        "SPY",
+        "QQQ",
+        "IWM"
+      ],
+      "period": "last 120 trading days to 2026-12-21",
+      "note": "Same 24 configurations as the 40-day run, re-run on 3x the days after seeing that run (so counted again). Recorded before the run.",
+      "result": "no_edge_after_costs (all 24) on 98 test days of 118 (26,445 decisions). The 40-day CatBoost +3.0 bps at 30 min did not hold: -1.2 bps (bars only), -0.6 (with flow); every model negative at every horizon, even at zero slippage. Mean reversion to the open/VWAP/volume POC stays the strongest and most significant measure (5-min IC -0.14/-0.13/-0.09, t -22/-19/-13) but too small per trade to pay the quoted spread. Flow measures IC |0.01-0.03|. Tick rule agrees with Lee-Ready 82%.",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/50986179944",
+      "correction": "2026-12-22: the IC and t of the distances to the open/VWAP/POC were compared with zero. On a random walk with no signal the same code gives about -0.13/-0.11/-0.09 (trading/ic_null.py). They are not evidence of mean reversion; the no_edge verdict is unchanged."
+    },
+    {
+      "date": "2026-12-22",
+      "strategy": "noise_momentum (same fixed rules, long/short): pre-registered confirmation on years never used",
+      "configs": 1,
+      "symbols": [
+        "QQQ"
+      ],
+      "period": "2016-01-04..2023-12-29 (SIP minute bars)",
+      "note": "One run of trading/prereg/qqq-2016-2023.json, frozen by SHA-256 (lock file) and merged before the run. One hypothesis on new data, so its own test is not deflated by earlier trials; it still counts here for later ones.",
+      "result": "proven_in_test: 1991 sessions, 1792 trades, mean +0.68 bps/day after costs, Sharpe 0.92 (90% interval 0.45..1.37), one-sided p 0.0017; still positive with spread and slippage doubled (Sharpe 0.34). Six of eight years positive; about 45% of the gain is 2018 and 82% is the best 1% of trades. Return 14.3% in 8 years at 25% notional. Not a proof of future profit.",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/51041489849"
+    },
+    {
+      "date": "2026-12-22",
+      "strategy": "shadow books: noise_momentum long/short and orb 15 min 2R long, nightly replay on IEX bars (trading/shadow.json)",
+      "configs": 2,
+      "symbols": [
+        "SPY",
+        "QQQ",
+        "IWM"
+      ],
+      "period": "from 2026-12-22, forward only",
+      "note": "Known hypotheses followed forward. Counted because every shadow book is a trial. Recorded before its first session.",
+      "result": "running",
+      "evidence": "workflow Shadow books, nightly"
+    },
+    {
+      "date": "2026-12-22",
+      "symbols": [
+        "QQQ"
+      ],
+      "result": "no feature passes (7 tests, joint correction; smallest adjusted p 0.25, gap). In the 2022-2023 check only rvol and strength keep a positive slope. These hypotheses close; none goes to the 2024-2026 confirmation.",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/51056372366",
+      "strategy": "batch 1-b features: 5 pre-entry features, ridge and shallow trees on the base trades of noise_momentum",
+      "configs": 7,
+      "period": "explore 2016-2021, check 2022-2023, confirm 2024-2026 once",
+      "note": "trading/prereg/batch1b.json, frozen by SHA-256 before the run. Joint Romano-Wolf over the 7."
+    },
+    {
+      "date": "2026-12-22",
+      "symbols": [
+        "QQQ"
+      ],
+      "result": "neither exit confirmed on 2024-2026 (650 trades, 746 sessions): E1 -0.17 bps/day against the base (adjusted p 0.90), E2 +0.02 bps/day (adjusted p 0.65). The base exit stays.",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/51068224684",
+      "strategy": "batch 1-b exits: E1 half at +1R, E2 half of a signal exit kept to the close",
+      "configs": 2,
+      "period": "decided on 2024-01-02..2026-12-21, one run",
+      "note": "Same registration. 2016-2023 is described only, because the ideas came from it."
+    },
+    {
+      "date": "2026-12-22",
+      "symbols": [
+        "QQQ"
+      ],
+      "result": "no method beats fixed size at the same exposure: volatility target Sharpe 0.70, drawdown-aware 0.85, fixed 0.92. The quarter-Kelly row (-0.24) is invalid: a design error left it at zero size after the first year.",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/51056372366",
+      "strategy": "batch 1-b sizing methods: volatility target, quarter Kelly, drawdown-aware against fixed size at the same exposure",
+      "configs": 3,
+      "period": "2016-02-02..2023-12-29",
+      "note": "Same registration. Simulation only; exposure levels 25-400% are not trials of an edge."
     }
   ]
 }

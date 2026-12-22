@@ -43,11 +43,39 @@ Running cost is for this project: GitHub Actions (free minutes) and the free Alp
 
 | # | Repository | What it gives | Licence | Running cost | Fit and plan |
 |---|---|---|---|---|---|
-| 16 | [google/adk-python](https://github.com/google/adk-python) | Agent Development Kit | Apache-2.0 (2.17.1) | **needs a model API** | Not for trading decisions: limits are in code (AGENTS.md). Possible only for research reports, and only if a free model API is confirmed; no paid key is added. |
-| 17 | [deepset-ai/haystack](https://github.com/deepset-ai/haystack) | RAG pipelines | Apache-2.0 (3.6.0) | needs a model API | Same as 16. |
-| 18 | [assafelovic/gpt-researcher](https://github.com/assafelovic/gpt-researcher) | Autonomous web research reports | MIT (0.17.0) | needs a model API and a search API | Same as 16. |
-| 19 | [camel-ai/camel](https://github.com/camel-ai/camel) | Multi-agent framework | Apache-2.0 (0.2.90) | needs a model API | Same as 16; our hub already coordinates Claude Code and ChatGPT. |
-| 20 | [FoundationAgents/MetaGPT](https://github.com/FoundationAgents/MetaGPT) | Multi-agent software company | MIT (0.8.2) | needs a model API | Same as 16. Requires Python < 3.12; our workflows use 3.12. |
+| 16 | [google/adk-python](https://github.com/google/adk-python) | Agent Development Kit | Apache-2.0 (2.17.1) | free with a **local open-weight model** (LiteLLM route to Ollama) | Not for trading decisions: limits are in code (AGENTS.md). Research and monitoring agents on a local model; see below. |
+| 17 | [deepset-ai/haystack](https://github.com/deepset-ai/haystack) | RAG pipelines | Apache-2.0 (3.6.0) | free locally (ollama-haystack) | Same as 16: retrieval over our own room, trials and run reports. |
+| 18 | [assafelovic/gpt-researcher](https://github.com/assafelovic/gpt-researcher) | Autonomous web research reports | MIT (0.17.0) | free locally (Ollama LLM and embeddings, DuckDuckGo retriever) | Same as 16. Slow on CPU; for overnight reports. |
+| 19 | [camel-ai/camel](https://github.com/camel-ai/camel) | Multi-agent framework | Apache-2.0 (0.2.90) | free locally (ModelPlatformType.OLLAMA) | Same as 16; our hub already coordinates Claude Code and ChatGPT. |
+| 20 | [FoundationAgents/MetaGPT](https://github.com/FoundationAgents/MetaGPT) | Multi-agent software company | MIT (0.8.2) | free locally (`api_type: ollama`) | Same as 16. Requires Python < 3.12: its own 3.11 environment. Its own generated code is never run on our servers (AGENTS.md). |
+
+### Agents on local open-weight models (no cost)
+
+The agent frameworks need a language model, not a paid key: each one can talk to a local
+**Ollama** server (MIT) running an open-weight model such as **Qwen2.5** (Apache-2.0) on the
+free GitHub runner (CPU). `.github/workflows/local-llm.yml` measures, without secrets:
+generation speed, JSON-valid answers and accuracy on 20 labelled headlines
+(`trading/local_llm.py`), and whether Haystack, LiteLLM (google-adk's route to non-Google
+models) and CAMEL run on it. What a local model may do here:
+
+- **Feature, tested like any other:** label free Alpaca news headlines (event type, likely
+  direction) into a "macro or Fed event today" regime input, kept only if it improves
+  out-of-sample results.
+- **Research and monitoring:** summarise run outputs and room threads (Haystack retrieval
+  over our own files), overnight research reports (gpt-researcher with DuckDuckGo).
+Measured 2026-12-22 (runs 50970214729, 50970212030; 4 CPUs, 15 GB, no GPU, no secrets):
+
+| model | event label | direction | valid JSON | speed | median answer |
+|---|---|---|---|---|---|
+| Qwen2.5 7B | 95% | 100% | 100% | 7.4 tokens/s | 2.9 s |
+| Qwen2.5 1.5B | 50% | 75% | 100% | 19.5 tokens/s | 1.1 s |
+
+Haystack (OllamaChatGenerator) and LiteLLM (google-adk's route) ran on both. CAMEL 0.2.90
+imports `mcp.server.FastMCP`, which mcp 2 removed: it runs in its own environment with mcp < 2. Use 7B; 1.5B is not good enough.
+The headlines are invented and easy: real news needs its own labelled test before use.
+
+- **Never:** placing orders, choosing size, or running generated code. Speed rules out the
+  per-minute decision path anyway (CPU: seconds per answer).
 
 ## Order of work (agreed in the room, thread trading-engine)
 

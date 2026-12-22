@@ -1,0 +1,9 @@
+{
+  "id": "results-1222b",
+  "title": "Record the 120-day order-flow and the MLForecast/tsfresh results in the trial ledger; HANDOFF for #66-#79; room post",
+  "kind": "code",
+  "tier": "strong",
+  "prefer": "claude",
+  "files": ["trading/trials.json", "coordination/HANDOFF.md"],
+  "max_attempts": 3
+}

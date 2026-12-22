@@ -29,6 +29,20 @@ class Check(unittest.TestCase):
     def test_valid_message(self):
         self.assertEqual(room.check([at(msg())]), [])
 
+    def test_fraction_of_a_second(self):
+        for good in ("2026-12-21T14:00:00.944Z", "2026-12-21T14:00:00.5Z", "2026-12-21T14:00:00.123456Z"):
+            self.assertEqual(room.check([at(msg(ts=good))]), [], good)
+        for bad in ("2026-12-21T14:00:00.Z", "2026-12-21T14:00:00.944", "2026-12-21T14:00:00.944+03:00",
+                    "2026-12-21T14:00.944Z", "2026-12-21T14:00:01.944Z", "2026-12-21T14:00:00.1234567Z"):
+            self.assertTrue(room.check([at(msg(ts=bad))]), bad)
+
+    def test_fraction_does_not_change_pending_order(self):
+        a = msg(id="20261221T140000Z-chatgpt-test", ts="2026-12-21T14:00:00.900Z", author="chatgpt")
+        b = msg(id="20261221T140001Z-claude-test", ts="2026-12-21T14:00:01Z")
+        self.assertEqual(room.pending([at(a), at(b)], "claude"), [])
+        same = msg(id="20261221T140000Z-claude-test", ts="2026-12-21T14:00:00Z")
+        self.assertEqual([m["id"] for m in room.pending([at(a), at(same)], "claude")], [])
+
     def test_rejections(self):
         cases = {
             "author must be": msg(id="20261221T140000Z-bob-test", author="bob"),

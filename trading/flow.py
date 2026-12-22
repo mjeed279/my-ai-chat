@@ -425,7 +425,11 @@ def add_targets_and_cross(d, horizons=HORIZONS):
 
 def describe(d) -> dict:
     """What each measure says about the next 5 minutes, before any model: rank correlation
-    (information coefficient) with the forward mid move, per day then averaged."""
+    (information coefficient) with the forward mid move, per day then averaged. ``t`` compares
+    with zero, which is the wrong baseline for price levels (distance from the open, VWAP or
+    POC): on a pure random walk they already score about -0.09..-0.14 (trading/ic_null.py).
+    Those rows carry ``level_measure`` and must be read against that null."""
+    from .ic_null import LEVELS
     out = {}
     for f in FLOW + BARS[:-1] + CROSS:
         ics = []
@@ -437,6 +441,8 @@ def describe(d) -> dict:
             out[f] = {"ic": round(float(ics.mean()), 4),
                       "t": round(float(ics.mean() / (ics.std(ddof=1) / math.sqrt(len(ics)))), 2) if len(ics) > 2 else None,
                       "days": len(ics)}
+            if f in LEVELS:
+                out[f]["level_measure"] = True
     return dict(sorted(out.items(), key=lambda kv: -abs(kv[1]["ic"])))
 
 
@@ -575,7 +581,9 @@ def walk_forward(d, h, n_trials, min_train_days=20, refit_days=5, params=None) -
 
 def study(path: str, n_trials: int, horizons=HORIZONS) -> dict:
     d = add_targets_and_cross(load_dir(path), horizons)
+    from .ic_null import sign_flip
     res = {"rows": int(len(d)), "days": int(d["date"].nunique()), "symbols": sorted(d["symbol"].unique()),
+           "open_distance_null": sign_flip(d),
            "information_coefficient_5m": describe(d), "liquidity": liquidity(d), "lead_lag": lead_lag(d)}
     for h in horizons:
         res[f"h{h}"] = walk_forward(d, h, n_trials)
@@ -586,7 +594,9 @@ def report(res: dict) -> str:
     lines = [f"{res['rows']} decisions, {res['days']} days, {', '.join(res['symbols'])}", "",
              "information coefficient with the next 5 minutes (rank corr per day, mean, t):"]
     for f, v in list(res["information_coefficient_5m"].items())[:14]:
-        lines.append(f"  {f:<16} {v['ic']:+.4f}  t {v['t']}")
+        lines.append(f"  {f:<16} {v['ic']:+.4f}  t {v['t']}" + ("  (level: t vs 0 is not valid)" if v.get("level_measure") else ""))
+    if res.get("open_distance_null"):
+        lines.append(f"distance from the open against its sign-flip null: {res['open_distance_null']}")
     lines.append(f"tick rule agrees with Lee-Ready: {res['liquidity']['tick_rule_agrees_with_lee_ready']}")
     for h in HORIZONS:
         r = res.get(f"h{h}", {})
@@ -594,12 +604,14 @@ def report(res: dict) -> str:
             continue
         lines += ["", f"h = {h} min, {r['test_days']} test days; net bps per trade by slippage per side "
                   f"(verdict at {VERDICT_SLIP}):",
-                  f"{'model':<15} {'IC':>7} {'trades':>7} {'gross':>7} " + " ".join(f"{s:>6}" for s in SLIPPAGE) + "  verdict"]
+                  f"{'model':<15} {'IC':>7} {'trades':>7} {'gross':>7} " + " ".join(f"{s:>6}" for s in SLIPPAGE)
+                  + f" {'t':>6} {'sharpe':>6} {'DSR':>6}  verdict"]
         for name in MODELS:
             m = r[name]
             v = m[f"slip_{VERDICT_SLIP}"]
             lines.append(f"{name:<15} {m['ic_mean']:>+7.4f} {v['trades']:>7} {v.get('gross_bps', 0):>7} "
-                         + " ".join(f"{m[f'slip_{s}'].get('net_bps', 0):>6}" for s in SLIPPAGE) + f"  {m['verdict']}")
+                         + " ".join(f"{m[f'slip_{s}'].get('net_bps', 0):>6}" for s in SLIPPAGE)
+                         + f" {v.get('t') or 0:>6} {v.get('sharpe') or 0:>6} {round(v.get('dsr') or 0, 3):>6}  {m['verdict']}")
     return "\n".join(lines)
 
 

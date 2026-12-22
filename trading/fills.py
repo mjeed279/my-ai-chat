@@ -1,0 +1,169 @@
+"""Paper fill audit: what each paper order was expected to cost, and what it got. Read-only.
+
+For every filled order of the paper runner (client ids with its prefix, and the stop legs
+of its entries) on one day:
+
+- vs_mid_bps: fill against the national best bid/offer midpoint at submission (SIP quote
+  stream, last quote before ``submitted_at``): the effective half-spread plus slippage. The
+  NBBO cost model assumes 0.37 + 0.25 = 0.62 bps per side.
+- vs_touch_bps: against the side we cross (ask for a buy, bid for a sell): slippage beyond
+  the quote. Negative = price improvement.
+- vs_bar_open_bps: against the open of the minute bar the order was sent in, the fill the
+  backtester assumes.
+- vs_stop_bps for stops: against the stop price.
+- latency_s: submitted to filled.
+
+Positive bps = worse for us. Alpaca paper fills are simulated: they reflect the quote, not
+queue position or our own impact, so these numbers bound real slippage from below. The
+broker client here refuses anything but GET.
+
+    python -m trading.fills --date 2026-12-22 --out fills.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import statistics
+import sys
+from datetime import date, datetime, timedelta, timezone
+
+from .alpaca_data import NY, fetch_bars
+
+MODEL_PER_SIDE_BPS = 0.37 + 0.25
+
+
+def read_only(http):
+    def call(method, url, headers, body=None):
+        if method != "GET":
+            raise PermissionError(f"fill audit is read-only: refused {method} {url}")
+        return http(method, url, headers, body)
+    return call
+
+
+def _ts(s: str | None) -> datetime | None:
+    if not s:
+        return None
+    s = s.replace("Z", "+00:00")
+    if "." in s:                                   # nanoseconds -> microseconds
+        head, frac = s.split(".", 1)
+        tz = frac[frac.find("+"):] if "+" in frac else ""
+        s = f"{head}.{frac[:len(frac) - len(tz)][:6]}{tz}"
+    return datetime.fromisoformat(s)
+
+
+def flatten(orders: list[dict], prefix: str) -> list[dict]:
+    out = []
+    for o in orders:
+        ours = (o.get("client_order_id") or "").startswith(prefix)
+        if ours:
+            out.append(o)
+        for leg in o.get("legs") or []:
+            if ours:
+                out.append({**leg, "_parent": o.get("client_order_id")})
+    return out
+
+
+def kind(o: dict, prefix: str) -> str:
+    cid = o.get("client_order_id") or ""
+    if o.get("_parent") or o.get("type") in ("stop", "stop_limit"):
+        return "stop"
+    for tag, name in (("-e-", "entry"), ("-x-", "exit"), ("-s-", "stop")):
+        if cid.startswith(prefix + tag):
+            return name
+    return "other"
+
+
+def audit(orders: list[dict], prefix: str, quote_at, bar_open_at) -> list[dict]:
+    """``quote_at(symbol, datetime) -> (bid, ask) | None`` and ``bar_open_at(symbol, datetime)
+    -> float | None`` supply market data."""
+    rows = []
+    for o in flatten(orders, prefix):
+        if o.get("status") not in ("filled", "partially_filled") or not o.get("filled_avg_price"):
+            continue
+        side = 1 if o["side"] == "buy" else -1
+        px = float(o["filled_avg_price"])
+        sub, fil = _ts(o.get("submitted_at")), _ts(o.get("filled_at") or o.get("updated_at"))
+        k = kind(o, prefix)
+        ref_t = fil if k == "stop" else sub              # a stop is sent long before it triggers
+        r = {"client_order_id": o.get("client_order_id"), "kind": k, "side": o["side"], "qty": float(o["filled_qty"]),
+             "price": px, "submitted_at": o.get("submitted_at"), "filled_at": o.get("filled_at"),
+             "latency_s": round((fil - sub).total_seconds(), 3) if sub and fil and k != "stop" else None}
+        q = quote_at(o["symbol"], ref_t) if ref_t else None
+        if q:
+            bid, ask = q
+            mid = (bid + ask) / 2
+            r["quote_bid"], r["quote_ask"] = bid, ask
+            r["vs_mid_bps"] = round(side * (px / mid - 1) * 1e4, 3)
+            r["vs_touch_bps"] = round(side * (px / (ask if side > 0 else bid) - 1) * 1e4, 3)
+        op = bar_open_at(o["symbol"], sub) if sub and k != "stop" else None
+        if op:
+            r["vs_bar_open_bps"] = round(side * (px / op - 1) * 1e4, 3)
+        if k == "stop" and o.get("stop_price"):
+            r["vs_stop_bps"] = round(side * (px / float(o["stop_price"]) - 1) * 1e4, 3)
+        rows.append(r)
+    return rows
+
+
+def summarize(rows: list[dict]) -> dict:
+    out = {"orders": len(rows), "model_per_side_bps": MODEL_PER_SIDE_BPS}
+    for k in ("vs_mid_bps", "vs_touch_bps", "vs_bar_open_bps", "vs_stop_bps", "latency_s"):
+        v = [r[k] for r in rows if r.get(k) is not None]
+        if v:
+            out[k] = {"n": len(v), "mean": round(statistics.fmean(v), 3), "median": round(statistics.median(v), 3),
+                      "worst": round(max(v), 3)}
+    if "vs_mid_bps" in out:
+        out["model_check"] = ("within model" if out["vs_mid_bps"]["mean"] <= MODEL_PER_SIDE_BPS
+                              else "worse than the 0.62 bps the NBBO model assumes")
+    return out
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--date", help="session day, default today (New York)")
+    ap.add_argument("--config", default=os.path.join(os.path.dirname(__file__), "paper.json"))
+    ap.add_argument("--out")
+    a = ap.parse_args(argv)
+    from . import paper
+    from .flow import Client
+    key, secret = os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", "")
+    if not key or not secret:
+        print("paper keys not set", file=sys.stderr)
+        return 2
+    cfg = json.load(open(a.config, encoding="utf-8"))
+    day = date.fromisoformat(a.date) if a.date else datetime.now(NY).date()
+    sym, prefix = cfg["symbol"], cfg["client_prefix"]
+    broker = paper.AlpacaPaper(key, secret, http=read_only(paper._http))
+    start = datetime(day.year, day.month, day.day, 4, 0, tzinfo=NY).astimezone(timezone.utc)
+    orders = [o for o in broker.orders(sym, start.strftime("%Y-%m-%dT%H:%M:%SZ"))
+              if _ts(o["submitted_at"]).astimezone(NY).date() == day]
+    bars = fetch_bars([sym], start.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                      (start + timedelta(hours=17)).strftime("%Y-%m-%dT%H:%M:%SZ"), key, secret, feed="sip")
+    opens = {r["t"][:16]: float(r["o"]) for r in bars.get(sym, [])}
+    data = Client(key, secret, per_min=60)
+
+    def quote_at(s, t):
+        rows = data.pages("quotes", s, (t - timedelta(seconds=10)).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+                          t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
+        rows = [r for r in rows if r.get("bp", 0) > 0 and r.get("ap", 0) > r.get("bp", 0)]
+        return (float(rows[-1]["bp"]), float(rows[-1]["ap"])) if rows else None
+
+    def bar_open_at(s, t):
+        return opens.get(t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M"))
+
+    rows = audit(orders, prefix, quote_at, bar_open_at)
+    res = {"date": day.isoformat(), "symbol": sym, "summary": summarize(rows), "orders": rows}
+    print(json.dumps(res["summary"], indent=1))
+    for r in rows:
+        print(f"{r['kind']:<6} {r['side']:<4} {r['qty']:>6g} @ {r['price']:<9} mid {r.get('vs_mid_bps')} "
+              f"touch {r.get('vs_touch_bps')} open {r.get('vs_bar_open_bps')} stop {r.get('vs_stop_bps')} "
+              f"latency {r.get('latency_s')}s")
+    if a.out:
+        with open(a.out, "w", encoding="utf-8") as f:
+            json.dump(res, f, indent=1)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

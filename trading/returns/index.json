@@ -11,6 +11,11 @@
       "trial": "shadow-books",
       "raw_trials": 6,
       "why": "recomputed every night by trading/shadow.py; daily returns are in each run's artifact"
+    },
+    {
+      "trial": "batch1b",
+      "raw_trials": 12,
+      "why": "registered; daily returns are stored with the published results"
     }
   ],
   "not_stored": [

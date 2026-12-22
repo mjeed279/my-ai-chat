@@ -167,6 +167,42 @@
       "note": "Known hypotheses followed forward. Counted because every shadow book is a trial. Recorded before its first session.",
       "result": "running",
       "evidence": "workflow Shadow books, nightly"
+    },
+    {
+      "date": "2026-12-22",
+      "symbols": [
+        "QQQ"
+      ],
+      "result": "pending",
+      "evidence": "pending",
+      "strategy": "batch 1-b features: 5 pre-entry features, ridge and shallow trees on the base trades of noise_momentum",
+      "configs": 7,
+      "period": "explore 2016-2021, check 2022-2023, confirm 2024-2026 once",
+      "note": "trading/prereg/batch1b.json, frozen by SHA-256 before the run. Joint Romano-Wolf over the 7."
+    },
+    {
+      "date": "2026-12-22",
+      "symbols": [
+        "QQQ"
+      ],
+      "result": "pending",
+      "evidence": "pending",
+      "strategy": "batch 1-b exits: E1 half at +1R, E2 half of a signal exit kept to the close",
+      "configs": 2,
+      "period": "decided on 2024-01-02..2026-12-21, one run",
+      "note": "Same registration. 2016-2023 is described only, because the ideas came from it."
+    },
+    {
+      "date": "2026-12-22",
+      "symbols": [
+        "QQQ"
+      ],
+      "result": "pending",
+      "evidence": "pending",
+      "strategy": "batch 1-b sizing methods: volatility target, quarter Kelly, drawdown-aware against fixed size at the same exposure",
+      "configs": 3,
+      "period": "2016-02-02..2023-12-29",
+      "note": "Same registration. Simulation only; exposure levels 25-400% are not trials of an edge."
     }
   ]
 }

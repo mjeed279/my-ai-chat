@@ -16,6 +16,7 @@ For each holding period h (minutes) and time of day, with fills as in the backte
 Nothing is fitted, so it is not a trial and does not move the deflated Sharpe bar.
 
     python -m trading.horizon --csv-dir data/cache --symbols SPY,QQQ,IWM --costs dynamic
+    python -m trading.horizon --csv-dir data/cache --costs calibrated --calibration sip-calibration.json
 """
 
 from __future__ import annotations
@@ -36,6 +37,17 @@ BUCKETS = (("open_30m", time(9, 30), time(10, 0)), ("morning", time(10, 0), time
            ("midday", time(12, 0), time(14, 0)), ("afternoon", time(14, 0), time(15, 30)),
            ("close_30m", time(15, 30), time(16, 0)))
 FIXED = CostModel()
+NBBO_SLIPPAGE_BPS = 0.25       # cushion on top of the measured national half-spread
+
+
+def calibrated(cal: dict) -> CostModel:
+    """Cost model from ``trading.calibrate --feed sip`` output for one symbol: the upper
+    quartile of the national half-spread, the upper quartile of spread/range, impact as
+    in DYNAMIC with SIP volume (the whole market)."""
+    sug = cal["suggest"]
+    return CostModel(half_spread_bps=sug["half_spread_bps"], slippage_bps=NBBO_SLIPPAGE_BPS,
+                     spread_range_frac=sug.get("spread_range_frac") or 0.0, impact_coef=0.5, volume_scale=1.0)
+SWEEP_BPS = (0.5, 1, 2, 3, 5)                 # round-trip costs to test, bps
 
 
 def bucket(t: time) -> str:
@@ -101,7 +113,12 @@ def study(bars: list[Bar], cost: CostModel, horizons=HORIZONS, notional: float =
                      "base_hit": round(a["hit"] / a["hit_n"], 3) if a["hit_n"] else None})
     sxy, sxx, syy, n = r1_pairs
     ac = sxy / math.sqrt(sxx * syy) if sxx > 0 and syy > 0 else None
-    return {"rows": rows, "lag1_ac": None if ac is None else round(ac, 4), "one_min_returns": n}
+    # The verdict should not rest on one cost model: break-even accuracy for a range of
+    # round-trip costs, from a tight national spread to our conservative models.
+    sweep = [{"h_min": r["h_min"], **{f"need_hit_at_{c}bps": round(min(1.0, (1 + c / r["move_bps"]) / 2), 3)
+                                      for c in SWEEP_BPS}}
+             for r in rows if r["bucket"] == "all" and r["move_bps"] > 0]
+    return {"rows": rows, "sweep": sweep, "lag1_ac": None if ac is None else round(ac, 4), "one_min_returns": n}
 
 
 def table(rows: list[dict], bucket_name: str = "all") -> str:
@@ -117,17 +134,23 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--csv-dir", required=True)
     ap.add_argument("--symbols", default="SPY,QQQ,IWM")
-    ap.add_argument("--costs", choices=["dynamic", "fixed"], default="dynamic")
+    ap.add_argument("--costs", choices=["dynamic", "fixed", "calibrated"], default="dynamic")
+    ap.add_argument("--calibration", help="JSON from trading.calibrate --feed sip (for --costs calibrated)")
     ap.add_argument("--notional", type=float, default=5000.0)
     ap.add_argument("--out")
     a = ap.parse_args(argv)
-    cost = DYNAMIC if a.costs == "dynamic" else FIXED
+    cal = json.load(open(a.calibration, encoding="utf-8")) if a.calibration else {}
     res = {}
     for sym in a.symbols.split(","):
+        cost = calibrated(cal[sym]) if a.costs == "calibrated" else (DYNAMIC if a.costs == "dynamic" else FIXED)
         bars = load_csv(os.path.join(a.csv_dir, f"{sym}.csv"), sym)
         res[sym] = study(bars, cost, notional=a.notional)
         print(f"\n## {sym} ({a.costs} costs, {len(bars)} bars, lag-1 autocorrelation {res[sym]['lag1_ac']})")
         print(table(res[sym]["rows"]))
+        print("\nbreak-even accuracy by round-trip cost (bps):")
+        print("h_min  " + "  ".join(f"{c:>5}" for c in SWEEP_BPS))
+        for w in res[sym]["sweep"]:
+            print(f"{w['h_min']:>5}  " + "  ".join(f"{w[f'need_hit_at_{c}bps']:>5}" for c in SWEEP_BPS))
         print("\nby time of day, h = 5 min:")
         for r in res[sym]["rows"]:
             if r["h_min"] == 5 and r["bucket"] != "all":

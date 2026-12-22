@@ -4,24 +4,28 @@ to the Alpaca *paper* account. Owner-approved on 2026-12-21 as an execution meas
 
 The paper account is shared with other tools, so the bot only ever counts, cancels or
 closes what it owns: orders whose client id starts with ``client_prefix`` and the stop
-legs of those orders (same Alpaca ``group_id``). Its state (P&L today, peak, drawdown,
-trades today, position) is rebuilt every minute from those orders, so it survives
-restarts, hand-offs between runs and days without any extra storage.
+legs of those orders. Its state is rebuilt every minute, without extra storage:
+- position, trades today: from the full (paginated, checked) history of its own orders;
+- equity curve: its fills marked at every completed minute bar since ``start_date``,
+  replayed through ``RiskManager``. Intraday peaks and latched halts (daily loss,
+  drawdown) therefore come back exactly after a restart or on another day.
 
 Safety, all in code:
 - ``assert_paper`` refuses any endpoint but paper-api.alpaca.markets and any key not
   starting with PK, before the first request.
-- Quantity comes from ``RiskManager.size`` on the strategy's own equity (cap + its P&L),
-  then a fixed notional cap (``max_notional``, 5000 $).
-- Every entry carries a server-side stop (OTO). Missing, short or partial protection
-  is restored with our own stop order; a failed exit restores the stop.
-- A broker position that differs from the bot's own fills is foreign: the bot stops
-  entering, touches nothing, and fails the job so it is seen.
-- Control (read every minute): ``enabled`` in trading/paper.json on main, and the
-  latest manual ``flatten`` / ``resume`` run. A flatten blocks entries until a resume
-  or a later enable. If control cannot be read, entries are blocked; exits never are.
-- Exit signals are never dropped for lateness; entries later than ``max_lateness_s``
-  after their bar closed are, as in the backtester.
+- Risk is enforced every minute, not only at entries: a breach blocks entries and
+  flattens. Quantity comes from ``RiskManager.size``, then a fixed notional cap
+  (``max_notional``) with a buffer; a fill above the cap is flattened.
+- Every entry carries a server-side stop (OTO). Missing, short or partial protection is
+  replaced; if that fails, entries stop and the position is liquidated.
+- Client order ids are deterministic (entry: signal bar and side; exit and stop: the
+  position's entry and an attempt number), so two processes acting on the same state
+  send the same id and Alpaca accepts only one.
+- A broker position that differs from the bot's own fills is foreign: no entries,
+  nothing touched, the job fails.
+- Control every minute: ``enabled`` on main and the latest manual flatten/resume run.
+  Unreadable control, order history or price blocks entries; exits are never dropped
+  for lateness, and an exit that cannot run yet is retried every minute.
 
     python -m trading.paper --config trading/paper.json --action run --max-minutes 340
 """
@@ -29,6 +33,7 @@ Safety, all in code:
 from __future__ import annotations
 
 import argparse
+import copy
 import json
 import math
 import os
@@ -48,7 +53,9 @@ from .strategies.noise import NoiseBoundaryMomentum
 
 PAPER_URL = "https://paper-api.alpaca.markets"
 STRATEGIES = {"noise_momentum": NoiseBoundaryMomentum}
-WORKING = ("new", "accepted", "held", "pending_new", "partially_filled", "accepted_for_bidding", "pending_replace")
+WORKING = ("new", "accepted", "held", "pending_new", "partially_filled", "accepted_for_bidding",
+           "pending_replace", "pending_cancel", "calculated")
+EPS = 1e-6
 
 
 def _http(method: str, url: str, headers: dict, body: dict | None = None):
@@ -69,6 +76,15 @@ def _http(method: str, url: str, headers: dict, body: dict | None = None):
 
 def to_local(iso: str) -> datetime:
     return datetime.fromisoformat(iso.replace("Z", "+00:00")).astimezone(NY).replace(tzinfo=None)
+
+
+def _qty(x: float) -> str:
+    return str(int(round(x))) if abs(x - round(x)) < EPS else f"{x:.9g}"
+
+
+def is_duplicate(e: Exception) -> bool:
+    m = str(e).lower()
+    return "unique" in m or "duplicate" in m or "already exists" in m
 
 
 class AlpacaPaper:
@@ -99,18 +115,27 @@ class AlpacaPaper:
             raise RuntimeError(f"GET position {symbol} -> {status}")
         return data
 
-    def orders(self, symbol: str, after_iso: str) -> list[dict]:
-        """All orders for the symbol submitted after ``after_iso``, oldest first, legs nested."""
-        out, after = [], after_iso
-        for _ in range(20):
+    def orders(self, symbol: str, after_iso: str, limit: int = 500, max_pages: int = 50) -> list[dict]:
+        """Every order for the symbol submitted after ``after_iso``, oldest first, legs nested.
+        Pages overlap by one second and are de-duplicated by id; a history that cannot be
+        read to its end raises instead of returning a partial list."""
+        out, seen, after = [], set(), after_iso
+        for _ in range(max_pages):
             q = urllib.parse.urlencode({"status": "all", "symbols": symbol, "after": after, "direction": "asc",
-                                        "limit": 500, "nested": "true"})
-            page = self._call("GET", f"/v2/orders?{q}") or []
-            out += page
-            if len(page) < 500:
-                return out
-            after = page[-1]["submitted_at"]
-        return out
+                                        "limit": limit, "nested": "true"})
+            page = self._call("GET", f"/v2/orders?{q}")
+            if not isinstance(page, list):
+                raise RuntimeError("order history: unexpected response")
+            new = [o for o in page if o["id"] not in seen]
+            seen.update(o["id"] for o in new)
+            out += new
+            if len(page) < limit:
+                return sorted(out, key=lambda o: o["submitted_at"])
+            if not new:
+                raise RuntimeError("order history: no progress between pages")
+            last = datetime.fromisoformat(page[-1]["submitted_at"].replace("Z", "+00:00"))
+            after = (last - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+        raise RuntimeError(f"order history truncated after {max_pages} pages")
 
     def order(self, order_id: str) -> dict:
         return self._call("GET", f"/v2/orders/{order_id}?nested=true")
@@ -118,20 +143,20 @@ class AlpacaPaper:
     def cancel(self, order_id: str) -> None:
         self._call("DELETE", f"/v2/orders/{order_id}", ok=(200, 204, 404, 422))
 
-    def submit_entry(self, symbol: str, qty: int, side: int, stop: float, client_id: str) -> dict:
+    def submit_entry(self, symbol: str, qty: float, side: int, stop: float, client_id: str) -> dict:
         return self._call("POST", "/v2/orders", {
-            "symbol": symbol, "qty": str(qty), "side": "buy" if side > 0 else "sell",
+            "symbol": symbol, "qty": _qty(qty), "side": "buy" if side > 0 else "sell",
             "type": "market", "time_in_force": "day", "order_class": "oto",
             "stop_loss": {"stop_price": f"{stop:.2f}"}, "client_order_id": client_id})
 
-    def submit_market(self, symbol: str, qty: int, side: int, client_id: str) -> dict:
+    def submit_market(self, symbol: str, qty: float, side: int, client_id: str) -> dict:
         return self._call("POST", "/v2/orders", {
-            "symbol": symbol, "qty": str(qty), "side": "buy" if side > 0 else "sell",
+            "symbol": symbol, "qty": _qty(qty), "side": "buy" if side > 0 else "sell",
             "type": "market", "time_in_force": "day", "client_order_id": client_id})
 
-    def submit_stop(self, symbol: str, qty: int, side: int, stop: float, client_id: str) -> dict:
+    def submit_stop(self, symbol: str, qty: float, side: int, stop: float, client_id: str) -> dict:
         return self._call("POST", "/v2/orders", {
-            "symbol": symbol, "qty": str(qty), "side": "buy" if side > 0 else "sell",
+            "symbol": symbol, "qty": _qty(qty), "side": "buy" if side > 0 else "sell",
             "type": "stop", "stop_price": f"{stop:.2f}", "time_in_force": "day", "client_order_id": client_id})
 
 
@@ -144,74 +169,96 @@ def live_bars(symbol, start_utc: datetime, end_utc: datetime, key, secret, gette
 
 
 # ---------------------------------------------------------------------------------------
-# The bot's own book, rebuilt from Alpaca orders
+# The bot's own book, rebuilt from its Alpaca orders
 
 def _side(o) -> int:
     return 1 if o.get("side") == "buy" else -1
 
 
+def _filled(o) -> float:
+    return float(o.get("filled_qty") or 0)
+
+
+def fill_time(o) -> datetime:
+    """filled_at is empty on Alpaca until an order is completely filled, so a partial fill
+    (then cancelled) is dated by its last update."""
+    for k in ("filled_at", "updated_at", "canceled_at", "expired_at", "submitted_at"):
+        if o.get(k):
+            return to_local(o[k])
+    raise ValueError(f"order {o.get('id')} has no timestamp")
+
+
 @dataclass
 class Book:
-    qty: int = 0                       # position implied by our fills
-    pnl_now: float = 0.0               # cumulative P&L since start (marked)
-    pnl_day_start: float = 0.0         # cumulative P&L at the end of the previous session
-    peak: float = 0.0                  # highest end-of-session (or current) cumulative P&L
+    fills: list = field(default_factory=list)          # (local ts, signed qty, price), time order
+    qty: float = 0.0
     trades_today: int = 0
-    last_entry_price: float | None = None
+    key: str | None = None                             # the position's entry (for exit/stop ids)
+    entry_price: float | None = None
     last_stop: float | None = None
-    open_ours: list = field(default_factory=list)     # our working orders (incl. stop legs)
+    open_ours: list = field(default_factory=list)      # our working orders, stop legs included
     pending_exit: bool = False
+    n_exits: int = 0                                   # exit orders already sent for ``key``
+    n_stops: int = 0                                   # replacement stops already sent for ``key``
 
-    @property
-    def pnl_today(self) -> float:
-        return self.pnl_now - self.pnl_day_start
+    def stops(self) -> list:
+        return [o for o in self.open_ours if o.get("type") == "stop"]
+
+    def working_entries(self, prefix: str) -> list:
+        return [o for o in self.open_ours if str(o.get("client_order_id", "")).startswith(prefix + "-e-")]
 
 
-def is_entry(cid: str, prefix: str) -> bool:
-    return cid.startswith(prefix + "-e-")
-
-
-def build_book(orders: list[dict], prefix: str, today: date, mark: float | None) -> Book:
-    """Our orders are ``prefix-e-`` (entries, OTO), ``prefix-x-`` (exits), ``prefix-s-``
-    (replacement stops); stop legs belong to us through their parent. Uses filled_qty, so
-    partial fills count exactly."""
+def build_book(orders: list[dict], prefix: str, today: date) -> Book:
+    """Our orders are ``prefix-e-`` (entries, OTO), ``prefix-x-`` (exits) and ``prefix-s-``
+    (replacement stops); a stop leg belongs to us through its parent. Quantities are
+    filled_qty as floats, so partial and fractional fills count exactly."""
     b = Book()
-    fills = []
-    for o in orders:
-        cid = str(o.get("client_order_id", ""))
-        if not cid.startswith(prefix + "-"):
-            continue
+    mine = [o for o in orders if str(o.get("client_order_id", "")).startswith(prefix + "-")]
+    for o in mine:
+        cid = o["client_order_id"]
         for x in [o, *(o.get("legs") or [])]:
-            q = int(float(x.get("filled_qty") or 0))
-            if q > 0 and x.get("filled_avg_price"):
-                fills.append((to_local(x["filled_at"]), _side(x) * q, float(x["filled_avg_price"])))
+            q = _filled(x)
+            if q > EPS and x.get("filled_avg_price"):
+                b.fills.append((fill_time(x), _side(x) * q, float(x["filled_avg_price"])))
             if x.get("status") in WORKING:
                 b.open_ours.append(x)
                 if str(x.get("client_order_id", "")).startswith(prefix + "-x-"):
                     b.pending_exit = True
-        if is_entry(cid, prefix) and int(float(o.get("filled_qty") or 0)) > 0:
-            if to_local(o["filled_at"]).date() == today:
+        if cid.startswith(prefix + "-e-") and _filled(o) > EPS:
+            if fill_time(o).date() == today:
                 b.trades_today += 1
-            b.last_entry_price = float(o["filled_avg_price"])
-            for leg in o.get("legs") or []:
-                if leg.get("type") == "stop" and leg.get("stop_price"):
-                    b.last_stop = float(leg["stop_price"])
-        if cid.startswith(prefix + "-s-") and o.get("stop_price"):
-            b.last_stop = float(o["stop_price"])
-    fills.sort(key=lambda f: f[0])
-    cash, qty, last_px = 0.0, 0, None
-    day_end: dict[date, float] = {}          # cumulative P&L after each session's last fill
-    for ts, q, px in fills:
-        cash -= q * px
-        qty += q
-        last_px = px
-        day_end[ts.date()] = cash + qty * px
-    prior = [d for d in day_end if d < today]
-    b.pnl_day_start = day_end[max(prior)] if prior else 0.0
-    b.qty = qty
-    b.pnl_now = cash + qty * (mark if mark is not None else (last_px or 0.0))
-    b.peak = max([0.0, b.pnl_now, *(day_end[d] for d in prior)])
+            b.key = cid[len(prefix) + 3:]
+            b.entry_price = float(o["filled_avg_price"])
+            b.last_stop = next((float(l["stop_price"]) for l in o.get("legs") or []
+                                if l.get("type") == "stop" and l.get("stop_price")), None)
+    if b.key:
+        for o in mine:
+            cid = o["client_order_id"]
+            if cid.startswith(f"{prefix}-x-{b.key}-"):
+                b.n_exits += 1
+            if cid.startswith(f"{prefix}-s-{b.key}-"):
+                b.n_stops += 1
+                if o.get("stop_price"):
+                    b.last_stop = float(o["stop_price"])
+    b.fills.sort(key=lambda f: f[0])
+    b.qty = sum(q for _, q, _ in b.fills)
+    if abs(b.qty) < EPS:
+        b.qty = 0.0
     return b
+
+
+@dataclass
+class Replay:
+    """Fills marked at every completed bar since start_date, fed to RiskManager in order."""
+    rm: RiskManager
+    ib: int = 0          # bars consumed
+    nf: int = 0          # fills consumed
+    applied: list = field(default_factory=list)
+    cash: float = 0.0
+    qty: float = 0.0
+    pnl: float = 0.0
+    day: date | None = None
+    day_start_pnl: float = 0.0
 
 
 # ---------------------------------------------------------------------------------------
@@ -238,6 +285,8 @@ def github_control(repo: str, token: str, http=_http) -> tuple[bool, str]:
     return True, "ok"
 
 
+
+
 class Runner:
     def __init__(self, cfg: dict, broker: AlpacaPaper, bars_fn, now_fn=None, sleep_fn=_time.sleep, log=print,
                  control_fn=None):
@@ -249,19 +298,24 @@ class Runner:
         self.prefix = cfg.get("client_prefix", "myai-paper")
         self.cap = float(cfg.get("equity_cap", 20_000))
         self.max_notional = float(cfg.get("max_notional", 5_000))
-        self.start_date = cfg.get("start_date", "2026-12-22")
+        self.notional_buffer = float(cfg.get("notional_buffer", 0.01))
+        self.start_date = date.fromisoformat(cfg.get("start_date", "2026-12-22"))
+        self.max_mark_age = timedelta(seconds=cfg.get("max_mark_age_s", 180))
         self.limits = RiskLimits(allow_short=bool(cfg.get("allow_short")))
         self.strategy = STRATEGIES[cfg["strategy"]](allow_short=bool(cfg.get("allow_short")))
         self.max_lateness = timedelta(seconds=cfg.get("max_lateness_s", 45))
         self.events: list[dict] = []
         self.bar_delays: list[float] = []
+        self.hist: list[Bar] = []              # completed bars, time order (warm-up + live)
         self.last_ts: datetime | None = None
-        self.last_mark: float | None = None
-        self.entries_blocked: str | None = None     # reason, refreshed every minute
+        self.blocks: dict[str, bool] = {}      # reasons entries are blocked right now
+        self.exit_due: str | None = None       # an exit signal that could not run yet
         self.foreign_strikes = 0
-        self.stop_hint: float | None = None          # the signal's stop, if Alpaca shows no leg
+        self.stop_hint: float | None = None    # the signal's stop, if Alpaca shows no leg
         self.failed = False
-        self.seq = 0
+        self._replay: Replay | None = None
+        self._flattening = False
+        self.last_book: Book | None = None     # what the strategy is told while history is unreadable
 
     def log(self, kind, **kw):
         e = {"t": self.now().strftime("%Y-%m-%dT%H:%M:%SZ"), "kind": kind, **kw}
@@ -271,60 +325,184 @@ class Runner:
     def _local(self, utc: datetime) -> datetime:
         return utc.astimezone(NY).replace(tzinfo=None)
 
-    def cid(self, kind: str) -> str:
-        self.seq += 1
-        return f"{self.prefix}-{kind}-{self._local(self.now()):%Y%m%d%H%M%S}-{self.seq}"
+    def block(self, reason: str, **kw) -> None:
+        if reason not in self.blocks:
+            self.log("entries_blocked", reason=reason, **kw)
+        self.blocks[reason] = True
+
+    def unblock(self, reason: str) -> None:
+        if self.blocks.pop(reason, None):
+            self.log("entries_unblocked", reason=reason)
+
+    @property
+    def entries_blocked(self) -> str | None:
+        return next(iter(self.blocks), None)
 
     # state -------------------------------------------------------------------------
     def book(self) -> Book:
-        after = f"{self.start_date}T00:00:00Z"
-        return build_book(self.broker.orders(self.sym, after), self.prefix, self._local(self.now()).date(),
-                          self.last_mark)
+        orders = self.broker.orders(self.sym, f"{self.start_date}T00:00:00Z")
+        return build_book(orders, self.prefix, self._local(self.now()).date())
 
-    def broker_qty(self) -> tuple[int, dict | None]:
+    def safe_book(self) -> Book | None:
+        try:
+            b = self.book()
+        except Exception as e:                 # never compute risk from a partial history
+            self.block("book_unreadable", error=str(e)[:160])
+            return None
+        self.unblock("book_unreadable")
+        self.last_book = b
+        return b
+
+    def broker_qty(self) -> tuple[float, dict | None]:
         p = self.broker.position(self.sym)
-        return (int(float(p["qty"])) if p and float(p.get("qty", 0)) else 0), p
+        q = float(p["qty"]) if p and p.get("qty") not in (None, "") else 0.0
+        return (0.0 if abs(q) < EPS else q), p
 
-    def reconcile(self) -> Book:
-        """Rebuild our book, check it against the broker, keep the position protected."""
-        b = self.book()
-        qty, _ = self.broker_qty()
-        if qty != b.qty:
+    def mark(self, p: dict | None) -> float | None:
+        """Price for risk: Alpaca's current price of the position, else the last completed
+        bar while it is fresh. A stale price blocks entries."""
+        if p and p.get("current_price"):
+            self.unblock("stale_mark")
+            return float(p["current_price"])
+        if not self.hist:
+            return None
+        age = self._local(self.now()) - (self.hist[-1].ts + timedelta(minutes=1))
+        if age > self.max_mark_age:
+            self.block("stale_mark", age_s=round(age.total_seconds()))
+        else:
+            self.unblock("stale_mark")
+        return self.hist[-1].close
+
+    def risk(self, b: Book, mark: float | None) -> tuple[RiskManager, float, float]:
+        """(RiskManager after replaying every bar and the current mark, P&L now, P&L at the
+        start of today). Incremental: earlier bars are replayed once per run."""
+        st = self._replay
+        if st is None or b.fills[:st.nf] != st.applied:
+            st = Replay(RiskManager(self.limits, self.cap))
+        fills = b.fills
+        while st.ib < len(self.hist):
+            bar = self.hist[st.ib]
+            st.ib += 1
+            if bar.ts.date() < self.start_date:
+                continue
+            if bar.ts.date() != st.day:
+                st.rm.on_new_day(bar.ts.date(), self.cap + st.pnl)
+                st.day, st.day_start_pnl = bar.ts.date(), st.pnl
+            end = bar.ts + timedelta(minutes=1)
+            while st.nf < len(fills) and fills[st.nf][0] < end:
+                _, q, px = fills[st.nf]
+                st.cash -= q * px
+                st.qty += q
+                st.nf += 1
+            st.pnl = st.cash + st.qty * bar.close
+            st.rm.update(self.cap + st.pnl)
+        st.applied = list(fills[:st.nf])
+        self._replay = st
+        rm = copy.copy(st.rm)
+        cash, qty, last_px = st.cash, st.qty, None
+        for _, q, px in fills[st.nf:]:
+            cash -= q * px
+            qty += q
+            last_px = px
+        today = self._local(self.now()).date()
+        day_start = st.day_start_pnl
+        if st.day != today:
+            rm.on_new_day(today, self.cap + st.pnl)
+            day_start = st.pnl
+        px = mark if mark is not None else (last_px if last_px is not None else (self.hist[-1].close if self.hist else 0.0))
+        pnl_now = cash + qty * px
+        rm.update(self.cap + pnl_now)
+        rm.trades_today = b.trades_today
+        return rm, pnl_now, day_start
+
+    def reconcile(self) -> Book | None:
+        """Rebuild our book, check it against the broker, keep the position protected and
+        inside the limits."""
+        b = self.safe_book()
+        if b is None:
+            return None
+        qty, p = self.broker_qty()
+        if abs(qty - b.qty) > EPS:
             self.foreign_strikes += 1
             if self.foreign_strikes >= 2:      # one mismatch can be a fill in flight
-                self.entries_blocked = "foreign_position"
+                self.block("foreign_position", broker_qty=qty, our_qty=b.qty)
                 if not self.failed:
                     self.log("foreign_position", broker_qty=qty, our_qty=b.qty,
                              note="the account holds a position the bot did not make; touching nothing")
                 self.failed = True
             return b
         self.foreign_strikes = 0
-        if b.qty:
-            self.ensure_protection(b)
+        now = self.now()
+        for o in b.working_entries(self.prefix):     # an entry still working after a minute is stale
+            sub = datetime.fromisoformat(o["submitted_at"].replace("Z", "+00:00"))
+            if now - sub > timedelta(seconds=60):
+                self.broker.cancel(o["id"])
+                self.log("stale_entry_cancelled", order=o["client_order_id"], status=o.get("status"))
+        if b.qty == 0:
+            for o in b.stops():                      # a stop of ours with nothing to protect
+                self.broker.cancel(o["id"])
+                self.log("dangling_stop_cancelled", order=o.get("client_order_id"))
+            return b
+        mark = self.mark(p)
+        if self.ensure_protection(b, mark):
+            if b.entry_price and abs(b.qty) * b.entry_price > self.max_notional + 0.01:
+                self.log("notional_breach", qty=b.qty, entry_price=b.entry_price,
+                         notional=round(abs(b.qty) * b.entry_price, 2), cap=self.max_notional)
+                self.flatten("notional_breach")
         return b
 
-    def ensure_protection(self, b: Book) -> bool:
-        """One working stop of ours covering exactly the position; replace it if not."""
-        if b.pending_exit:
+    def enforce(self, b: Book | None) -> None:
+        """Risk every minute: a breach (now or latched earlier) blocks entries and flattens."""
+        if b is None:
+            return
+        try:
+            _, p = self.broker_qty()
+        except RuntimeError:
+            p = None
+        rm, pnl_now, day_start = self.risk(b, self.mark(p) if b.qty else None)
+        if rm.halted or rm.day_halted:
+            if "risk_halt" not in self.blocks:
+                self.log("risk_halt", pnl_today=round(pnl_now - day_start, 2), pnl_total=round(pnl_now, 2),
+                         peak=round(rm.peak - self.cap, 2), drawdown_halt=rm.halted, daily_halt=rm.day_halted)
+            self.block("risk_halt")
+            if b.qty:
+                self.flatten("risk_halt")
+
+    def ensure_protection(self, b: Book, mark: float | None = None) -> bool:
+        """One working stop of ours covering exactly the position; replace it if not. If that
+        fails: block entries and liquidate."""
+        if b.pending_exit or not b.qty:
             return True
         need = abs(b.qty)
-        stops = [o for o in b.open_ours if o.get("type") == "stop" and _side(o) == -1 * (1 if b.qty > 0 else -1)]
-        have = sum(int(float(o.get("qty") or 0)) - int(float(o.get("filled_qty") or 0)) for o in stops)
-        if have == need:
+        side = -1 if b.qty > 0 else 1
+        stops = [o for o in b.stops() if _side(o) == side]
+        have = sum(float(o.get("qty") or 0) - _filled(o) for o in stops)
+        if abs(have - need) < EPS:
             return True
         price = b.last_stop if b.last_stop is not None else self.stop_hint
         if price is None:
-            ref = b.last_entry_price or self.last_mark
+            ref = b.entry_price or mark or (self.hist[-1].close if self.hist else None)
             price = ref * (0.99 if b.qty > 0 else 1.01)
         for o in stops:
             self.broker.cancel(o["id"])
+        cid = f"{self.prefix}-s-{b.key or 'none'}-{b.n_stops}"
         try:
-            self.broker.submit_stop(self.sym, need, -1 if b.qty > 0 else 1, price, self.cid("s"))
-            self.log("protection_restored", qty=need, stop=round(price, 2), had=have)
+            o = self.broker.submit_stop(self.sym, need, side, price, cid)
+            st = self.broker.order(o["id"]).get("status")
+            if st not in WORKING:
+                raise RuntimeError(f"stop order {st}")
+            self.log("protection_restored", qty=need, stop=round(price, 2), had=have, order=cid)
             return True
         except RuntimeError as e:
+            if is_duplicate(e):              # another process restored it with the same id
+                return True
             self.failed = True
             self.log("protection_failed", error=str(e)[:160], qty=need)
+            self.block("protection_failed")
+            if not self._flattening:
+                self.flatten("protection_failed")
+            else:
+                self.log("unprotected_position", qty=b.qty, note="exit and stop both failed; retried every minute")
             return False
 
     def _wait(self, order_id: str, done=("filled", "canceled", "rejected", "expired"), seconds: int = 20) -> dict:
@@ -341,63 +519,94 @@ class Runner:
 
     # exits ---------------------------------------------------------------------------
     def flatten(self, why: str) -> bool:
-        """Close our position with our own market order and confirm it. Idempotent across
-        concurrent callers: an exit of ours already working is waited for, not repeated."""
-        b = self.book()
-        qty, p = self.broker_qty()
-        if qty != b.qty:
-            self.failed = True
-            self.log("flatten_refused", reason=why, broker_qty=qty, our_qty=b.qty, note="foreign position")
+        """Close our position with our own market order and confirm it with the broker."""
+        if self._flattening:
             return False
-        if b.qty == 0:
-            for o in b.open_ours:
-                self.broker.cancel(o["id"])
-            return True
-        if b.pending_exit:
-            self.log("flatten_wait", reason=why, note="an exit of ours is already working")
-            for _ in range(15):
-                self.sleep(2)
-                if self.book().qty == 0:
-                    return True
-        t0, before = self.now(), b.qty
-        stops = [o for o in b.open_ours if o.get("type") == "stop"]
-        for o in stops:
-            self.broker.cancel(o["id"])
-        for o in stops:
-            self._wait(o["id"], done=("canceled", "filled", "expired", "rejected"), seconds=10)
-        b = self.book()
-        qty, _ = self.broker_qty()
-        if b.qty == 0 and qty == 0:
-            self.log("flatten", reason=why, note="stop filled before the exit", qty=before)
-            return True
-        if b.pending_exit:                     # another caller's exit appeared meanwhile
-            return self.flatten(why)
+        self._flattening = True
         try:
-            o = self.broker.submit_market(self.sym, abs(b.qty), -1 if b.qty > 0 else 1, self.cid("x"))
-            cur = self._wait(o["id"])
-        except RuntimeError as e:
-            cur = {"status": "error", "error": str(e)[:160]}
-        b = self.book()
-        qty, _ = self.broker_qty()
-        if b.qty == 0 and qty == 0:
-            self.log("flatten", reason=why, qty=before, fill_price=cur.get("filled_avg_price"),
-                     seconds=round((self.now() - t0).total_seconds(), 1))
-            return True
-        if b.qty and (b.qty > 0) != (before > 0):          # over-closed: put it back to zero
-            self.broker.submit_market(self.sym, abs(b.qty), -1 if b.qty > 0 else 1, self.cid("x"))
-            self.log("overclose_corrected", qty=b.qty)
-            return True
+            return self._flatten(why)
+        finally:
+            self._flattening = False
+
+    def _flatten(self, why: str) -> bool:
+        t0, before, cur, mismatch = self.now(), None, {}, 0
+        for attempt in range(5):
+            b = self.safe_book()
+            if b is None:
+                self.sleep(2)
+                continue
+            qty, _ = self.broker_qty()
+            if abs(qty - b.qty) > EPS:
+                mismatch += 1
+                if mismatch >= 2:
+                    self.failed = True
+                    self.block("foreign_position", broker_qty=qty, our_qty=b.qty)
+                    self.log("flatten_refused", reason=why, broker_qty=qty, our_qty=b.qty, note="foreign position")
+                    return False
+                self.sleep(2)                      # a fill in flight: read again
+                continue
+            before = b.qty if before is None else before
+            if b.qty == 0:
+                for o in b.open_ours:
+                    self.broker.cancel(o["id"])
+                if before:
+                    self.log("flatten", reason=why, qty=before, fill_price=cur.get("filled_avg_price"),
+                             seconds=round((self.now() - t0).total_seconds(), 1), attempts=attempt)
+                    self.exit_due = None
+                return True
+            if b.pending_exit:
+                self.log("flatten_wait", reason=why, note="an exit of ours is already working")
+                for _ in range(15):
+                    self.sleep(2)
+                    nb = self.safe_book()
+                    if nb is not None and (nb.qty == 0 or not nb.pending_exit):
+                        break
+                continue
+            stops = b.stops()
+            for o in stops:
+                self.broker.cancel(o["id"])
+            for o in stops:
+                self._wait(o["id"], done=("canceled", "filled", "expired", "rejected"), seconds=10)
+            b = self.safe_book()
+            if b is None or b.qty == 0 or b.pending_exit:
+                continue
+            cid = f"{self.prefix}-x-{b.key or 'none'}-{b.n_exits}"
+            try:
+                o = self.broker.submit_market(self.sym, abs(b.qty), -1 if b.qty > 0 else 1, cid)
+                cur = self._wait(o["id"])
+            except RuntimeError as e:
+                if is_duplicate(e):
+                    self.log("flatten_dedup", reason=why, order=cid, note="another process sent this exit")
+                else:
+                    cur = {"status": "error", "error": str(e)[:160]}
+                    self.log("flatten_retry", reason=why, order=cid, error=cur["error"])
+                    self.sleep(2)
+        # could not close: cancel our working exits, then put the protection back
+        b = self.safe_book()
+        if b is not None:
+            for o in b.open_ours:
+                if str(o.get("client_order_id", "")).startswith(self.prefix + "-x-"):
+                    self.broker.cancel(o["id"])
+                    self._wait(o["id"], done=("canceled", "filled", "expired", "rejected"), seconds=10)
         self.failed = True
-        self.log("flatten_failed", reason=why, left=b.qty, order=cur.get("status"), error=cur.get("error"))
-        self.ensure_protection(self.book())
+        self.block("exit_failed")
+        self.log("flatten_failed", reason=why, left=None if b is None else b.qty, order=cur.get("status"),
+                 error=cur.get("error"))
+        b = self.safe_book()
+        if b is not None and b.qty:
+            self.ensure_protection(b)
         return False
 
     # entries -------------------------------------------------------------------------
-    def act(self, sig: Signal, bar: Bar, b: Book) -> None:
+    def act(self, sig: Signal, bar: Bar) -> None:
         closed_at = bar.ts + timedelta(minutes=1)
         late = self._local(self.now()) - closed_at
         if sig.side == 0:                     # exits are never dropped for lateness
-            if b.qty:
+            b = self.safe_book()
+            if b is None:
+                self.exit_due = sig.reason or "signal_exit"
+                self.log("exit_deferred", reason=self.exit_due, note="book unreadable; retried every minute")
+            elif b.qty:
                 self.flatten(sig.reason or "signal_exit")
             return
         if late > self.max_lateness:
@@ -406,70 +615,88 @@ class Runner:
         if self.entries_blocked:
             self.log("reject", reason=self.entries_blocked, signal=sig.reason)
             return
-        rm = RiskManager(self.limits, self.cap + b.peak)
-        rm.on_new_day(bar.ts.date(), self.cap + b.pnl_day_start)
-        rm.trades_today = b.trades_today
-        equity = self.cap + b.pnl_now
-        if rm.update(equity):
-            self.entries_blocked = "risk_halt"
-            self.log("risk_halt", pnl_today=round(b.pnl_today, 2), pnl_total=round(b.pnl_now, 2),
-                     peak=round(b.peak, 2), drawdown_halt=rm.halted, daily_halt=rm.day_halted)
+        b = self.safe_book()
+        if b is None:
+            self.log("reject", reason="book_unreadable", signal=sig.reason)
+            return
+        qty_b, p = self.broker_qty()
+        if abs(qty_b - b.qty) > EPS:
+            self.log("reject", reason="position_mismatch", signal=sig.reason)
+            return
+        rm, pnl_now, _ = self.risk(b, self.mark(p) if b.qty else None)
+        if rm.halted or rm.day_halted:
+            self.block("risk_halt")
             self.log("reject", reason="risk_halt", signal=sig.reason)
             return
-        pos = {self.sym: Position(self.sym, b.qty, b.last_entry_price or bar.close, b.last_stop or bar.close,
+        pos = {self.sym: Position(self.sym, b.qty, b.entry_price or bar.close, b.last_stop or bar.close,
                                   None, bar.ts, 0.0, "book")} if b.qty else {}
+        equity = self.cap + pnl_now
         qty, why = rm.size(sig, bar.close, equity, pos, {self.sym: bar.close}, closed_at, bar.ts,
                            getattr(self.strategy, "max_signal_age", None))
-        qty = min(qty, math.floor(self.max_notional / bar.close)) if qty else 0
+        qty = min(qty, math.floor(self.max_notional / (bar.close * (1 + self.notional_buffer)))) if qty else 0
         if not qty:
             self.log("reject", reason=why if why != "ok" else "notional_cap", signal=sig.reason)
             return
         t0 = self.now()
         self.stop_hint = sig.stop
-        o = self.broker.submit_entry(self.sym, qty, sig.side, sig.stop, self.cid("e"))
+        cid = f"{self.prefix}-e-{bar.ts:%Y%m%d%H%M}{'L' if sig.side > 0 else 'S'}"
+        try:
+            o = self.broker.submit_entry(self.sym, qty, sig.side, sig.stop, cid)
+        except RuntimeError as e:
+            self.log("entry_error", order=cid, error=str(e)[:160], duplicate=is_duplicate(e))
+            self.reconcile()
+            return
         cur = self._wait(o["id"])
         status = cur.get("status")
         if status != "filled":                # partial or still working: stop the remainder
             self.broker.cancel(o["id"])
             cur = self._wait(o["id"], seconds=10) or cur
         px = float(cur["filled_avg_price"]) if cur.get("filled_avg_price") else None
-        filled = int(float(cur.get("filled_qty") or 0))
+        filled = _filled(cur)
         self.log("entry", side=sig.side, qty=qty, filled_qty=filled, status=status, signal_close=bar.close,
-                 stop=round(sig.stop, 2), reason=sig.reason, fill_price=px,
+                 stop=round(sig.stop, 2), reason=sig.reason, fill_price=px, order=cid,
+                 notional=None if px is None else round(filled * px, 2),
                  slippage_bps_vs_signal_close=None if px is None else round((px - bar.close) / bar.close * 1e4 * sig.side, 2),
                  late_s=round(late.total_seconds(), 1), fill_s=round((self.now() - t0).total_seconds(), 1))
-        self.reconcile()                      # exact protection for what actually filled
+        self.reconcile()                      # exact protection and the cap, for what actually filled
 
     # bars and session ----------------------------------------------------------------
     def on_bar(self, bar: Bar, live: bool, b: Book | None = None) -> None:
-        self.last_mark = bar.close
         pos = None
+        b = b if b is not None else (self.last_book if live else None)
         if live and b is not None and b.qty:
-            pos = Position(self.sym, b.qty, b.last_entry_price or bar.close, b.last_stop or bar.close,
+            pos = Position(self.sym, b.qty, b.entry_price or bar.close, b.last_stop or bar.close,
                            None, bar.ts, 0.0, "book")
         sigs = [s for s in self.strategy.on_bar(bar, pos) or [] if s.symbol == self.sym]
         if not live:
             return                                   # warm-up replay: state only, never orders
         for sig in sigs:
-            self.act(sig, bar, b)
-            b = self.book()
+            self.act(sig, bar)
 
     def control(self) -> bool:
         """False = emergency stop now. Unreadable control blocks entries, never exits."""
         try:
             allowed, reason = self.control_fn()
         except Exception as e:
-            if self.entries_blocked in (None, "control_unreadable"):
-                self.entries_blocked = "control_unreadable"
-            self.log("control_unreadable", error=str(e)[:160])
+            self.block("control_unreadable", error=str(e)[:160])
             return True
-        if self.entries_blocked == "control_unreadable":
-            self.entries_blocked = None
+        self.unblock("control_unreadable")
         if not allowed:
             self.log("emergency_stop", reason=reason)
             self.flatten("emergency_stop")
             return False
         return True
+
+    def minute(self) -> Book | None:
+        """Every minute, bars or not: book, protection, risk, a deferred exit."""
+        b = self.reconcile()
+        self.enforce(b)
+        if self.exit_due and b is not None:
+            if b.qty:
+                self.flatten(self.exit_due)
+            else:
+                self.exit_due = None
+        return self.safe_book() if b is not None else None
 
     def delay_stats(self) -> dict:
         d = sorted(self.bar_delays)
@@ -480,11 +707,15 @@ class Runner:
                 "bars_over_45s": sum(x > 45 for x in d)}
 
     def warm_up(self, now_utc: datetime) -> None:
-        bars = self.bars_fn(self.sym, now_utc - timedelta(days=int(self.cfg.get("warmup_days", 35))), now_utc)
+        back = now_utc - timedelta(days=int(self.cfg.get("warmup_days", 35)))
+        first = datetime.combine(self.start_date, datetime.min.time()).replace(tzinfo=NY).astimezone(timezone.utc)
+        bars = self.bars_fn(self.sym, min(back, first), now_utc)
         cut = self._local(now_utc)
-        done = [b for b in bars if b.ts + timedelta(minutes=1) <= cut]
+        done = sorted((b for b in bars if b.ts + timedelta(minutes=1) <= cut), key=lambda b: b.ts)
         for b in done:
             self.on_bar(b, live=False)
+        self.hist = done
+        self._replay = None
         self.last_ts = done[-1].ts if done else None
         self.log("warm_up", bars=len(done), sessions=len({b.ts.date() for b in done}),
                  last=str(self.last_ts) if self.last_ts else None)
@@ -512,17 +743,22 @@ class Runner:
         close_utc = datetime.fromisoformat(clock["next_close"]).astimezone(timezone.utc)
         flat_at = close_utc - timedelta(minutes=5)
         self.warm_up(self.now())
-        b = self.reconcile()
-        self.log("book", qty=b.qty, pnl_today=round(b.pnl_today, 2), pnl_total=round(b.pnl_now, 2),
-                 peak=round(b.peak, 2), trades_today=b.trades_today)
+        if not self.control():
+            return self.events
+        b = self.minute()
+        if b is not None:
+            rm, pnl_now, day_start = self.risk(b, self.hist[-1].close if self.hist else None)
+            self.log("book", qty=b.qty, pnl_today=round(pnl_now - day_start, 2), pnl_total=round(pnl_now, 2),
+                     peak=round(rm.peak - self.cap, 2), trades_today=b.trades_today,
+                     halted=rm.halted or rm.day_halted)
         today_open = datetime.combine(self._local(self.now()).date(), datetime.min.time()).replace(hour=9, minute=30)
         while True:
             now = self.now()
             if now >= flat_at:
                 self.flatten("end_of_day")
-                b = self.book()
-                self.log("session_end", pnl_today=round(b.pnl_today, 2), trades_today=b.trades_today,
-                         **self.delay_stats())
+                b = self.safe_book()
+                self.log("session_end", trades_today=None if b is None else b.trades_today,
+                         blocked=list(self.blocks), **self.delay_stats())
                 break
             if now >= deadline:
                 self.log("handoff", note="next run continues; server-side stop protects any position",
@@ -535,6 +771,7 @@ class Runner:
             boundary = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
             self.sleep(max(0.0, (boundary + timedelta(seconds=2) - now).total_seconds()))
             want = self._local(boundary) - timedelta(minutes=1)
+            got_any = False
             while True:
                 now = self.now()
                 since = max(today_open, self.last_ts + timedelta(minutes=1) if self.last_ts else today_open)
@@ -547,15 +784,20 @@ class Runner:
                 fresh = [x for x in sorted(new, key=lambda x: x.ts)
                          if (self.last_ts is None or x.ts > self.last_ts) and x.ts + timedelta(minutes=1) <= cut]
                 if fresh:
-                    b = self.reconcile()
-                for x in fresh:
-                    self.bar_delays.append(round((cut - (x.ts + timedelta(minutes=1))).total_seconds(), 1))
-                    self.on_bar(x, live=True, b=b)
-                    self.last_ts = x.ts
-                    b = self.book()
+                    got_any = True
+                    for x in fresh:
+                        self.bar_delays.append(round((cut - (x.ts + timedelta(minutes=1))).total_seconds(), 1))
+                        self.hist.append(x)
+                        self.last_ts = x.ts
+                    b = self.minute()
+                    for x in fresh:
+                        self.on_bar(x, live=True, b=b)
+                        b = self.safe_book()
                 if any(x.ts >= want for x in fresh) or now >= boundary + timedelta(seconds=40):
                     break
                 self.sleep(4)
+            if not got_any:
+                self.minute()              # no bar this minute: still protect and enforce risk
         return self.events
 
 
@@ -614,10 +856,11 @@ def main(argv=None) -> int:
             now = datetime.now(timezone.utc)
             last = bars(cfg["symbol"], now - timedelta(days=5), now)[-1].close
             code = 0 if broker_check(broker, cfg["symbol"], last, log=log) else 1
-            r.last_mark = last
-            bk = r.book()                     # real order history -> the bot's own book
-            r.log("book_check", qty=bk.qty, pnl_total=round(bk.pnl_now, 2), trades_today=bk.trades_today,
-                  open_ours=len(bk.open_ours), broker_qty=r.broker_qty()[0])
+            bk = r.book()                     # real, paginated order history -> the bot's own book
+            r.hist = bars(cfg["symbol"], now - timedelta(days=5), now)
+            rm, pnl_now, day_start = r.risk(bk, last)
+            r.log("book_check", qty=bk.qty, pnl_total=round(pnl_now, 2), trades_today=bk.trades_today,
+                  open_ours=len(bk.open_ours), broker_qty=r.broker_qty()[0], halted=rm.halted or rm.day_halted)
             try:
                 r.log("control_check", result=list(r.control_fn()))
             except Exception as e:

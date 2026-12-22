@@ -59,6 +59,20 @@ class Forecast(unittest.TestCase):
                 self.assertNotEqual(s["verdict"], "candidate_for_paper_trading", name)
                 self.assertLess(abs(s["ic"]), 0.05, name)
 
+    def test_tsfresh_rows_map_back_when_windows_are_skipped(self):
+        from trading import forecast
+        from trading.ml import load
+        with tempfile.TemporaryDirectory() as tmp:
+            p = os.path.join(tmp, "SYN.csv")
+            write(p, days=3)
+            df = load(p, "SYN")
+            df = df[~((df["ts"].dt.day == df["ts"].dt.day.iloc[0]) & (df["ts"].dt.hour >= 13))]   # a half day first
+            b = forecast.bars5(df)
+            X = forecast.tsfresh_features(df, b)
+            self.assertTrue(set(X.index) <= set(b.index))
+            self.assertTrue(((b.loc[X.index, "pos"] + 1) % forecast.TS_EVERY == 0).all())
+            self.assertEqual(len(X), 2 * 11 + 5)    # bars 18, 24 .. 78 on a full day; 18 .. 42 on a half day (to 13:00)
+
     def test_features_use_only_the_past(self):
         from trading import forecast
         from trading.ml import load

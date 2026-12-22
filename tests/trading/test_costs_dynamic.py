@@ -103,6 +103,12 @@ class Calibration(unittest.TestCase):
         with self.assertRaises(LiveTradingBlocked):
             calibrate(data, "SPY", "AKLIVE", "s", days=1, getter=getter)
 
+    def test_nbbo_model_is_far_below_the_iex_models_on_a_quiet_minute(self):
+        from trading.costs import NBBO
+        quiet = Bar("QQQ", datetime(2026, 1, 5, 12, 0), 675.0, 675.05, 674.95, 675.0, 50000)
+        self.assertAlmostEqual(NBBO.cost_bps(quiet), 0.62, places=2)       # 0.37 + 0.25, range term below it
+        self.assertLess(NBBO.cost_bps(quiet), CostModel().cost_bps(quiet) / 2)
+
     def test_calibrate_on_sip_uses_ten_second_windows_and_no_floor(self):
         data = synthetic(2, symbol="QQQ", seed=1)
         urls = []

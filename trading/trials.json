@@ -69,6 +69,20 @@
       "note": "4 horizons (5, 15, 30, 60 min) x 2 decision cost models (SIP-calibrated, dynamic). Recorded before the run.",
       "result": "pending",
       "evidence": "pending"
+    },
+    {
+      "date": "2026-12-22",
+      "strategy": "noise_momentum (same fixed rules) on SIP bars with NBBO costs (SIP-calibrated)",
+      "configs": 2,
+      "symbols": [
+        "SPY",
+        "QQQ",
+        "IWM"
+      ],
+      "period": "2024-01-01..2026-12-21",
+      "note": "The paper strategy re-judged with costs calibrated on the national quote (run 50943440042) instead of IEX quotes; long only and long/short. Recorded before the run.",
+      "result": "pending",
+      "evidence": "pending"
     }
   ]
 }

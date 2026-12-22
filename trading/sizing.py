@@ -150,8 +150,12 @@ def path_risk(x: np.ndarray, idx: np.ndarray, limits, first: np.ndarray | None =
             "p_drawdown_over": {f"{int(L * 100)}%": round(float((dd > L).mean()), 4) for L in limits}}
 
 
-def methods(k0: float, day_range: dict, days: list[date]) -> dict:
-    """Multiplier rules around the level ``k0``; each uses only earlier sessions."""
+def methods(k0: float, day_range: dict, days: list[date], fixed: np.ndarray) -> dict:
+    """Multiplier rules around the level ``k0``; each uses only earlier sessions.
+
+    ``fixed``: daily returns of the fixed-size book at multiplier 1. Quarter Kelly estimates the
+    edge from it. In the registered batch 1-b run it used its own returns instead: after a losing
+    first year its size became zero, its record stopped changing, and it never traded again."""
     allr = [day_range[d] for d in sorted(day_range)]
     where = {d: i for i, d in enumerate(sorted(day_range))}
     ks: list[float] = []
@@ -166,7 +170,7 @@ def methods(k0: float, day_range: dict, days: list[date]) -> dict:
             ks.clear()
         if i < YEAR:
             return k0
-        r = np.array(rets) / k0
+        r = fixed[:i]
         f = max(0.0, 0.25 * 0.5 * r.mean() / r.var()) if r.var() > 0 else 0.0
         ks.append(f)
         m = float(np.mean(ks))
@@ -223,7 +227,7 @@ def study(rows, good, eq_start: dict, cfg: dict, reg: dict) -> dict:
     rngs = {d: max(b.high for b in bs) / min(b.low for b in bs) - 1 for d, bs in good.items()}
     k0 = 1.0
     series, out["methods"] = {"fixed": book.history(k0)}, {}
-    for n, rule in methods(k0, rngs, days).items():
+    for n, rule in methods(k0, rngs, days, series["fixed"]["rets"] / k0).items():
         series[n] = book.history(rule)
     expo = {n: float(np.sum([r["exposure"] for r in h["rows"]])) for n, h in series.items()}
     same = {n: h["rets"] * expo["fixed"] / expo[n] for n, h in series.items()}

@@ -4,6 +4,10 @@
     {
       "trial": "qqq-2016-2023",
       "raw_trials": 1
+    },
+    {
+      "trial": "batch1b",
+      "raw_trials": 5
     }
   ],
   "running": [
@@ -11,11 +15,6 @@
       "trial": "shadow-books",
       "raw_trials": 6,
       "why": "recomputed every night by trading/shadow.py; daily returns are in each run's artifact"
-    },
-    {
-      "trial": "batch1b",
-      "raw_trials": 12,
-      "why": "registered; daily returns are stored with the published results"
     }
   ],
   "not_stored": [
@@ -68,6 +67,11 @@
       "trial": "order flow 120 days",
       "raw_trials": 72,
       "why": "can be regenerated: trading/flow.py"
+    },
+    {
+      "trial": "batch1b features",
+      "raw_trials": 7,
+      "why": "statistical tests on pre-entry features; none reached a trading rule, so there is no return series"
     }
   ]
 }

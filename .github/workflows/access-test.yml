@@ -9,7 +9,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
-      - run: echo "access-test-ok ${{ github.sha }}" > result.txt
+      - run: echo "access-test-routine-ok ${{ github.sha }}" > result.txt
       - uses: actions/upload-artifact@v4
         with:
           name: access-test

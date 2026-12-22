@@ -1,0 +1,20 @@
+{
+  "rule": "Raw trials (configs x symbols) add up to trials.json. A trial moves to stored when its file is saved; until then it counts at its raw number in any joint test.",
+  "stored": [],
+  "running": [
+    {"trial": "qqq-2016-2023", "raw_trials": 1, "why": "run 51041489849 finished; daily returns are in its artifact and are stored with the published result"},
+    {"trial": "shadow-books", "raw_trials": 6, "why": "recomputed every night by trading/shadow.py; daily returns are in each run's artifact"}
+  ],
+  "not_stored": [
+    {"trial": "orb IEX 2024-2026", "raw_trials": 36, "why": "can be regenerated: trading/research.py"},
+    {"trial": "noise_momentum IEX 2024-2026", "raw_trials": 6, "why": "can be regenerated: trading/strategies/evaluate.py"},
+    {"trial": "orb SIP 2024-2026", "raw_trials": 36, "why": "can be regenerated: trading/research.py"},
+    {"trial": "noise_momentum SIP 2024-2026", "raw_trials": 6, "why": "can be regenerated: trading/strategies/evaluate.py"},
+    {"trial": "ml_catboost", "raw_trials": 24, "why": "can be regenerated: trading/ml.py"},
+    {"trial": "noise_momentum SIP NBBO costs", "raw_trials": 6, "why": "can be regenerated: trading/strategies/evaluate.py"},
+    {"trial": "order flow 40 days", "raw_trials": 72, "why": "can be regenerated: trading/flow.py"},
+    {"trial": "regime selection", "raw_trials": 42, "why": "daily P&L of the 14 configs (three symbols pooled) is in the artifact of run 50985188653, kept 30 days"},
+    {"trial": "mlforecast and tsfresh", "raw_trials": 48, "why": "can be regenerated: trading/forecast.py"},
+    {"trial": "order flow 120 days", "raw_trials": 72, "why": "can be regenerated: trading/flow.py"}
+  ]
+}

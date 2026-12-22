@@ -151,8 +151,8 @@
       ],
       "period": "2016-01-04..2023-12-29 (SIP minute bars)",
       "note": "One run of trading/prereg/qqq-2016-2023.json, frozen by SHA-256 (lock file) and merged before the run. One hypothesis on new data, so its own test is not deflated by earlier trials; it still counts here for later ones.",
-      "result": "pending",
-      "evidence": "pending"
+      "result": "proven_in_test: 1991 sessions, 1792 trades, mean +0.68 bps/day after costs, Sharpe 0.92 (90% interval 0.45..1.37), one-sided p 0.0017; still positive with spread and slippage doubled (Sharpe 0.34). Six of eight years positive; about 45% of the gain is 2018 and 82% is the best 1% of trades. Return 14.3% in 8 years at 25% notional. Not a proof of future profit.",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/51041489849"
     },
     {
       "date": "2026-12-22",

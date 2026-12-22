@@ -1,0 +1,126 @@
+{
+  "id": "batch1b",
+  "registered": "2026-12-22",
+  "base": "noise_momentum long/short on QQQ exactly as in qqq-2016-2023.json (strategy, engine, costs, session rules). Nothing here changes it or the paper runner.",
+  "seen_before": "The base trades and results of 2016-2023 and of 2024-2026 were seen. No feature below and no exit variant was computed on any period before this file was merged.",
+  "data": {
+    "symbol": "QQQ",
+    "feed": "sip",
+    "explore": [
+      "2016-01-04",
+      "2021-12-31"
+    ],
+    "check": [
+      "2022-01-01",
+      "2023-12-29"
+    ],
+    "confirm": [
+      "2024-01-02",
+      "2026-12-21"
+    ],
+    "confirm_download_from": "2023-11-01"
+  },
+  "sec_fee_usd_per_million_after_2023": [
+    [
+      "2024-05-22",
+      27.8
+    ],
+    [
+      "2025-05-14",
+      0.0
+    ],
+    [
+      "2026-04-04",
+      20.6
+    ]
+  ],
+  "features": {
+    "unit": "one row per executed base trade; bars up to the close of the signal bar only",
+    "rvol": "session volume from the open to the signal over its mean at the same minute in the previous 14 sessions",
+    "strength": "distance of the signal close beyond the noise boundary, over the width of the noise area at that check, in the trade's direction",
+    "volatility": "mean daily high-low range (percent) of the previous 14 sessions",
+    "gap": "open over previous close minus 1, in the trade's direction",
+    "efficiency": "net move since the open over the sum of absolute 1-minute moves, in the trade's direction",
+    "target": "the trade's net return in bps of notional over the usual daily range known before entry; the test asks whether its MEAN rises with the feature (rank of the feature, robust t of the slope)",
+    "models": {
+      "ridge": "5 standardised features, penalty 10",
+      "trees": "CatBoost, 100 trees, depth 2, learning rate 0.05, seed 0",
+      "walk_forward": "train on all earlier years, test 2018, 2019, 2020, 2021"
+    },
+    "tests": 7,
+    "null": "1,000 circular shifts of the outcomes against the features (at least 30 trades apart), the same shift for all 7 tests, models refitted each time",
+    "correction": "Romano-Wolf step-down, familywise 5%; single features two-sided, models one-sided",
+    "pass": "adjusted p < 0.05 in explore AND the same sign of the slope in check (models trained on explore only)",
+    "if_none_pass": "these hypotheses close; the opportunity track stays open for new ones",
+    "use": "size 0.5 / 1 / 1.5 by thirds of the feature (or prediction) fixed on explore, rescaled to the same mean size; no trade is refused",
+    "changed_before_registration": "The first draft used rank correlation with net R. A rehearsal on random prices, before any market data, passed 'efficiency' (z = 4): ranks see the shape of a trend trade's outcomes, not their mean. Replaced by the slope of the mean."
+  },
+  "exits": {
+    "E1": "sell half at +1R (R = entry to initial stop) when the price trades through it; the rest keeps the base exit",
+    "E2": "at the base strategy's exit signal close half; the other half stays until the close, its initial stop, or the next base entry",
+    "conventions": "stop before target inside one bar; a target fills at its price, a bar opening beyond it fills at the open with market costs",
+    "expectation_recorded_before": "E1 lowers the profit: it cuts the few large trades the profit comes from",
+    "on_2016_2023": "described only; the idea came from looking at this period"
+  },
+  "confirm": {
+    "when": "one run, after the explore/check result is merged with the list of passing features",
+    "hypotheses": "E1, E2, and the sized version of each passing feature",
+    "statistic": "mean daily difference in return against the base > 0",
+    "correction": "Romano-Wolf step-down over all of them, stationary bootstrap, mean block 10 days, 10,000 draws, seed 20261222, one-sided 5%",
+    "note": "2024-2026 is not fully independent: the base result on it was seen"
+  },
+  "sizing": {
+    "exposure_levels_pct": [
+      25,
+      50,
+      75,
+      100,
+      150,
+      200,
+      300,
+      400
+    ],
+    "stress_levels_pct": [
+      600,
+      800
+    ],
+    "rebuild": "every trade is repriced minute by minute at each level: quantity, impact, fees, stop gaps, the 1% daily loss limit (checked at each minute close, then flat for the day) and margin",
+    "margin": "maintenance 25% long, 30% short on the position's value; a breach at a minute close liquidates at that close with costs. The account's multiplier today is 2: levels above 200% are not available and are shown as stress only",
+    "edge_scenarios": {
+      "1.00": "as measured",
+      "0.75": "",
+      "0.50": "",
+      "0.25": "",
+      "0.00": "",
+      "negative_first_year": "minus the measured edge for 252 sessions, then as measured"
+    },
+    "edge_rule": "a constant cost per trade in bps of notional is added so that the net return per dollar traded becomes the stated share of the measured one",
+    "paths": "3,000 five-year paths, stationary bootstrap of sessions, mean block 10, seed 20261222",
+    "drawdown_limits": [
+      0.05,
+      0.1,
+      0.15,
+      0.2
+    ],
+    "methods": {
+      "fixed": "constant level",
+      "vol_target": "level x (median range / mean range of the previous 14 sessions), kept within 0.25-2",
+      "quarter_kelly": "level x trailing mean/variance of daily returns (all past, at least 252 sessions), edge halved, kept within 0-2 of its own running mean",
+      "drawdown_aware": "level x (1 - drawdown / limit), limit = 5% x level / 25%, never below 0.25"
+    },
+    "method_test": "each method against fixed at the same mean exposure: difference of Sharpe, paired stationary bootstrap, Romano-Wolf over the 3, descriptive on 2016-2023",
+    "stress": [
+      "spread and slippage doubled",
+      "20% of trades missed at random",
+      "best 1% of trades missed",
+      "one adverse gap of 3%, 5% and 10% while in a position",
+      "one full day of interest at 7% a year on borrowed money"
+    ],
+    "expectation_recorded_before": "rebuilding the trades changes little against linear scaling below 200%"
+  },
+  "raw_trials": {
+    "features": 7,
+    "exits": 2,
+    "sizing_methods": 3
+  }
+}

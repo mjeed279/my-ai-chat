@@ -1,0 +1,27 @@
+{
+ "id": "batch1b",
+ "python": "3.12",
+ "sha256": {
+  "trading/__init__.py": "6778152135b537f43b0475c71d5742d8d735a9f07b37a1631639fa945520fc64",
+  "trading/strategies/__init__.py": "0ef80540cfaceb0c7e3325c3c32eb00ffe1141f4b12f60efe7015b30da241366",
+  "trading/strategies/noise.py": "630c623a921cc55105cd167b8de5207c0b557e9183c85fdb91f9dcf4146578ad",
+  "trading/strategy.py": "785b840b5d2fb306edeac62b32ea6b8ce953f0c593343c47667627152df82736",
+  "trading/models.py": "49ef010a92676691a7f0d33c475c9f8eab474f171242df19b0e27232abcce26b",
+  "trading/backtest.py": "6db0d55b2ecc355f4c925acd43b4dc84708cb63acc686ec799589f58fe416b53",
+  "trading/risk.py": "12f9653f954497858e495655c4d7896e428b03cb21d0a1142e9a514f22bb01f7",
+  "trading/costs.py": "8def301f05d1e8025497063e262d7893df684045264e7dfb65c2dea1c036419e",
+  "trading/data.py": "ec78693d8fd9f70f8ea8b8b459dad14ef9a2c2ed477e113ec1ced9a9c65be8c1",
+  "trading/guard.py": "613c20f8898cc716a0e7443c2c55da04df0d8c5c86a954c8f5ea7f078006949c",
+  "trading/alpaca_data.py": "34be2cfd41d042d5409bb2c164844c4e58e26b496fe30aa83dea88167fa1d1a5",
+  "trading/fetch.py": "197ea8e55992bcdbc361820082f730d439cbd2221ccf21ebd646eebd802b308a",
+  "trading/confirm.py": "e6c278c55b09092c47f925473b037c6ba7c2db5bc21254ba0ce9f2c1e101bfc3",
+  "trading/requirements-ml.txt": "3d95785f8019e454cadc474dd123978af46c5d4737bb26db678f318a52121454",
+  "trading/prereg/qqq-2016-2023.json": "0b14ab4c26b166285a4231b1ce131740bbbee5977aeca203c44551632891b3d9",
+  "trading/prereg/batch1b.json": "acda3de744fb3f3689304fc8d1c5ddd1ac0f1fe63c8dd194aa9d80efa38b284e",
+  "trading/prereg/nyse-2016-2026.json": "1b0812c1f3c7a54dab114a5a7868ba7f6aaf9cb305a4436c8c7e217b8126db56",
+  "trading/opportunity.py": "1a7bf9fcb6fece91e2344e824f3d9fb9406ba25360371a3d63aefba029f06987",
+  "trading/sizing.py": "619ab9974a89b636d0a4f52d465503f21b2fb4d8b26f9630d2483a7b57fb1a63",
+  "trading/batch1b.py": "6a67dd25a62b0faaeb05adfa57f6417704f80f2885112f8c52f065166763afca",
+  ".github/workflows/batch1b.yml": "e3330d27d68e0f32190fca6707beccff96b30fdd9fd42469f3da2894e0ef9908"
+ }
+}

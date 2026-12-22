@@ -16,7 +16,7 @@ import os
 from collections import defaultdict
 
 from ..backtest import Backtester, Result
-from ..costs import DYNAMIC, CostModel
+from ..costs import DYNAMIC, NBBO, CostModel
 from ..data import load_csv, synthetic
 from ..metrics import summarize
 from ..research import by_day, trials_total, verdict
@@ -63,13 +63,13 @@ def main(argv=None) -> dict:
     ap.add_argument("--symbols", default="SPY")
     ap.add_argument("--strategy", choices=sorted(FIXED_STRATEGIES), default="noise_momentum")
     ap.add_argument("--allow-short", action="store_true")
-    ap.add_argument("--costs", choices=["fixed", "dynamic", "zero"], default="dynamic",
+    ap.add_argument("--costs", choices=["fixed", "dynamic", "nbbo", "zero"], default="dynamic",
                     help="zero is a diagnostic of the gross edge and never yields a candidate")
     ap.add_argument("--from-day", type=int, default=120)
     ap.add_argument("--out")
     a = ap.parse_args(argv)
     n_trials = trials_total() if a.csv_dir else 1
-    costs = {"dynamic": DYNAMIC, "fixed": CostModel(), "zero": ZERO}[a.costs]
+    costs = {"dynamic": DYNAMIC, "fixed": CostModel(), "nbbo": NBBO, "zero": ZERO}[a.costs]
     report = {}
     for i, sym in enumerate(a.symbols.split(",")):
         bars = (load_csv(os.path.join(a.csv_dir, f"{sym}.csv"), sym) if a.csv_dir

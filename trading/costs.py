@@ -67,3 +67,14 @@ class CostModel:
 # impact_coef is not calibrated (that needs our own fills); volume_scale 1 treats IEX
 # volume as the whole market, which overstates impact.
 DYNAMIC = CostModel(spread_range_frac=0.33, impact_coef=0.5, volume_scale=1.0)
+
+# Calibrated on SIP national best bid/offer quotes (free history), research run 50943440042
+# (2026-12-22): 30 sessions x 13 times a day, 10-second windows, 385-388 samples per symbol.
+#   half-spread bps        p50 SPY 0.13  QQQ 0.20  IWM 0.24    p75 0.18 / 0.29 / 0.37    p90 0.27 / 0.41 / 0.49
+#   half-spread / previous-minute SIP range    p75 0.055 / 0.056 / 0.075
+# IEX quotes (DYNAMIC above) were 2-5x wider than the national quote. NBBO takes the widest
+# upper quartile (IWM) for every symbol, adds 0.25 bps slippage, and keeps DYNAMIC's impact
+# term with SIP volume (the whole market). Slippage and impact are still assumptions until
+# our own paper fills measure them.
+NBBO = CostModel(half_spread_bps=0.37, slippage_bps=0.25, spread_range_frac=0.075, impact_coef=0.5,
+                 volume_scale=1.0)

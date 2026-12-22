@@ -52,7 +52,7 @@ jobs:
       - name: Evaluate (dynamic costs decide; fixed for sensitivity; zero = gross edge, diagnostic only)
         run: |
           set -e
-          for costs in dynamic fixed zero; do
+          for costs in nbbo dynamic fixed zero; do
             python -m trading.strategies.evaluate --csv-dir data/cache --symbols "$SYMBOLS" --strategy "$STRATEGY" --costs $costs --out long-$costs.json
             python -m trading.strategies.evaluate --csv-dir data/cache --symbols "$SYMBOLS" --strategy "$STRATEGY" --costs $costs --allow-short --out longshort-$costs.json
           done

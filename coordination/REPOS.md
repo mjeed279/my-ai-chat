@@ -70,8 +70,8 @@ Measured 2026-12-22 (runs 50970214729, 50970212030; 4 CPUs, 15 GB, no GPU, no se
 | Qwen2.5 7B | 95% | 100% | 100% | 7.4 tokens/s | 2.9 s |
 | Qwen2.5 1.5B | 50% | 75% | 100% | 19.5 tokens/s | 1.1 s |
 
-Haystack (OllamaChatGenerator) and LiteLLM (google-adk's route) ran on both; CAMEL failed on
-a package clash (`mcp`), so it gets its own environment. Use 7B; 1.5B is not good enough.
+Haystack (OllamaChatGenerator) and LiteLLM (google-adk's route) ran on both. CAMEL 0.2.90
+imports `mcp.server.FastMCP`, which mcp 2 removed: it runs in its own environment with mcp < 2. Use 7B; 1.5B is not good enough.
 The headlines are invented and easy: real news needs its own labelled test before use.
 
 - **Never:** placing orders, choosing size, or running generated code. Speed rules out the

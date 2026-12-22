@@ -42,8 +42,8 @@ jobs:
         continue-on-error: true
         run: |
           pip install -q haystack-ai ollama-haystack litellm 2>&1 | tail -2
-          # CAMEL pins an mcp version that clashes with the others: its own environment
-          python -m venv /tmp/camel && /tmp/camel/bin/pip install -q camel-ai 2>&1 | tail -2
+          # camel-ai 0.2.90 imports mcp.server.FastMCP, gone in mcp 2: its own environment, mcp < 2
+          python -m venv /tmp/camel && /tmp/camel/bin/pip install -q camel-ai==0.2.90 "mcp<2" 2>&1 | tail -2
           python - <<'PY' | tee frameworks.txt
           import time, traceback
           q = "In one sentence: what does a rising VIX usually say about US stocks?"

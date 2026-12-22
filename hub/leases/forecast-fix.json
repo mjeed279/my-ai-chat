@@ -1,0 +1,15 @@
+{
+  "task": "forecast-fix",
+  "agent": "claude",
+  "status": "done",
+  "expires": "2026-12-22T08:02:33Z",
+  "generation": 1,
+  "attempt": 1,
+  "checkpoint": {
+    "sha": "79f072dc3b3e90160635bffc7d76a5fe5ffd41e2",
+    "tests": [
+      "forecast tests 4 OK in own env"
+    ],
+    "remaining": "rerun forecast study after the 120-day download"
+  }
+}

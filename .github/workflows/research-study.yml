@@ -5,6 +5,12 @@ name: Research study (descriptive, paper data)
 #   execution = market vs marketable limit vs passive limit on the same decisions.
 #   ml      = CatBoost walk-forward baseline (trading/ml.py). Unlike the others it IS a
 #             trial: its entry is in trading/trials.json before it runs.
+#   regime  = regime detection and dynamic strategy selection (trading/regime.py; a trial,
+#             entry in trading/trials.json), then leverage by simulation only on its
+#             daily results (trading/leverage.py).
+#   forecast = MLForecast and tsfresh vs AR(1), last move and no trade (trading/forecast.py;
+#             a trial, entry in trading/trials.json), in its own environment (pandas < 3).
+#   new     = regime + forecast (no quote calibration needed).
 #   all     = every study above, on one download and one cost calibration.
 on:
   workflow_dispatch:
@@ -12,7 +18,7 @@ on:
       study:
         description: Study to run
         type: choice
-        options: [horizon, execution, ml, all]
+        options: [horizon, execution, ml, regime, forecast, new, all]
         default: horizon
       symbols:
         description: Comma-separated symbols
@@ -30,7 +36,7 @@ permissions:
 jobs:
   study:
     runs-on: ubuntu-24.04
-    timeout-minutes: 150
+    timeout-minutes: 300
     env:
       ALPACA_PAPER_KEY_ID: ${{ secrets.ALPACA_PAPER_KEY_ID }}
       ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
@@ -53,6 +59,7 @@ jobs:
       - name: Download minute bars (not committed)
         run: python -m trading.fetch --feed "$FEED" --symbols "$SYMBOLS" --start "$START" --end "$(date -u -d yesterday +%F)" --out data/cache
       - name: Calibrate costs on SIP national best bid/offer (free history)
+        if: contains(fromJSON('["horizon","execution","ml","all"]'), inputs.study)
         run: python -m trading.calibrate --feed sip --csv-dir data/cache --symbols "$SYMBOLS" --days 30 --out sip-calibration.json
       - name: Horizon study (dynamic and fixed as before; calibrated = SIP quotes)
         if: inputs.study == 'horizon' || inputs.study == 'all'
@@ -72,6 +79,22 @@ jobs:
           pip install -q -r trading/requirements-ml.txt
           python -m trading.ml --csv-dir data/cache --symbols "$SYMBOLS" --horizons 5,15,30,60 --costs calibrated,dynamic --calibration sip-calibration.json --out ml.json | tee ml.txt
           { echo '```'; cat ml.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Regimes and dynamic strategy selection, then leverage simulation (research only)
+        if: contains(fromJSON('["regime","new","all"]'), inputs.study)
+        run: |
+          pip install -q -r trading/requirements-ml.txt
+          python -m trading.regime --csv-dir data/cache --symbols "$SYMBOLS" --out regime.json | tee regime.txt
+          n=$(echo "$SYMBOLS" | tr ',' '\n' | wc -l)
+          python -m trading.leverage --input regime.json --symbols "$n" --paths 15.select_t1,30.select_t1,15.select_any,30.select_any,30.momentum --out leverage.json | tee leverage.txt
+          { echo '```'; cat regime.txt leverage.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: MLForecast and tsfresh vs simple statistical models (own environment)
+        if: contains(fromJSON('["forecast","new","all"]'), inputs.study)
+        run: |
+          python -m venv /tmp/fc
+          /tmp/fc/bin/pip install -q -r trading/requirements-forecast.txt
+          rm -rf "$(/tmp/fc/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/tests"
+          /tmp/fc/bin/python -m trading.forecast --csv-dir data/cache --symbols "$SYMBOLS" --out forecast.json | tee forecast.txt
+          { echo '```'; cat forecast.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: research-study

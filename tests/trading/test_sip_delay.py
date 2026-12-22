@@ -1,0 +1,66 @@
+import unittest
+from datetime import date, timedelta
+
+from trading import sip_delay as D
+from trading.guard import LiveTradingBlocked
+
+
+class Fake:
+    """A clock that moves only when the probe sleeps, and a server with a 15-minute wall."""
+
+    def __init__(self, start_min, wall=15.0, extra=0.0):
+        self.calls, self.t = [], 0.0
+        self.p = D.Probe("PKTEST", "s", date(2026, 12, 22), http=self.http, now=lambda: self.base + timedelta(seconds=self.t),
+                         sleep=self.sleep, clock=lambda: self.t)
+        self.base = self.p.at(start_min)
+        self.wall, self.extra = wall, extra
+
+    def sleep(self, s):
+        self.t += s
+
+    def http(self, url, headers):
+        self.calls.append((self.t, url))
+        self.t += 0.2
+        age = (self.base + timedelta(seconds=self.t) - self.p.at(5)).total_seconds() / 60
+        if "feed=sip" in url and age < self.wall:
+            return 403, {"message": "subscription does not permit querying recent SIP data"}
+        if "/trades" in url:
+            return 200, {"trades": {"QQQ": [{}] * 7}}
+        v = 1000 if age < self.wall + 3 else 1000 * (1 + self.extra)
+        return 200, {"bars": {s: [{"v": v}] for s in D.SYMBOLS}}
+
+
+class SipDelay(unittest.TestCase):
+    def test_finds_the_first_moment_and_checks_completeness(self):
+        f = Fake(-5, extra=0.02)
+        r = f.p.run()
+        self.assertLess(r["iex_bar"]["after_window_s"], 5)
+        self.assertGreaterEqual(r["sip_bar"]["after_window_s"], 899)
+        self.assertLess(r["sip_bar"]["after_window_s"], 900 + D.GAP + 1)
+        self.assertAlmostEqual(r["sip_bar"]["largest_volume_change"], 0.02)
+        self.assertEqual(r["sip_trades"]["trades"], 7)
+        self.assertIn("refused", D.summary(r))
+
+    def test_never_more_than_four_requests_a_minute(self):
+        f = Fake(-5, wall=22)
+        f.p.run()
+        t = [c[0] for c in f.calls]
+        self.assertTrue(all(b - a >= D.GAP - 1e-6 for a, b in zip(t, t[1:])))
+
+    def test_late_start_still_measures_sip(self):
+        r = Fake(15).p.run()
+        self.assertNotIn("iex_bar", r)
+        self.assertIsNotNone(r["sip_bar"])
+
+    def test_never_available(self):
+        r = Fake(0, wall=600).p.run()
+        self.assertIsNone(r["sip_bar"])
+        self.assertIn("not measured", D.summary(r))
+
+    def test_paper_keys_only(self):
+        with self.assertRaises(LiveTradingBlocked):
+            D.Probe("AKLIVE", "s", date(2026, 12, 22))
+
+
+if __name__ == "__main__":
+    unittest.main()

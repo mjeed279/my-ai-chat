@@ -1,0 +1,14 @@
+{
+  "purpose": "Nightly shadow books: registered strategies replayed after the close on that day's IEX bars. A replay, not a record of what the live runner saw. Sends no orders. Adding a book is a trial: register it in trials.json first.",
+  "start_date": "2026-12-22",
+  "warmup_days": 35,
+  "equity": 20000,
+  "books": [
+    {"id": "noise-QQQ", "strategy": "noise_momentum", "symbol": "QQQ", "allow_short": true, "baseline": true, "paper_prefix": "myai-noise"},
+    {"id": "noise-SPY", "strategy": "noise_momentum", "symbol": "SPY", "allow_short": true},
+    {"id": "noise-IWM", "strategy": "noise_momentum", "symbol": "IWM", "allow_short": true},
+    {"id": "orb15-QQQ", "strategy": "orb", "symbol": "QQQ", "allow_short": false},
+    {"id": "orb15-SPY", "strategy": "orb", "symbol": "SPY", "allow_short": false},
+    {"id": "orb15-IWM", "strategy": "orb", "symbol": "IWM", "allow_short": false}
+  ]
+}

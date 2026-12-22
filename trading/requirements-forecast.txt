@@ -1,0 +1,11 @@
+# MLForecast needs pandas < 3, so the forecast study (trading/forecast.py) has its own
+# environment. Free PyPI packages, pinned; py3.12 manylinux wheels checked 2026-12-22.
+# mlforecast ships a top-level "tests" package that shadows ours: the workflows delete it.
+numpy==2.5.5
+pandas==2.3.3
+scipy==1.18.1
+catboost==1.2.10
+scikit-learn==1.10.0
+lightgbm==4.7.0
+mlforecast==1.1.0
+tsfresh==0.22.0

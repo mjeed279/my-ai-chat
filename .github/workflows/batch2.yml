@@ -1,0 +1,56 @@
+name: Batch 2 simulations (research only)
+# Leverage simulator on the proven base trades (trading/leverage40.py). Paper keys, market
+# data only, no orders, never during market hours.
+on:
+  workflow_dispatch:
+    inputs:
+      study:
+        type: choice
+        options: [leverage]
+        default: leverage
+permissions:
+  contents: read
+concurrency:
+  group: confirm
+  cancel-in-progress: false
+jobs:
+  study:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      ALPACA_PAPER_KEY_ID: ${{ secrets.ALPACA_PAPER_KEY_ID }}
+      ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
+      STUDY: ${{ inputs.study }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Outside market hours
+        run: |
+          pip install -q -r trading/requirements-ml.txt
+          python -c "import sys; from trading.flow import market_busy; sys.exit('market hours: the paper session keeps its quota' if market_busy() else 0)"
+      - name: Download SIP minute bars, one year at a time (not committed)
+        run: |
+          python - <<'PY'
+          import os, subprocess, sys
+          rows = []
+          for y in range(2016, 2024):
+              subprocess.run([sys.executable, "-m", "trading.fetch", "--feed", "sip", "--symbols", "QQQ",
+                              "--start", max("2016-01-04", f"{y}-01-01"), "--end", min("2023-12-29", f"{y}-12-31"), "--out", f"data/{y}"], check=True)
+              rows += open(f"data/{y}/QQQ.csv").read().splitlines()[bool(rows):]
+          os.makedirs("data/cache", exist_ok=True)
+          open("data/cache/QQQ.csv", "w").write("\n".join(rows) + "\n")
+          PY
+      - name: Study
+        run: |
+          set -o pipefail
+          python -m trading.batch2 "$STUDY" --csv data/cache/QQQ.csv --out result.json | tee result.txt
+          { echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: batch2-${{ inputs.study }}
+          path: result.*
+          retention-days: 90

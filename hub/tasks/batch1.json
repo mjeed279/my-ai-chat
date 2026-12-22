@@ -1,0 +1,9 @@
+{
+  "id": "batch1",
+  "title": "Batch 1 approved by the owner on 2026-12-22: QQQ 2016-2023 confirmation, nightly shadow and decision ledger, trial returns, mean-reversion correction",
+  "kind": "code",
+  "tier": "strong",
+  "prefer": "claude",
+  "files": ["trading/trials.json", "coordination/HANDOFF.md", "coordination/DEFERRED.md", "trading/flow.py", "trading/ic_null.py", "trading/confirm.py", "trading/shadow.py", "trading/prereg", "trading/returns", ".github/workflows/confirm-qqq.yml", ".github/workflows/shadow.yml"],
+  "max_attempts": 3
+}

@@ -96,7 +96,8 @@
       "period": "last 40 trading days to 2026-12-21",
       "note": "8 models (CatBoost bars only, CatBoost bars+flow+cross-asset, ridge, rules on OFI, microprice, tick imbalance, momentum, reversal) x 3 horizons (5/15/30 min); walk-forward by day, real quoted spread at entry and exit, verdict at 0.25 bps slippage per side (0-1 bps reported as sensitivity). Recorded before the run.",
       "result": "no_edge_after_costs (all 24) on 19 test days of 39. Flow measures carry little: OFI IC -0.01..-0.04, tick imbalance about 0; the strongest IC is mean reversion to the open/VWAP/volume POC (5 min IC -0.16/-0.15/-0.11, t -14/-11/-8). CatBoost bars-only at 30 min +3.0 bps net per trade at 0.25 bps slippage (IC 0.16, 647 trades) but too few days for the deflated Sharpe; flow features did not improve it (+2.1). Tick rule agrees with Lee-Ready 80%.",
-      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/50964901940"
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/50964901940",
+      "correction": "2026-12-22: the IC and t of the distances to the open/VWAP/POC were compared with zero. On a random walk with no signal the same code gives about -0.13/-0.11/-0.09 (trading/ic_null.py). They are not evidence of mean reversion; the no_edge verdict is unchanged."
     },
     {
       "date": "2026-12-22",
@@ -138,7 +139,8 @@
       "period": "last 120 trading days to 2026-12-21",
       "note": "Same 24 configurations as the 40-day run, re-run on 3x the days after seeing that run (so counted again). Recorded before the run.",
       "result": "no_edge_after_costs (all 24) on 98 test days of 118 (26,445 decisions). The 40-day CatBoost +3.0 bps at 30 min did not hold: -1.2 bps (bars only), -0.6 (with flow); every model negative at every horizon, even at zero slippage. Mean reversion to the open/VWAP/volume POC stays the strongest and most significant measure (5-min IC -0.14/-0.13/-0.09, t -22/-19/-13) but too small per trade to pay the quoted spread. Flow measures IC |0.01-0.03|. Tick rule agrees with Lee-Ready 82%.",
-      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/50986179944"
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/50986179944",
+      "correction": "2026-12-22: the IC and t of the distances to the open/VWAP/POC were compared with zero. On a random walk with no signal the same code gives about -0.13/-0.11/-0.09 (trading/ic_null.py). They are not evidence of mean reversion; the no_edge verdict is unchanged."
     }
   ]
 }

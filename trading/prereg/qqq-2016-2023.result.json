@@ -1,0 +1,138 @@
+{
+ "id": "qqq-2016-2023",
+ "partial": true,
+ "note": "Headline numbers from the job summary of the single run, relayed by the owner. The full result.json (daily returns, trades, data hash) is the run's artifact confirm-result and replaces this file when stored. This file also blocks a second run.",
+ "run": "51041489849",
+ "commit": "82e29f1c0ef60fbb0a16d23c55772311b1929a35",
+ "verdict": "proven_in_test",
+ "first_session": "2016-02-02",
+ "last_session": "2023-12-29",
+ "main": {
+  "sessions": 1991,
+  "trades": 1792,
+  "mean_daily_bps": 0.6799,
+  "sharpe": 0.924,
+  "sharpe_p05": 0.4529,
+  "sharpe_p95": 1.3714,
+  "p_one_sided": 0.0017,
+  "avg_r": 0.047,
+  "avg_net_bps": 3.322,
+  "profit_factor": 1.203,
+  "total_return": 0.1434,
+  "max_drawdown": 0.0204
+ },
+ "stressed_costs_x2": {
+  "mean_daily_bps": 0.2542,
+  "sharpe": 0.344,
+  "avg_r": 0.0111,
+  "profit_factor": 1.069
+ },
+ "zero_costs": {
+  "mean_daily_bps": 1.1474,
+  "sharpe": 1.562,
+  "avg_r": 0.0883,
+  "profit_factor": 1.372
+ },
+ "delayed_signals": {
+  "1_min": {
+   "mean_daily_bps": 0.5564,
+   "sharpe": 0.772
+  },
+  "2_min": {
+   "mean_daily_bps": 0.5511,
+   "sharpe": 0.771
+  }
+ },
+ "by_year": {
+  "2016": {
+   "mean_daily_bps": -0.2534,
+   "sharpe": -0.435
+  },
+  "2017": {
+   "mean_daily_bps": 0.3068,
+   "sharpe": 0.674
+  },
+  "2018": {
+   "mean_daily_bps": 2.4461,
+   "sharpe": 2.366
+  },
+  "2019": {
+   "mean_daily_bps": -0.044,
+   "sharpe": -0.083
+  },
+  "2020": {
+   "mean_daily_bps": 0.6379,
+   "sharpe": 0.794
+  },
+  "2021": {
+   "mean_daily_bps": 0.5877,
+   "sharpe": 0.872
+  },
+  "2022": {
+   "mean_daily_bps": 0.6819,
+   "sharpe": 0.705
+  },
+  "2023": {
+   "mean_daily_bps": 1.0066,
+   "sharpe": 1.664
+  }
+ },
+ "by_side": {
+  "long": {
+   "trades": 939,
+   "net_pnl": 10364.19,
+   "avg_r": 0.0645
+  },
+  "short": {
+   "trades": 853,
+   "net_pnl": 3975.81,
+   "avg_r": 0.0276
+  }
+ },
+ "without_best_trades": {
+  "1%": {
+   "removed": 18,
+   "net_pnl_left": 2549.77
+  },
+  "5%": {
+   "removed": 90,
+   "net_pnl_left": -21709.39
+  }
+ },
+ "borrow": {
+  "0.000": {
+   "mean_daily_bps": 0.6799,
+   "p_one_sided": 0.0017
+  },
+  "0.005": {
+   "mean_daily_bps": 0.6658,
+   "p_one_sided": 0.0024
+  },
+  "0.030": {
+   "mean_daily_bps": 0.5951,
+   "p_one_sided": 0.0048
+  }
+ },
+ "block_sensitivity": {
+  "5": {
+   "p_one_sided": 0.0013
+  },
+  "20": {
+   "p_one_sided": 0.0014
+  }
+ },
+ "excluded_as_zero": {
+  "p_one_sided": 0.0021
+ },
+ "missing": {
+  "excluded": {
+   "2016-02-22": "340 of 390 minutes"
+  },
+  "count": 1,
+  "median_range_pct_all": 1.248,
+  "median_range_pct_within_2_sessions_of_excluded": 1.519
+ },
+ "rejections": {
+  "after_flatten": 5
+ }
+}

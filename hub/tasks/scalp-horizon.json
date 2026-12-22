@@ -1,0 +1,9 @@
+{
+  "id": "scalp-horizon",
+  "title": "Profitability research, step 1: can short holding periods (1-60 min) pay for costs? Descriptive horizon study (mean move vs round-trip cost, break-even accuracy, simplest predictor, by time of day) on SIP bars",
+  "kind": "code",
+  "tier": "strong",
+  "prefer": "claude",
+  "files": ["trading/horizon.py", "tests/trading/test_horizon.py", ".github/workflows/research-study.yml"],
+  "max_attempts": 3
+}

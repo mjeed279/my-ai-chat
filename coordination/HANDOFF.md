@@ -16,6 +16,13 @@
 
 ---
 
+### 2026-12-22 — Claude — batch1 (3 من 4): Shadow الليلي ودفتر القرارات وسجل العوائد
+- **الفرع / PR:** `claude/batch1-shadow`. نقطة الاستعادة: `main` قبل الدمج = `82e29f1c0ef60fbb0a16d23c55772311b1929a35`.
+- **ما أُنجز:** `trading/shadow.py` و`shadow.json` و`shadow.yml` (22:17 UTC أيام الأسبوع، قراءة فقط)، و`trading/returns.py` مع `returns/index.json`.
+- **الفحوص:** `test_shadow` و`test_returns` و`test_paper` محلياً OK على بيانات مصطنعة. لم يعمل Shadow على جلسة حقيقية بعد.
+- **ما بقي:** نشر نتيجة QQQ من run 51041489849 (انتهى بنجاح، ونتيجته في ملف `confirm-result` ولم تُقرأ بعد لأن شبكة الجلسة لا تصل إلى مضيف الملفات). إعادة توليد عوائد التجارب القديمة.
+- **يحتاج قرار المالك:** نعم، طريقة إيصال ملف النتيجة.
+
 ### 2026-12-22 — Claude — batch1 (2 من 4): تثبيت تصميم تجربة QQQ قبل التشغيل
 - **الفرع / PR:** `claude/batch1-prereg`. نقطة الاستعادة: `main` قبل الدمج = `a8bf3c620c08157107ef9ae73a639fa9cf9998bb`.
 - **ما أُنجز:** `trading/confirm.py`، و`trading/prereg/` (الفرضية والتقويم والقفل)، و`confirm-qqq.yml`، ومدخل "pending" في `trials.json`.

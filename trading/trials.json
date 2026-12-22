@@ -153,6 +153,20 @@
       "note": "One run of trading/prereg/qqq-2016-2023.json, frozen by SHA-256 (lock file) and merged before the run. One hypothesis on new data, so its own test is not deflated by earlier trials; it still counts here for later ones.",
       "result": "pending",
       "evidence": "pending"
+    },
+    {
+      "date": "2026-12-22",
+      "strategy": "shadow books: noise_momentum long/short and orb 15 min 2R long, nightly replay on IEX bars (trading/shadow.json)",
+      "configs": 2,
+      "symbols": [
+        "SPY",
+        "QQQ",
+        "IWM"
+      ],
+      "period": "from 2026-12-22, forward only",
+      "note": "Known hypotheses followed forward. Counted because every shadow book is a trial. Recorded before its first session.",
+      "result": "running",
+      "evidence": "workflow Shadow books, nightly"
     }
   ]
 }

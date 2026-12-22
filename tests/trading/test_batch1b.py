@@ -79,10 +79,10 @@ class Batch1b(unittest.TestCase):
     def test_shape_of_the_outcomes_is_not_mistaken_for_their_mean(self):
         """Same mean, different win rate: rank correlation is fooled, the slope is not."""
         rng = np.random.default_rng(4)
-        x = rng.random(40_000)
-        p = 0.25 + 0.5 * x                                   # win chance; payoff keeps the mean at zero
-        y = np.where(rng.random(40_000) < p, (1 - p) / p, -1.0)
-        self.assertGreater(np.corrcoef(O.ranks(x), O.ranks(y))[0, 1] * 40_000 ** .5, 4)
+        x = rng.random(4000)
+        win = rng.random(4000) < np.where(x > .5, 2 / 3, 1 / 2)      # more wins, but smaller: the mean stays zero
+        y = np.where(win, np.where(x > .5, .5, 1.0), -1.0)
+        self.assertGreater(abs(np.corrcoef(O.ranks(x), O.ranks(y))[0, 1]) * 4000 ** .5, 4)
         self.assertLess(abs(O.slope_t(x, y)), 2.5)
 
     def test_familywise_error(self):

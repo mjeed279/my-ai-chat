@@ -185,8 +185,8 @@
       "symbols": [
         "QQQ"
       ],
-      "result": "pending",
-      "evidence": "pending",
+      "result": "neither exit confirmed on 2024-2026 (650 trades, 746 sessions): E1 -0.17 bps/day against the base (adjusted p 0.90), E2 +0.02 bps/day (adjusted p 0.65). The base exit stays.",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/51068224684",
       "strategy": "batch 1-b exits: E1 half at +1R, E2 half of a signal exit kept to the close",
       "configs": 2,
       "period": "decided on 2024-01-02..2026-12-21, one run",

@@ -174,12 +174,21 @@ class Batch1b(unittest.TestCase):
         days = sorted(self.eq)
         rngs = {d: max(b.high for b in bs) / min(b.low for b in bs) - 1 for d, bs in self.good.items()}
         late = {d: (v if d < days[50] else v * 7) for d, v in rngs.items()}
-        a, b = (S.methods(1.0, r, days)["vol_target"] for r in (rngs, late))
+        a, b = (S.methods(1.0, r, days, np.zeros(len(days)))["vol_target"] for r in (rngs, late))
         self.assertEqual([a(i, [], 1, 1) for i in range(51)], [b(i, [], 1, 1) for i in range(51)])
         self.assertNotEqual(a(52, [], 1, 1), b(52, [], 1, 1))
-        dd = S.methods(1.0, rngs, days)["drawdown_aware"]
+        dd = S.methods(1.0, rngs, days, np.zeros(len(days)))["drawdown_aware"]
         self.assertAlmostEqual(dd(0, [], 97.5, 100), .5)
         self.assertAlmostEqual(dd(0, [], 90, 100), .25)
+
+    def test_kelly_trades_again_after_a_losing_first_year(self):
+        days = [D0 + timedelta(days=i) for i in range(900)]
+        rng = np.random.default_rng(3)
+        fixed = np.concatenate([rng.normal(-3e-4, 1e-3, 260), rng.normal(6e-4, 1e-3, 640)])
+        rule = S.methods(1.0, {d: .01 for d in days}, days, fixed)["quarter_kelly"]
+        k = [rule(i, [], 1, 1) for i in range(900)]
+        self.assertEqual(k[260], 0.0)
+        self.assertGreater(k[-1], 0.5)
 
     def test_path_risk(self):
         idx = S.draw_index(500, 400, 1260, 10, 1)

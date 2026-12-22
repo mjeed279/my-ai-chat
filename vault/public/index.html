@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="robots" content="noindex,nofollow,noarchive">
+<meta name="color-scheme" content="light dark">
+<meta name="theme-color" content="#f3f1ec" media="(prefers-color-scheme:light)">
+<meta name="theme-color" content="#12161a" media="(prefers-color-scheme:dark)">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="الخزنة">
+<title>Private Vault</title>
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="apple-touch-icon" href="/icon.png">
+<link rel="icon" href="/icon.png">
+<link rel="stylesheet" href="/style.css">
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<noscript>تحتاج الخزنة إلى JavaScript لفك التشفير على جهازك.</noscript>
+<main id="gate" hidden></main>
+<div id="app" hidden>
+  <header>
+    <h1>Private Vault</h1>
+    <button id="lock">قفل</button>
+  </header>
+  <form id="paste" autocomplete="off">
+    <label for="url">الصق رابط المقطع ويبدأ التحميل فوراً</label>
+    <div class="row"><textarea id="url" rows="1" dir="ltr" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="https://"></textarea><button type="button" id="clip" class="main">لصق</button></div>
+    <p id="pasteMsg" role="status"></p>
+  </form>
+  <nav role="tablist">
+    <button role="tab" data-tab="library" aria-selected="true">المكتبة</button>
+    <button role="tab" data-tab="jobs" aria-selected="false">التحميلات <b id="jobCount" hidden></b></button>
+    <button role="tab" data-tab="settings" aria-selected="false">الإعدادات</button>
+  </nav>
+  <section id="library">
+    <div class="tools">
+      <input id="search" type="search" placeholder="ابحث في ملفاتك" aria-label="بحث">
+      <select id="sort" aria-label="الترتيب"><option value="date">الأحدث</option><option value="name">الاسم</option><option value="size">الحجم</option><option value="dur">المدة</option></select>
+      <label class="btn main" for="pick">رفع</label><input id="pick" type="file" multiple class="sr">
+    </div>
+    <div id="folders" class="chips"></div>
+    <div id="uploads"></div>
+    <ul id="grid"></ul>
+    <p id="empty" class="empty" hidden></p>
+  </section>
+  <section id="jobs" hidden></section>
+  <section id="settings" hidden></section>
+</div>
+<div id="player" hidden></div>
+<dialog id="dlg"></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+</body>
+</html>

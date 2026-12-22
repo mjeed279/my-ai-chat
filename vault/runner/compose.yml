@@ -1,0 +1,38 @@
+# Cobalt (AGPL-3.0, unmodified official image) + the vault runner (yt-dlp, FFmpeg).
+# Cobalt has no internet access of its own: it can only leave through the runner's guard proxy,
+# which refuses private addresses. No port is published to the host.
+name: vault-runner
+services:
+  cobalt:
+    image: ghcr.io/imputnet/cobalt:11
+    init: true
+    read_only: true
+    restart: unless-stopped
+    networks: [inner]
+    environment:
+      API_URL: http://cobalt:9000/
+      HTTP_PROXY: http://runner:3128
+      HTTPS_PROXY: http://runner:3128
+      NO_PROXY: localhost,127.0.0.1,cobalt
+      DURATION_LIMIT: "86400"
+      RATELIMIT_MAX: "200"
+      TUNNEL_RATELIMIT_MAX: "400"
+      CORS_WILDCARD: "0"
+  runner:
+    build: .
+    init: true
+    restart: unless-stopped
+    networks: [inner, outer]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    environment:
+      VAULT_URL: ${VAULT_URL:?}
+      VAULT_TOKEN: ${VAULT_TOKEN:?}
+      COBALT_URL: http://cobalt:9000
+      JOBS: ${JOBS:-2}
+    volumes: [work:/work]
+networks:
+  inner: { internal: true }
+  outer: {}
+volumes:
+  work: {}

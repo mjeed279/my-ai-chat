@@ -116,16 +116,16 @@ def tsfresh_features(df1: pd.DataFrame, b: pd.DataFrame) -> pd.DataFrame:
     d["r"] = d.groupby("date")["close"].pct_change() * 1e4
     by_day = {k: v["r"].to_numpy() for k, v in d.groupby("date", sort=False)}
     pick = b[(b["pos"] % TS_EVERY == TS_EVERY - 1) & ((b["pos"] + 1) * 5 >= TS_WINDOW + 1)]
-    long, ids = [], []
-    for i, (day, pos) in enumerate(zip(pick["date"], pick["pos"])):
+    long, ids = [], {}
+    for i, (row, day, pos) in enumerate(zip(pick.index, pick["date"], pick["pos"])):
         end = (pos + 1) * 5
         w = by_day[day][end - TS_WINDOW:end]
-        if len(w) == TS_WINDOW and np.isfinite(w).all():
+        if len(w) == TS_WINDOW and np.isfinite(w).all():      # skips short (half) days and gaps
             long.append(pd.DataFrame({"id": i, "t": np.arange(TS_WINDOW), "v": w}))
-            ids.append(pick.index[i])
+            ids[i] = row
     X = extract_features(pd.concat(long), column_id="id", column_sort="t", default_fc_parameters=TS_PARAMS,
                          disable_progressbar=True, n_jobs=2)
-    X.index = [ids[i] for i in X.index]
+    X.index = [ids[int(i)] for i in X.index]
     X.columns = ["ts_" + c.replace("v__", "") for c in X.columns]
     return X
 

@@ -109,8 +109,8 @@
       ],
       "period": "2024-01-01..2026-12-21 (SIP minute bars)",
       "note": "5 fixed families (momentum, reversal, VWAP reversion, VWAP trend, opening-range breakout) and 2 selectors (best family per volatility x efficiency-ratio regime over the previous 6 months, t>1 or mean>0) x 2 holds (15/30 min); monthly walk-forward, NBBO costs. Recorded before the run.",
-      "result": "pending",
-      "evidence": "pending"
+      "result": "no_edge_after_costs (all 14). Every family loses after NBBO costs in every regime (-0.9..-3.2 bps per decision, gross -0.4..+0.6); the selectors found no family with a positive past mean at 15 min and stayed flat; at 30 min they traded rarely and lost (-3.1/-3.7 bps). Leverage simulation on those daily results: every level loses; 4x on select_any: median year -24%, P(20% drawdown) 73%.",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/50985188653"
     },
     {
       "date": "2026-12-22",

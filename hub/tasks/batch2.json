@@ -1,0 +1,9 @@
+{
+  "id": "batch2",
+  "title": "Batch 2 approved by the owner on 2026-12-22: stocks in play, opportunity ranking, leverage simulator to 40x",
+  "kind": "code",
+  "tier": "strong",
+  "prefer": "claude",
+  "files": ["trading/sip_delay.py", "trading/skill.py", "trading/leverage40.py", "trading/scanner_data.py", "trading/inplay.py", ".github/workflows/sip-delay.yml", ".github/workflows/scanner-data.yml", ".github/workflows/batch2.yml"],
+  "max_attempts": 3
+}

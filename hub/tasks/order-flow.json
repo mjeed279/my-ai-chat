@@ -1,0 +1,9 @@
+{
+  "id": "order-flow",
+  "title": "Order flow from the free SIP tape: OFI, CVD, bid/ask imbalance, microprice, aggressor (tick rule vs Lee-Ready), retail and large-print imbalance, liquidity, VWAP and volume profile, cross-asset lead/lag; CatBoost with and without flow vs ridge and simple rules, out of sample, real quoted spreads, slippage sweep",
+  "kind": "code",
+  "tier": "strong",
+  "prefer": "claude",
+  "files": ["trading/flow.py", "tests/trading/test_flow.py", ".github/workflows/flow-study.yml", "trading/trials.json"],
+  "max_attempts": 3
+}

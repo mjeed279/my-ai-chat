@@ -668,8 +668,12 @@ class Adapter(unittest.TestCase):
 
         class B:
             def clock(self): return {"is_open": False}
-            def submit_entry(self, *a): state["o"] = {"id": "1", "status": "accepted", "order_class": "oto",
-                                                       "legs": [{"type": "stop", "stop_price": "450", "status": "held"}]}; return state["o"]
+            def submit_entry(self, *a):
+                if state.get("o"):
+                    raise RuntimeError("POST /v2/orders -> 422: client_order_id must be unique")
+                state["o"] = {"id": "1", "status": "accepted", "order_class": "oto",
+                              "legs": [{"type": "stop", "stop_price": "450", "status": "held"}]}
+                return state["o"]
             def order(self, oid): return state["o"]
             def cancel(self, oid): state["o"] = {**state["o"], "status": "canceled"}
             def position(self, s): return None
@@ -677,6 +681,7 @@ class Adapter(unittest.TestCase):
         lines = []
         self.assertTrue(broker_check(B(), "QQQ", 500.0, log=lines.append, sleep=lambda s: None))
         self.assertTrue(json.loads(lines[0])["ok"])
+        self.assertEqual(json.loads(lines[0])["duplicate_client_id"], "refused")
 
     def test_config(self):
         with open("trading/paper.json", encoding="utf-8") as f:

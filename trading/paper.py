@@ -813,6 +813,13 @@ def broker_check(broker: AlpacaPaper, symbol: str, price: float, log=print, slee
     cur = broker.order(o["id"])
     legs = cur.get("legs") or []
     ok_leg = any(l.get("type") == "stop" for l in legs)
+    dup = None                       # the same client id again must be refused (race-safe exits)
+    try:
+        extra = broker.submit_entry(symbol, 1, 1, round(price * 0.9, 2), cid)
+        broker.cancel(extra["id"])
+        dup = "accepted"
+    except RuntimeError as e:
+        dup = "refused" if is_duplicate(e) else f"other error: {str(e)[:120]}"
     broker.cancel(o["id"])
     status = None
     for _ in range(10):
@@ -821,8 +828,9 @@ def broker_check(broker: AlpacaPaper, symbol: str, price: float, log=print, slee
         if status == "canceled":
             break
     pos = broker.position(symbol)
-    ok = ok_leg and status == "canceled" and not pos
+    ok = ok_leg and status == "canceled" and not pos and dup == "refused"
     log(json.dumps({"kind": "broker_check", "accepted_status": cur.get("status"), "order_class": cur.get("order_class"),
+                    "duplicate_client_id": dup,
                     "stop_leg": [{k: l.get(k) for k in ("type", "stop_price", "status")} for l in legs],
                     "after_cancel": status, "position": bool(pos), "ok": ok}))
     return ok

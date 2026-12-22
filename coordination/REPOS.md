@@ -63,6 +63,17 @@ models) and CAMEL run on it. What a local model may do here:
   out-of-sample results.
 - **Research and monitoring:** summarise run outputs and room threads (Haystack retrieval
   over our own files), overnight research reports (gpt-researcher with DuckDuckGo).
+Measured 2026-12-22 (runs 50970214729, 50970212030; 4 CPUs, 15 GB, no GPU, no secrets):
+
+| model | event label | direction | valid JSON | speed | median answer |
+|---|---|---|---|---|---|
+| Qwen2.5 7B | 95% | 100% | 100% | 7.4 tokens/s | 2.9 s |
+| Qwen2.5 1.5B | 50% | 75% | 100% | 19.5 tokens/s | 1.1 s |
+
+Haystack (OllamaChatGenerator) and LiteLLM (google-adk's route) ran on both; CAMEL failed on
+a package clash (`mcp`), so it gets its own environment. Use 7B; 1.5B is not good enough.
+The headlines are invented and easy: real news needs its own labelled test before use.
+
 - **Never:** placing orders, choosing size, or running generated code. Speed rules out the
   per-minute decision path anyway (CPU: seconds per answer).
 

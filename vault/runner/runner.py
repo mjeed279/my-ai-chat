@@ -142,6 +142,8 @@ def cobalt(job, folder, prog):
     except OSError as e:
         raise Failed(str(e)[:120]) from None
     status = a.get("status")
+    if job.get("item") and status != "picker":
+        raise Failed("the post no longer has several videos")
     if status == "error":
         raise Failed(a["error"].get("code", "error").replace("error.api.", ""))
     # Tunnels are served by our own Cobalt; every other address goes out through the guard.
@@ -152,9 +154,10 @@ def cobalt(job, folder, prog):
         out = folder / f"cobalt{ext if re.fullmatch(r'[.][a-z0-9]{2,5}', ext) else '.mp4'}"
         get(a["url"], out)
     elif status == "picker":
-        item = next((p for p in a["picker"] if p["type"] != "photo"), None)
-        if not item:
+        videos = [p for p in a["picker"] if p["type"] != "photo"]
+        if len(videos) <= job.get("item", 0):
             raise Failed("no video in this post")
+        item, job["items"] = videos[job.get("item", 0)], len(videos)
         out = folder / "cobalt.mp4"
         get(item["url"], out)
     elif status == "local-processing" and a["type"] in ("merge", "remux"):
@@ -176,11 +179,24 @@ def cobalt(job, folder, prog):
 
 
 # ---- engine 2: yt-dlp + FFmpeg ----
-def ytdlp(job, folder, prog):
+def ytdlp_cmd(job):
     cap = SCALE.get(job["quality"])
     sort = f"res:{cap},vcodec:h264,acodec:aac" if cap else "res,fps,vcodec:h264,acodec:aac"
-    cmd = [sys.executable, "-m", "yt_dlp", "--ignore-config", "--no-cache-dir", "--proxy", PROXY, "--no-playlist", "--playlist-items", "1",
-           "--match-filters", "!is_live", "-f", "bv*+ba/b", "-S", sort, "--merge-output-format", "mp4/mkv", "--ppa", "Merger:-movflags +faststart",
+    return [sys.executable, "-m", "yt_dlp", "--ignore-config", "--no-cache-dir", "--proxy", PROXY, "--no-playlist", "--playlist-items", str(job.get("item", 0) + 1),
+            "--match-filters", "!is_live", "-f", "bv*+ba/b", "-S", sort]
+
+
+def ytdlp_offers(job):
+    """Shorter side, in pixels, that yt-dlp could deliver; 0 if it cannot read the link."""
+    try:
+        r = subprocess.run([*ytdlp_cmd(job), "--no-warnings", "--print", "%(width)s %(height)s", "--", job["url"]], capture_output=True, text=True, timeout=90)
+        return min(int(x) for x in r.stdout.split()[:2])
+    except (ValueError, subprocess.TimeoutExpired):
+        return 0
+
+
+def ytdlp(job, folder, prog):
+    cmd = [*ytdlp_cmd(job), "--merge-output-format", "mp4/mkv", "--ppa", "Merger:-movflags +faststart",
            "--continue", "--retries", "20", "--fragment-retries", "20", "--retry-sleep", "exp=1:30", "--concurrent-fragments", "4", "--socket-timeout", "30",
            "--write-info-json", "--write-thumbnail", "--newline", "--progress", "--progress-template", "download:@@%(progress)j", "--no-warnings",
            "-o", str(folder / "yt.%(ext)s"), "--", job["url"]]
@@ -208,6 +224,8 @@ def ytdlp(job, folder, prog):
     if p.returncode or not outs:
         raise Failed((errors or ["no media found, or the link is a live stream"])[-1][:300])
     info = json.loads((folder / "yt.info.json").read_text()) if (folder / "yt.info.json").exists() else {}
+    if platform(job["url"]) in ("X", "Instagram"):  # several videos in one post; never a whole channel
+        job["items"] = info.get("playlist_count") or info.get("n_entries") or 1
     return max(outs, key=lambda f: f.stat().st_size), {"name": info.get("title"), "author": info.get("uploader") or info.get("channel")}
 
 
@@ -229,6 +247,8 @@ def probe(f):
         raise Failed("downloaded file is not media") from None
     if not (v or a) or dur <= 0:
         raise Failed("downloaded file is not playable")
+    if v and v["codec_name"] in ("mjpeg", "png", "webp", "gif", "bmp"):  # a cover picture is not the video
+        raise Failed("got a picture instead of the video")
     kind = "video" if v else "audio"
     ext = {".webm": "webm", ".mkv": "x-matroska", ".mp3": "mpeg"}.get(f.suffix, "mp4")
     return {"type": f"{kind}/{ext}", "w": v and v.get("width"), "h": v and v.get("height"), "dur": dur,
@@ -285,7 +305,7 @@ def upload(job, pub, f, meta, folder, prog):
         except (Failed, OSError):
             pass
     meta = {k: v for k, v in {**meta, "size": size, "url": job["url"], "added": int(time.time() * 1000)}.items() if v is not None}
-    vault(f"{i}/complete", {"size": size, "key": wrap_key(pub, key), "thumb": thumb, "meta": b64(seal(key, json.dumps(meta).encode(), i + ":meta"))})
+    vault(f"{i}/complete", {"size": size, "items": job.get("items", 1), "key": wrap_key(pub, key), "thumb": thumb, "meta": b64(seal(key, json.dumps(meta).encode(), i + ":meta"))})
 
 
 def explain(errors):
@@ -303,21 +323,27 @@ def run(job, pub):
     keep = False
     try:
         # A paused yt-dlp download resumes in yt-dlp; everything else starts with Cobalt.
+        spare = None
         for name, engine in (ENGINES[::-1] if any(folder.glob("yt.*.part")) else ENGINES):
             try:
                 prog(True, phase="resolve", speed=0, title=None)
                 f, meta = engine(job, folder, prog)
                 meta = {**meta, **probe(f), "engine": name, "platform": platform(job["url"])}
-                meta["name"] = (meta.get("name") or "مقطع من " + meta["platform"])[:150]
+                meta["name"] = (meta.get("name") or "مقطع من " + meta["platform"])[:150] + (f" ({job['item'] + 1})" if job.get("item") else "")
+                if engine is cobalt and meta["h"] and (more := ytdlp_offers(job)) > min(meta["w"], meta["h"]) * 1.05:
+                    spare = (f, meta)
+                    raise Failed(f"yt-dlp has a better copy ({more}p)")
                 break
             except Failed as e:
                 errors.append((name, str(e)))
                 print(f"job {job['id'][:6]}: {name} failed: {e}", flush=True)  # no link, no title in logs
         else:
-            raise Failed(explain(errors))
+            if not spare:
+                raise Failed(explain(errors))
+            f, meta = spare
         prog(True, phase="upload", title=meta["name"], bytes=0, speed=0)
         upload(job, pub, f, meta, folder, prog)
-        print(f"job {job['id'][:6]}: done with {name}, {f.stat().st_size} bytes", flush=True)
+        print(f"job {job['id'][:6]}: done with {meta['engine']}, {f.stat().st_size} bytes", flush=True)
     except Stop as e:
         keep = str(e) == "paused"
     except Failed as e:

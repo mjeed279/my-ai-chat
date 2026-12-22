@@ -3,7 +3,7 @@
 // cloud downloads from alarms, so a download continues when the phone is locked or Safari is closed.
 import { DurableObject } from 'cloudflare:workers';
 import { CHUNK, OVERHEAD, random, b64, hex, sha256, fileKeyFromRaw, seal, sealJSON, wrapFileKey, unb64 } from './public/crypto.js';
-import { Permanent, checkUrl, classify, resolveTweet, safeFetch } from './engine.js';
+import { Permanent, checkUrl, classify, safeFetch } from './engine.js';
 import HTML from './public/index.html?text';
 import CSS from './public/style.css?text';
 import APP from './public/app.js?text';
@@ -39,7 +39,7 @@ export class VaultDO extends DurableObject {
   set(k, v) { this.q('INSERT OR REPLACE INTO kv VALUES(?,?)', k, v); }
   store(id, n) { return this.env.STORE.get(this.env.STORE.idFromName(id + ':' + n)); }
   limit() { return Math.min(Number(this.env.QUOTA_BYTES) || 4.5 * GB, 4.8 * GB); } // hard ceiling below the 5 GB free allowance
-  used() { return this.q('SELECT COALESCE(SUM(size+?*(size/?+1)),0) s FROM files', OVERHEAD, CHUNK)[0].s; }
+  used() { return this.q('SELECT CAST(COALESCE(SUM(size+?*(size/?+1)),0) AS INTEGER) s FROM files', OVERHEAD, CHUNK)[0].s; }
 
   // RPC entry: errors cross the boundary as data so messages and statuses survive.
   async call(name, ...a) {
@@ -205,7 +205,8 @@ export class VaultDO extends DurableObject {
   report(id, p) {
     const j = this.job(id); if (!j) return { control: 'cancelled' };
     if (j.state !== 'running') return { control: j.state };
-    const o = {}; for (const k of ['phase', 'bytes', 'total', 'speed', 'shard', 'title']) if (p[k] !== undefined) o[k] = p[k];
+    const o = {}; if (p.phase) o.error = p.error ? String(p.error).slice(0, 500) : null; // a retry shows why
+    for (const k of ['phase', 'bytes', 'total', 'speed', 'shard', 'title']) if (p[k] !== undefined) o[k] = p[k];
     if (p.total && !this.q('SELECT 1 FROM files WHERE id=?', id).length && !p.estimate) this.reserve(id, p.total);
     if (!p.total && j.engine === 'cloud' && p.bytes > this.limit() - this.used()) fail(507, 'امتلأت المساحة المجانية أثناء التحميل، فتوقف قبل تجاوز الحد');
     this.setJob(id, o); return { control: 'running' };
@@ -217,7 +218,7 @@ export class VaultDO extends DurableObject {
     await this.verify(id);
     this.q("UPDATE files SET state='ready' WHERE id=?", id);
     this.setJob(id, { state: 'done', phase: null, bytes: r.size, total: r.size, speed: 0, url: '', title: null, error: null }); // link and title now live only in sealed metadata
-    for (let k = 1; k < Math.min(r.items || 1, 4); k++) if (j.item === 0) await this.addJob(j.url, j.quality, false, k);
+    for (let k = 1; k < Math.min(Number(r.items) || 1, 10); k++) if (j.item === 0) await this.addJob(j.url, j.quality, false, k);
     await this.pump();
   }
   async failed(id, msg, fallback) {
@@ -247,7 +248,7 @@ export class VaultDO extends DurableObject {
     this.requeueStale(); if (b?.info) this.q('UPDATE runners SET info=? WHERE id=?', String(b.info).slice(0, 200), r.id);
     const j = this.q("SELECT * FROM jobs WHERE engine='runner' AND state='waiting' ORDER BY created LIMIT 1")[0]; if (!j) return { job: null };
     this.setJob(j.id, { state: 'running', phase: 'resolve', runner: r.id, error: null });
-    return { job: { id: j.id, url: j.url, quality: j.quality }, pub: this.get('pub'), chunk: CHUNK, free: this.limit() - this.used() };
+    return { job: { id: j.id, url: j.url, quality: j.quality, item: j.item }, pub: this.get('pub'), chunk: CHUNK, free: this.limit() - this.used() };
   }
   mine(r, id) { const j = this.job(id); return j && j.runner === r.id ? j : null; }
   r_progress(r, id, b) { return this.mine(r, id) ? this.report(id, { ...b, estimate: true }) : { control: 'cancelled' }; }
@@ -292,7 +293,7 @@ export class StoreDO extends DurableObject {
       if (e instanceof Permanent || ++job.tries > 7) { job.src = null; await this.ctx.storage.put('job', job); return void await this.vault().failed(job.id, human(e), !e.final); }
       if (e.relink) job.src = null;
       await this.ctx.storage.put('job', job);
-      await this.vault().report(job.id, { phase: 'retry', speed: 0 });
+      await this.vault().report(job.id, { phase: 'retry', speed: 0, error: human(e) });
       await this.ctx.storage.setAlarm(now() + Math.min(120e3, 1500 * 2 ** job.tries));
     }
   }
@@ -306,8 +307,7 @@ export class StoreDO extends DurableObject {
     if (!job.raw) { const raw = random(32); job.raw = b64(raw); job.key = await wrapFileKey(job.pub, raw); }
     if (!job.src) {
       const c = classify(checkUrl(job.url, local));
-      if (c.tweet) { const all = await resolveTweet(c.tweet, job.quality); job.items = all.length; job.src = all[job.item] || (() => { throw new Permanent('المقطع لم يعد موجوداً في المنشور'); })(); }
-      else job.src = { url: job.url, meta: { name: decodeURIComponent(new URL(job.url).pathname.split('/').pop() || 'ملف').slice(0, 120) } };
+      job.src = { url: job.url, meta: { name: decodeURIComponent(new URL(job.url).pathname.split('/').pop() || 'ملف').slice(0, 120) } };
       job.src.meta.url = job.url; job.src.meta.platform = c.platform;
     }
     await this.ctx.storage.put('job', job);
@@ -372,8 +372,8 @@ export class StoreDO extends DurableObject {
       if (total !== null && pos !== total) throw new Error(`وصل ${pos} من ${total} بايت`);
       if (n || next === 0) await flush();
       if (!pos) throw new Permanent('الملف فارغ');
-      const meta = await sealJSON(key, { ...job.src.meta, size: pos, added: now() }, id + ':meta'), thumb = job.src.thumb && await this.thumb(key, id, job.src.thumb);
-      const c = await this.vault().call('complete', id, { size: pos, key: job.key, meta, thumb, items: job.items });
+      const meta = await sealJSON(key, { ...job.src.meta, size: pos, added: now() }, id + ':meta');
+      const c = await this.vault().call('complete', id, { size: pos, key: job.key, meta });
       if (c.error) throw new Permanent(c.error);
       await this.ctx.storage.delete('job'); // the raw file key leaves the server here
     } finally { clearTimeout(idle); }
@@ -383,9 +383,6 @@ export class StoreDO extends DurableObject {
     await this.env.STORE.get(this.env.STORE.idFromName(job.id + ':' + (job.n + 1))).start({ ...job, n: job.n + 1 });
     await this.vault().report(job.id, { shard: job.n + 1 });
     await this.ctx.storage.delete('job');
-  }
-  async thumb(key, id, url) {
-    try { const r = await safeFetch(url + '?name=small'); const d = r.ok && new Uint8Array(await r.arrayBuffer()); return d && d.length < 250000 ? b64(await seal(key, d, id + ':thumb')) : null; } catch { return null; }
   }
 }
 

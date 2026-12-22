@@ -1,4 +1,5 @@
-// Cloud engine: turns a link into a direct media URL without yt-dlp (which cannot run in a Worker).
+// Link rules for the cloud engine. Direct media files are downloaded inside Cloudflare; every platform page goes to the
+// runner (Cobalt, then yt-dlp), because neither can run in a Worker and X, for one, refuses requests from Workers (403).
 export class Permanent extends Error {}
 const bad = m => { throw Object.assign(new Permanent(m), { final: true }); }; // refused by policy: no engine may retry it
 const miss = m => { throw new Permanent(m); }; // this engine cannot; another one may
@@ -27,7 +28,7 @@ const PLATFORMS = [[/(^|\.)(twitter|x)\.com$|^t\.co$/i, 'X'], [/(^|\.)tiktok\.co
 
 export function classify(u) {
   const x = X_HOST.test(u.hostname) && u.pathname.match(/\/status(?:es)?\/(\d{5,25})/);
-  if (x) return { engine: 'cloud', platform: 'X', tweet: x[1], key: 'x:' + x[1] };
+  if (x) return { engine: 'runner', platform: 'X', key: 'x:' + x[1] };
   const p = new URL(u); for (const k of [...p.searchParams.keys()]) if (/^(utm_|fbclid|igsh|si$|feature$|s$|t$)/.test(k)) p.searchParams.delete(k);
   const platform = PLATFORMS.find(([r]) => r.test(u.hostname))?.[1] || u.hostname.replace(/^www\./, '');
   return { engine: MEDIA_EXT.test(u.pathname) ? 'cloud' : 'runner', platform, key: p.href };
@@ -44,29 +45,4 @@ export async function safeFetch(url, init = {}, allowLocal = false) {
     u = checkUrl(new URL(to, u).href, allowLocal);
   }
   miss('تحويلات الرابط كثيرة جداً');
-}
-
-const fits = (h, q) => q === 'best' || !h || h <= Number(q);
-// X's public embed endpoint: works for public posts only, no login and no protection bypass.
-export async function resolveTweet(id, quality, get = safeFetch) {
-  const token = ((Number(id) / 1e15) * Math.PI).toString(36).replace(/(0+|\.)/g, '');
-  const r = await get(`https://cdn.syndication.twimg.com/tweet-result?id=${id}&lang=en&token=${token}`);
-  if (r.status === 404) miss('المنشور محذوف أو خاص أو غير موجود');
-  if (!r.ok) throw new Error('منصة X ردّت بالحالة ' + r.status);
-  let t; try { t = JSON.parse(await r.text()); } catch { throw new Error('رد غير مفهوم من X'); }
-  if (t.__typename === 'TweetTombstone') miss('المنشور محجوب عن غير المسجلين (خاص أو مقيّد بالعمر)');
-  const media = [...(t.mediaDetails || []), ...(t.quoted_tweet?.mediaDetails || [])].filter(m => m.video_info);
-  if (!media.length) miss('لا يوجد مقطع فيديو في هذا المنشور');
-  const text = (t.text || '').replace(/https?:\/\/\S+/g, '').replace(/\s+/g, ' ').trim();
-  const name = text.slice(0, 90) || 'مقطع من ' + (t.user?.name || 'X');
-  return media.map((m, i) => {
-    const v = m.video_info.variants.filter(v => v.content_type === 'video/mp4').map(v => {
-      const d = v.url.match(/\/(\d+)x(\d+)\//); return { ...v, w: d ? +d[1] : 0, h: d ? +d[2] : 0 };
-    }).sort((a, b) => (b.bitrate || 0) - (a.bitrate || 0));
-    if (!v.length) miss('المقطع بث مباشر أو بلا نسخة MP4');
-    const pick = v.find(x => fits(Math.min(x.w, x.h), quality)) || v[v.length - 1];
-    return { url: pick.url, thumb: m.media_url_https, meta: {
-      name: media.length > 1 ? `${name} (${i + 1})` : name, author: t.user?.screen_name, type: 'video/mp4',
-      w: pick.w, h: pick.h, dur: (m.video_info.duration_millis || 0) / 1000 } };
-  });
 }

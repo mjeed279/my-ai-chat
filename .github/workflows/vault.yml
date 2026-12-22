@@ -48,9 +48,18 @@ jobs:
       - name: Real Cobalt, yt-dlp and FFmpeg on public samples
         working-directory: vault/runner
         run: |
+          set -o pipefail
           docker compose run --rm --use-aliases -e PYTHONUNBUFFERED=1 -e GITHUB_STEP_SUMMARY= -v "$GITHUB_WORKSPACE:/t:ro" runner python /t/tests/vault/live.py | tee "$RUNNER_TEMP/live.txt"
           { echo '```'; cat "$RUNNER_TEMP/live.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           grep -q ^PASS "$RUNNER_TEMP/live.txt"
-      - if: always()
-        working-directory: vault/runner
-        run: docker compose logs cobalt | tail -30
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Real platforms, through the runner, into an encrypted vault, and back
+        working-directory: vault
+        run: |
+          set -o pipefail
+          (cd runner && docker compose down)
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg && npm ci --silent
+          node ../tests/vault/live_e2e.mjs | tee "$RUNNER_TEMP/e2e.txt"
+          { echo '```'; cat "$RUNNER_TEMP/e2e.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

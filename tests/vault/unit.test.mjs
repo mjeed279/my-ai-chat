@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as C from '../../vault/public/crypto.js';
-import { checkUrl, classify, resolveTweet } from '../../vault/engine.js';
+import { checkUrl, classify } from '../../vault/engine.js';
 const file = p => readFileSync(new URL('../../vault/' + p, import.meta.url), 'utf8');
 
 test('SSRF: internal, encoded, credentialed and odd-port links are refused', () => {
@@ -14,20 +14,10 @@ test('SSRF: internal, encoded, credentialed and odd-port links are refused', () 
 test('platform detection and engine choice', () => {
   const c = u => classify(new URL(u));
   assert.deepEqual([c('https://x.com/a/status/1234567890?s=20').key, c('https://mobile.twitter.com/b/status/1234567890/video/1').key], ['x:1234567890', 'x:1234567890']);
-  for (const [u, p] of [['https://vm.tiktok.com/x/', 'TikTok'], ['https://www.instagram.com/reel/a/', 'Instagram'], ['https://youtu.be/a', 'YouTube'], ['https://fb.watch/a', 'Facebook'], ['https://www.reddit.com/r/a/comments/b', 'Reddit'], ['https://dai.ly/a', 'Dailymotion']])
+  for (const [u, p] of [['https://x.com/a/status/1234567890', 'X'], ['https://vm.tiktok.com/x/', 'TikTok'], ['https://www.instagram.com/reel/a/', 'Instagram'], ['https://youtu.be/a', 'YouTube'], ['https://fb.watch/a', 'Facebook'], ['https://www.reddit.com/r/a/comments/b', 'Reddit'], ['https://dai.ly/a', 'Dailymotion']])
     assert.deepEqual([c(u).platform, c(u).engine], [p, 'runner']);
   assert.equal(c('https://archive.org/download/a/a.mp4').engine, 'cloud');
   assert.equal(c('https://evilx.com/a/status/1234567890').engine, 'runner');
-});
-const tweet = o => async () => new Response(JSON.stringify(o));
-const variants = [[320, 568], [720, 1280], [2160, 3840]].map(([w, h], i) => ({ content_type: 'video/mp4', bitrate: (i + 1) * 1e6, url: `https://video.twimg.com/a/vid/${w}x${h}/x.mp4` }));
-test('X: highest MP4, quality cap, several videos, private posts', async () => {
-  const m = { media_url_https: 'https://pbs.twimg.com/a.jpg', video_info: { duration_millis: 7200000, variants: [{ content_type: 'application/x-mpegURL', url: 'https://video.twimg.com/a.m3u8' }, ...variants] } };
-  const get = tweet({ text: 'hi https://t.co/x', user: { name: 'A', screen_name: 'a' }, mediaDetails: [m, m] });
-  const best = await resolveTweet('123', 'best', get); assert.equal(best.length, 2); assert.equal(best[0].meta.w, 2160); assert.equal(best[0].meta.dur, 7200);
-  assert.equal((await resolveTweet('123', '720', get))[0].meta.w, 720);
-  await assert.rejects(resolveTweet('123', 'best', tweet({ __typename: 'TweetTombstone' })));
-  await assert.rejects(resolveTweet('123', 'best', tweet({ text: 'x' })), /لا يوجد/);
 });
 test('crypto: only the private key opens a file; tampering, reordering and wrong secrets fail', async () => {
   const v = await C.newVaultKeys(), w = await C.newVaultKeys(), mine = await C.openVault(v.master, v.priv), other = await C.openVault(w.master, w.priv);

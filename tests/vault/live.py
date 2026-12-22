@@ -19,6 +19,16 @@ import runner  # noqa: E402
 SAMPLES = json.loads((Path(__file__).parent / "samples.json").read_text())
 
 
+def combined(name, url, quality):
+    """The runner's own job function, with the vault calls replaced by a recorder."""
+    out = {}
+    runner.vault = lambda path, body=None, *a, **k: out.update({path.split("/")[1]: body}) or {"control": "running"}
+    runner.upload = lambda job, pub, f, meta, folder, prog: out.update(meta=meta, size=f.stat().st_size)
+    runner.run({"id": "x" * 32, "url": url, "quality": quality}, "")
+    m = out.get("meta")
+    return f"USED | {name} | {m['engine']} | {m['w']}x{m['h']} | {out['size'] / 1e6:.1f} MB | {m['codec']}" if m else f"NONE | {name} | {out.get('fail', {}).get('error', '')[:200]}"
+
+
 def main():
     threading.Thread(target=guard.serve(port=runner.PROXY_PORT).serve_forever, daemon=True).start()
     print(runner.version(), flush=True)
@@ -39,6 +49,8 @@ def main():
                 rows.append(f"FAIL | {name} | {engine} | {type(e).__name__}: {str(e)[:220]}")
             print(rows[-1], flush=True)
             shutil.rmtree(folder, ignore_errors=True)
+        rows.append(combined(name, url, quality))
+        print(rows[-1], flush=True)
     if p := os.environ.get("GITHUB_STEP_SUMMARY"):
         Path(p).write_text("```\n" + "\n".join(rows) + "\n```\n")
     sys.exit(0 if good else 1)

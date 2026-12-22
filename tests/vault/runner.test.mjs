@@ -12,14 +12,16 @@ const dir = mkdtempSync(path.join(tmpdir(), 'vault-')), ff = (...a) => execFileS
 let srv, src, cob, me, proc, log = '';
 const calls = [];
 before(async () => {
-  ff('-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=25:d=20', '-f', 'lavfi', '-i', 'sine=440:d=20', '-c:v', 'libx264', '-b:v', '2M', '-pix_fmt', 'yuv420p', '-c:a', 'aac', 'full.mp4'); ff('-i', 'full.mp4', '-an', '-c', 'copy', 'v.mp4'); ff('-i', 'full.mp4', '-vn', '-c', 'copy', 'a.m4a');
-  const f = n => readFileSync(path.join(dir, n)); src = await source({ '/watch/yt': f('full.mp4'), '/watch/garbage': f('full.mp4'), '/watch/slow': f('full.mp4') });
+  ff('-f', 'lavfi', '-i', 'testsrc2=s=640x360:r=25:d=20', '-f', 'lavfi', '-i', 'sine=440:d=20', '-c:v', 'libx264', '-b:v', '2M', '-pix_fmt', 'yuv420p', '-c:a', 'aac', 'full.mp4'); ff('-i', 'full.mp4', '-an', '-c', 'copy', 'v.mp4'); ff('-i', 'full.mp4', '-vn', '-c', 'copy', 'a.m4a'); ff('-i', 'full.mp4', '-frames:v', '1', 'cover.jpg');
+  const f = n => readFileSync(path.join(dir, n)); src = await source({ '/watch/yt': f('full.mp4'), '/watch/garbage': f('full.mp4'), '/watch/cover': f('full.mp4'), '/watch/slow': f('full.mp4') });
   cob = http.createServer(async (q, r) => {
-    if (q.method === 'GET') return r.end(q.url === '/tunnel/v' ? f('v.mp4') : q.url === '/tunnel/a' ? f('a.m4a') : 'not a video');
+    if (q.method === 'GET') return r.end(q.url === '/tunnel/v' ? f('v.mp4') : q.url === '/tunnel/a' ? f('a.m4a') : q.url === '/tunnel/c' ? f('cover.jpg') : 'not a video');
     let b = ''; for await (const d of q) b += d; const a = JSON.parse(b), self = `http://127.0.0.1:${cob.address().port}`; calls.push(a); r.setHeader('content-type', 'application/json');
     const kind = new URL(a.url).pathname.split('/').pop();
     if (kind === 'merge') return r.end(JSON.stringify({ status: 'local-processing', type: 'merge', tunnel: [self + '/tunnel/v', self + '/tunnel/a'], output: { type: 'video/mp4', filename: 'clip.mp4', metadata: { title: 'عنوان من Cobalt', artist: 'me' } } }));
     if (kind === 'garbage') return r.end(JSON.stringify({ status: 'tunnel', url: self + '/tunnel/x', filename: 'x.mp4' }));
+    if (kind === 'three') return r.end(JSON.stringify({ status: 'picker', picker: [{ type: 'photo', url: self + '/tunnel/c' }, ...[1, 2, 3].map(() => ({ type: 'video', url: self + '/tunnel/v' }))] }));
+    if (kind === 'cover') return r.end(JSON.stringify({ status: 'tunnel', url: self + '/tunnel/c', filename: 'c.mp4' }));
     r.statusCode = 400; r.end(JSON.stringify({ status: 'error', error: { code: 'error.api.fetch.fail' } }));
   }); await new Promise(k => cob.listen(0, '127.0.0.1', k));
   srv = await boot(); me = await new Client(srv.url).claim(); const { token } = await me.api('POST', 'runners', { name: 'test' });
@@ -37,6 +39,8 @@ test('Cobalt first: separate video and audio merged by FFmpeg, sealed, decodes f
 });
 test('Cobalt refuses: yt-dlp takes over automatically', async () => { const { j, f } = await get('/watch/yt'); assert.equal(j.state, 'done', j.error + log); assert.equal(f.meta.engine, 'yt-dlp'); assert.deepEqual(await decoded(f), ['audio', 'video']); });
 test('Cobalt returns a broken file: detected, yt-dlp takes over', async () => { const { j, f } = await get('/watch/garbage'); assert.equal(j.state, 'done', j.error + log); assert.equal(f.meta.engine, 'yt-dlp'); });
+test('Cobalt returns only the cover picture: yt-dlp takes over', async () => { const { j, f } = await get('/watch/cover'); assert.equal(j.state, 'done', j.error + log); assert.equal(f.meta.engine, 'yt-dlp'); });
+test('a post with three videos becomes three files', async () => { const { j } = await get('/watch/three'); assert.equal(j.state, 'done', j.error + log); for (let i = 0; i < 100; i++) { const n = (await me.api('GET', 'jobs')).jobs.filter(x => x.dk !== 0 && x.state === 'done').length; if (n >= 7) return; await sleep(200); } assert.fail('missing videos ' + log); });
 test('both fail: the reason names both engines', async () => { const { j } = await get('/watch/gone?status=404'); assert.equal(j.state, 'failed'); assert.match(j.error, /محذوف.*Cobalt: .*yt-dlp: /s); });
 test('cloud engine fails: the job moves to the runner by itself', async () => { const [{ id, engine }] = await me.add(src.url + '/gone.mp4?status=403'); assert.equal(engine, 'cloud'); const j = await me.wait(id); assert.equal(j.engine, 'runner'); assert.match(j.error, /Cobalt: .*yt-dlp: /s); });
 test('pause and resume in the middle of yt-dlp; plaintext never stays on the runner', async () => {

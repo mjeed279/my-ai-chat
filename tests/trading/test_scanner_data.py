@@ -1,6 +1,4 @@
-import io
 import unittest
-import zipfile
 from datetime import date, timedelta
 
 try:
@@ -26,6 +24,8 @@ class FakeClient:
         from urllib.parse import parse_qs, urlparse
         q = {k: v[0] for k, v in parse_qs(urlparse(url).query).items()}
         self.requests += 1
+        if "corporate-actions" in url:
+            return {"corporate_actions": {"cash_mergers": [{"acquiree_symbol": "GONE", "effective_date": "2026-10-01"}]}}
         syms = q["symbols"].split(",")
         half = syms[1::2] if "page_token" in q else syms[::2]
         if q["timeframe"] == "1Day":
@@ -37,18 +37,17 @@ class FakeClient:
 
 @unittest.skipUnless(HAVE, "needs numpy")
 class ScannerData(unittest.TestCase):
-    def test_sec_files(self):
-        page = '<a href="/files/data/fails-deliver-data/cnsfails202611a.zip">x</a> <a href="/files/other.zip">y</a>'
-        self.assertEqual(list(D.ftd_links(page)), ["202611a"])
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w") as z:
-            z.writestr("a.txt", "SETTLEMENT DATE|CUSIP|SYMBOL|QUANTITY (FAILS)|DESCRIPTION|PRICE\n20261102|1|ABC|5|ABC \"INC|1.0\n"
-                                "20261102|1|BRK.B|5|B|1\n20261102|1|SPY|5|SPDR S&P 500 ETF|1\nTrailer record count 3")
-        self.assertEqual(D.ftd_rows(buf.getvalue()), [("20261102", "ABC", 'ABC "INC'), ("20261102", "SPY", "SPDR S&P 500 ETF")])
+    def test_departed_tickers(self):
+        pages = [{"corporate_actions": {"cash_mergers": [{"acquiree_symbol": "ABC", "acquirer_symbol": "BIG", "effective_date": "2026-03-01"}],
+                                        "name_changes": [{"old_symbol": "OLD", "new_symbol": "NEW", "process_date": "2026-04-01"}]}, "next_page_token": "x"},
+                 {"corporate_actions": {"worthless_removals": [{"symbol": "ZERO", "process_date": "2026-05-01"}, {"symbol": "12345X10", "process_date": "2026-05-01"}]}}]
+
+        class C:
+            def get(self, url):
+                return pages.pop(0)
+        self.assertEqual(D.departed(C(), "a", "b"), {"ABC": "2026-03-01", "OLD": "2026-04-01", "ZERO": "2026-05-01"})
         self.assertTrue(D.FUND.search("SPDR S&P 500 ETF"))
         self.assertFalse(D.FUND.search("UNITED RENTALS INC COMMON STOCK"))
-        with self.assertRaises(ValueError):
-            D._read("https://example.com/x")
 
     def test_eligibility_uses_only_the_sessions_before(self):
         days = [str(i) for i in range(20)]
@@ -85,29 +84,14 @@ class ScannerData(unittest.TestCase):
         rng = np.random.default_rng(1)
         cl = FakeClient(daily, lambda s, x, f: bar(v=float(rng.integers(1, 1000))))
         assets = [{"symbol": s, "status": "active", "exchange": "NYSE", "name": s} for s in names]
-        buf = io.BytesIO()
-        with zipfile.ZipFile(buf, "w") as z:
-            z.writestr("a.txt", "20260901|1|GONE|5|GONE CORP|9\n20260901|1|QQQ|5|INVESCO QQQ TRUST SERIES|9\n")
-        read = lambda u: b'<a href="/files/cnsfails202609a.zip">' if u == D.FTD_PAGE else buf.getvalue()  # noqa: E731
-        r = D.run(cl, assets, sessions, 100, read=read, log=lambda *a, **k: None, busy=lambda: False)
+        r = D.run(cl, assets, sessions, 100, log=lambda *a, **k: None, busy=lambda: False)
         self.assertEqual(len(r["sessions"]), 3)
         self.assertEqual(r["ever_eligible_not_active_today"], ["GONE"])
         x = r["sessions"][sessions[-1]]
         self.assertEqual((x["eligible"], x["not_active_today"], x["not_in_asset_list"]), (61, 1, 1))
         self.assertIn("No profit was computed", D.summary(r))
-        import urllib.error
-
-        def no_page(u):
-            if u == D.FTD_PAGE or u.endswith("b.zip"):
-                raise urllib.error.HTTPError(u, 404, "no", {}, None)
-            return buf.getvalue()
-        q = D.run(cl, assets, sessions, 100, read=no_page, log=lambda *a, **k: None, busy=lambda: False)
-        self.assertEqual(q["ever_eligible_not_active_today"], ["GONE"])
-        self.assertTrue(q["sec_problems"])
-        with self.assertRaises(SystemExit):                  # never a survivors-only universe
-            D.run(cl, assets, sessions, 100, read=lambda u: no_page(D.FTD_PAGE), log=lambda *a, **k: None, busy=lambda: False)
         with self.assertRaises(SystemExit):
-            D.run(cl, assets, sessions, 100, read=read, log=lambda *a, **k: None, busy=lambda: True)
+            D.run(cl, assets, sessions, 100, log=lambda *a, **k: None, busy=lambda: True)
 
 
 if __name__ == "__main__":

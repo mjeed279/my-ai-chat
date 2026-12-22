@@ -173,8 +173,8 @@
       "symbols": [
         "QQQ"
       ],
-      "result": "pending",
-      "evidence": "pending",
+      "result": "no feature passes (7 tests, joint correction; smallest adjusted p 0.25, gap). In the 2022-2023 check only rvol and strength keep a positive slope. These hypotheses close; none goes to the 2024-2026 confirmation.",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/51056372366",
       "strategy": "batch 1-b features: 5 pre-entry features, ridge and shallow trees on the base trades of noise_momentum",
       "configs": 7,
       "period": "explore 2016-2021, check 2022-2023, confirm 2024-2026 once",
@@ -197,8 +197,8 @@
       "symbols": [
         "QQQ"
       ],
-      "result": "pending",
-      "evidence": "pending",
+      "result": "no method beats fixed size at the same exposure: volatility target Sharpe 0.70, drawdown-aware 0.85, fixed 0.92. The quarter-Kelly row (-0.24) is invalid: a design error left it at zero size after the first year.",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/51056372366",
       "strategy": "batch 1-b sizing methods: volatility target, quarter Kelly, drawdown-aware against fixed size at the same exposure",
       "configs": 3,
       "period": "2016-02-02..2023-12-29",

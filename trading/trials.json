@@ -95,8 +95,8 @@
       ],
       "period": "last 40 trading days to 2026-12-21",
       "note": "8 models (CatBoost bars only, CatBoost bars+flow+cross-asset, ridge, rules on OFI, microprice, tick imbalance, momentum, reversal) x 3 horizons (5/15/30 min); walk-forward by day, real quoted spread at entry and exit, verdict at 0.25 bps slippage per side (0-1 bps reported as sensitivity). Recorded before the run.",
-      "result": "pending",
-      "evidence": "pending"
+      "result": "no_edge_after_costs (all 24) on 19 test days of 39. Flow measures carry little: OFI IC -0.01..-0.04, tick imbalance about 0; the strongest IC is mean reversion to the open/VWAP/volume POC (5 min IC -0.16/-0.15/-0.11, t -14/-11/-8). CatBoost bars-only at 30 min +3.0 bps net per trade at 0.25 bps slippage (IC 0.16, 647 trades) but too few days for the deflated Sharpe; flow features did not improve it (+2.1). Tick rule agrees with Lee-Ready 80%.",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/50964901940"
     },
     {
       "date": "2026-12-22",
@@ -123,6 +123,20 @@
       ],
       "period": "2024-01-01..2026-12-21 (SIP minute bars, 5-minute decisions)",
       "note": "MLForecast lag features with LightGBM and ridge, AR(1), last move x 3 holds (5/15/30 min); tsfresh (FRESH-selected on the first 6 months) with CatBoost and ridge, MLForecast LightGBM and last move at 30-minute decisions, 30-minute hold. Quarterly walk-forward, 1.52 bps round trip. Recorded before the run.",
+      "result": "pending",
+      "evidence": "pending"
+    },
+    {
+      "date": "2026-12-22",
+      "strategy": "order-flow models on the SIP tape, extended to 120 trading days",
+      "configs": 24,
+      "symbols": [
+        "SPY",
+        "QQQ",
+        "IWM"
+      ],
+      "period": "last 120 trading days to 2026-12-21",
+      "note": "Same 24 configurations as the 40-day run, re-run on 3x the days after seeing that run (so counted again). Recorded before the run.",
       "result": "pending",
       "evidence": "pending"
     }

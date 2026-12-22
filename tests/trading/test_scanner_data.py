@@ -25,7 +25,7 @@ class FakeClient:
         q = {k: v[0] for k, v in parse_qs(urlparse(url).query).items()}
         self.requests += 1
         if "corporate-actions" in url:
-            return {"corporate_actions": {"cash_mergers": [{"acquiree_symbol": "GONE", "effective_date": "2026-10-01"}]}}
+            return {"corporate_actions": {"cash_mergers": [{"acquiree_symbol": "GONE", "effective_date": "2026-10-13"}]}}
         syms = q["symbols"].split(",")
         half = syms[1::2] if "page_token" in q else syms[::2]
         if q["timeframe"] == "1Day":
@@ -37,7 +37,7 @@ class FakeClient:
 
 @unittest.skipUnless(HAVE, "needs numpy")
 class ScannerData(unittest.TestCase):
-    def test_departed_tickers(self):
+    def test_departed_tickers_and_paging(self):
         pages = [{"corporate_actions": {"cash_mergers": [{"acquiree_symbol": "ABC", "acquirer_symbol": "BIG", "effective_date": "2026-03-01"}],
                                         "name_changes": [{"old_symbol": "OLD", "new_symbol": "NEW", "process_date": "2026-04-01"}]}, "next_page_token": "x"},
                  {"corporate_actions": {"worthless_removals": [{"symbol": "ZERO", "process_date": "2026-05-01"}, {"symbol": "12345X10", "process_date": "2026-05-01"}]}}]
@@ -45,9 +45,48 @@ class ScannerData(unittest.TestCase):
         class C:
             def get(self, url):
                 return pages.pop(0)
-        self.assertEqual(D.departed(C(), "a", "b"), {"ABC": "2026-03-01", "OLD": "2026-04-01", "ZERO": "2026-05-01"})
-        self.assertTrue(D.FUND.search("SPDR S&P 500 ETF"))
-        self.assertFalse(D.FUND.search("UNITED RENTALS INC COMMON STOCK"))
+        self.assertEqual(D.Identity(D.actions(C(), "t", "a", "b")).departed, {"ABC": "2026-03-01", "OLD": "2026-04-01", "ZERO": "2026-05-01"})
+
+    def test_fund_names(self):
+        for n in ("SPDR S&P 500 ETF", "Defiance Daily Target 2X Short RKLB ETF", "ARK 21Shares Bitcoin ETF", "Grayscale Bitcoin Trust", "ACME Corp Warrants", "SPAC Units", "Acme 5% Preferred"):
+            self.assertTrue(D.FUND.search(n), n)
+        for n in ("UNITED RENTALS INC COMMON STOCK", "Energy Transfer LP Common Units", "Ultra Clean Holdings Inc", "Unit Corporation", "Daily Journal Corp", "Northern Trust Corporation"):
+            self.assertFalse(D.FUND.search(n), n)
+
+    def test_unnamed_tickers_are_kept_and_reported(self):
+        a = [{"symbol": "AAA", "status": "active", "exchange": "NYSE", "name": "A Inc"}, {"symbol": "ETFX", "status": "inactive", "exchange": "NASDAQ", "name": "X ETF"},
+             {"symbol": "OTCA", "status": "active", "exchange": "OTC", "name": "O Inc"}, {"symbol": "OTCB", "status": "active", "exchange": "OTC", "name": "B Inc"}]
+        self.assertEqual(D.candidates(a, {"GONE": "2026-01-01", "ETFX": "2026-01-01", "OTCB": "2026-01-01"}), ({"AAA", "GONE", "OTCB"}, {"GONE"}))
+
+    def test_rename_and_reused_ticker(self):
+        w = D.Identity({"name_changes": [{"old_symbol": "FB", "new_symbol": "META", "process_date": "2022-06-09"}],
+                        "cash_mergers": [{"acquiree_symbol": "TWTR", "effective_date": "2022-10-28"}]})
+        self.assertEqual(w.owner("META", "2022-06-20", "2022-06-09"), "META")
+        self.assertEqual(w.owner("META", "2022-06-20", "2022-06-08"), "FB")
+        self.assertEqual(w.owner("FB", "2022-06-08", "2022-06-01"), "FB")
+        self.assertIsNone(w.owner("FB", "2025-01-10", "2022-06-01"))          # a later FB is another company
+        self.assertEqual(w.owner("TWTR", "2022-10-28", "2022-10-01"), "TWTR")
+        self.assertIsNone(w.owner("TWTR", "2023-05-01", "2022-10-28"))
+        chain = D.Identity({"name_changes": [{"old_symbol": "A", "new_symbol": "B", "process_date": "2026-01-10"}, {"old_symbol": "B", "new_symbol": "C", "process_date": "2026-01-20"},
+                                             {"old_symbol": "X", "new_symbol": "A", "process_date": "2026-01-20"}]})
+        self.assertEqual([chain.owner("C", "2026-01-30", f"2026-01-{d}") for d in ("25", "15", "05")], ["C", "B", "A"])
+        self.assertEqual([chain.owner("A", "2026-01-30", f"2026-01-{d}") for d in ("25", "15", "05")], ["A", "X", "X"])
+
+    def test_only_splits_known_that_day_count(self):
+        days = [f"2026-01-{i:02d}" for i in range(1, 21)]
+        raw = {"S": {d: bar(o=8, h=9, l=7, c=8, v=3_000_000) for d in days}}
+        later = D.Identity(splits={"forward_splits": [{"symbol": "S", "new_rate": 4, "old_rate": 1, "ex_date": "2026-01-18"}]})
+        self.assertEqual(D.eligible(raw, days, 14, later), ["S"])                # $8 then; the later 4:1 split would have hidden it at $2
+        for d in days[17:]:
+            raw["S"][d] = bar(o=2, h=2.25, l=1.75, c=2, v=12_000_000)
+        self.assertEqual(D.eligible(raw, days, 18, later), [])                   # after the split it is a $2 stock
+        b = later.past(lambda t, d: raw[t].get(d), "S", days[18], days[4:18])
+        self.assertEqual({(x["c"], x["v"]) for x in b}, {(2.0, 12_000_000.0)})   # no false jump at the split
+        rev = D.Identity(splits={"reverse_splits": [{"symbol": "S", "new_rate": 1, "old_rate": 10, "ex_date": "2026-01-18"}]})
+        self.assertEqual(rev.shares({"S"}, "2026-01-18", "2026-01-17"), .1)
+        self.assertEqual(rev.shares({"S"}, "2026-01-17", "2026-01-16"), 1.0)
+        div = D.Identity(splits={"stock_dividends": [{"symbol": "S", "rate": .05, "ex_date": "2026-01-18"}]})
+        self.assertAlmostEqual(div.shares({"S"}, "2026-01-18", "2026-01-17"), 1.05)
 
     def test_eligibility_uses_only_the_sessions_before(self):
         days = [str(i) for i in range(20)]

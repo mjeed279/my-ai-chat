@@ -21,6 +21,7 @@ import io
 import json
 import os
 import re
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -32,7 +33,8 @@ from .alpaca_data import DATA_URL, NY
 from .flow import Client, market_busy
 from .opportunity import ranks
 
-FTD_PAGE = "https://www.sec.gov/data-research/sec-markets-data/fails-deliver-data"
+FTD_PAGE = "https://www.sec.gov/foia/docs/failsdata.htm"
+FTD_FILE = "https://www.sec.gov/files/data/fails-deliver-data/cnsfails{}.zip"
 UA = {"User-Agent": "MY-AI research github.com/mjeed279/my-ai-chat"}
 FUND = re.compile(r"\b(ETF|ETN|FUND|TRUST SERIES|ISHARES|PROSHARES|DIREXION|SPDR|INVESCO QQQ|2X|3X|ULTRA(PRO|SHORT)?|WARRANTS?|WTS?|UNITS?|RIGHTS?|PFD|PREFERRED|NOTES?)\b", re.I)
 SYMBOL = re.compile(r"^[A-Z]{1,5}$")
@@ -121,13 +123,26 @@ def compare(names: list[str], now: dict, before: list[dict]) -> dict | None:
 
 
 def run(client: Client, assets: list[dict], sessions: list[str], n: int, read=_read, log=print, busy=market_busy) -> dict:
-    links = ftd_links(read(FTD_PAGE).decode("utf-8", "replace"))
     need = sorted({d[:4] + d[5:7] for d in sessions})
-    files = [k for k in sorted(links) if k[:6] in need]
-    seen: dict[str, str] = {}
-    for f in files:
-        for _, s, name in ftd_rows(read(links[f])):
+    problems = []
+    try:
+        links = ftd_links(read(FTD_PAGE).decode("utf-8", "replace"))
+    except (urllib.error.URLError, TimeoutError) as e:
+        problems.append(f"SEC page: {e}")
+        links = {}
+    links = links or {m + h: FTD_FILE.format(m + h) for m in need for h in "ab"}
+    files, seen = [], {}
+    for f in [k for k in sorted(links) if k[:6] in need]:
+        try:
+            rows = ftd_rows(read(links[f]))
+        except (urllib.error.URLError, TimeoutError, zipfile.BadZipFile) as e:      # newest halves are not out yet
+            problems.append(f"SEC file {f}: {e}")
+            continue
+        files.append(f)
+        for _, s, name in rows:
             seen.setdefault(s, name)
+    if not files:                                # without it the universe would be today's survivors
+        raise SystemExit(f"no SEC ticker file could be read: {problems[:3]}")
     log(f"SEC files {files}: {len(seen)} tickers", flush=True)
     by = {a["symbol"]: a for a in assets}
     active = {s for s, a in by.items() if a["status"] == "active"}
@@ -153,7 +168,7 @@ def run(client: Client, assets: list[dict], sessions: list[str], n: int, read=_r
             c["not_active_today"] = sum(s not in active for s in elig[i])
             c["not_in_asset_list"] = sum(s not in by for s in elig[i])
             out[sessions[i]] = c
-    return {"sec_files": files, "tickers_sec": len(seen), "candidates": len(names), "with_prices": len(daily), "ever_eligible": len(want),
+    return {"sec_files": files, "sec_problems": problems, "tickers_sec": len(seen), "candidates": len(names), "with_prices": len(daily), "ever_eligible": len(want),
             "ever_eligible_not_active_today": sorted(s for s in want if s not in active), "sessions": out, "requests": client.requests}
 
 
@@ -198,4 +213,10 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    try:
+        code = main()
+    except (Exception, SystemExit) as e:         # name the cause on the run page
+        if not (isinstance(e, SystemExit) and e.code in (0, None)):
+            print(f"::error::{type(e).__name__}: {str(e)[:300]}")
+        raise
+    raise SystemExit(code)

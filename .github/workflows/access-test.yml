@@ -1,0 +1,17 @@
+name: Access test (temporary)
+on:
+  push:
+    branches: ['claude/access-test*']
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - run: echo "access-test-ok ${{ github.sha }}" > result.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: access-test
+          path: result.txt
+          retention-days: 1

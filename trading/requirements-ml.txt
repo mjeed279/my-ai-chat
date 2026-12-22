@@ -1,0 +1,6 @@
+# Research only (trading/ml.py and its tests). The engine, risk layer and paper runner use
+# the standard library alone. Free PyPI packages; versions pinned for reproducible trials.
+numpy==2.5.3
+pandas==3.0.5
+scipy==1.18.1
+catboost==1.2.10

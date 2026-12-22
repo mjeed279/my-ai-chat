@@ -2,13 +2,15 @@ name: Research study (descriptive, paper data)
 # Studies that fit nothing and select nothing, so they are not trials:
 #   horizon = per holding period, mean move vs round-trip cost and break-even accuracy,
 #             with dynamic, fixed and SIP-calibrated costs (national best bid/offer).
+#   ml      = CatBoost walk-forward baseline (trading/ml.py). Unlike horizon it IS a trial:
+#             its entry is in trading/trials.json before it runs.
 on:
   workflow_dispatch:
     inputs:
       study:
         description: Study to run
         type: choice
-        options: [horizon]
+        options: [horizon, ml]
         default: horizon
       symbols:
         description: Comma-separated symbols
@@ -26,7 +28,7 @@ permissions:
 jobs:
   study:
     runs-on: ubuntu-24.04
-    timeout-minutes: 60
+    timeout-minutes: 150
     env:
       ALPACA_PAPER_KEY_ID: ${{ secrets.ALPACA_PAPER_KEY_ID }}
       ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
@@ -49,7 +51,6 @@ jobs:
       - name: Download minute bars (not committed)
         run: python -m trading.fetch --feed "$FEED" --symbols "$SYMBOLS" --start "$START" --end "$(date -u -d yesterday +%F)" --out data/cache
       - name: Calibrate costs on SIP national best bid/offer (free history)
-        if: inputs.study == 'horizon'
         run: python -m trading.calibrate --feed sip --csv-dir data/cache --symbols "$SYMBOLS" --days 30 --out sip-calibration.json
       - name: Horizon study (dynamic and fixed as before; calibrated = SIP quotes)
         if: inputs.study == 'horizon'
@@ -58,6 +59,12 @@ jobs:
             python -m trading.horizon --csv-dir data/cache --symbols "$SYMBOLS" --costs $costs --calibration sip-calibration.json --out horizon-$costs.json | tee horizon-$costs.txt
           done
           { echo '```'; cat horizon-calibrated.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: CatBoost walk-forward (out of sample only; calibrated and dynamic costs)
+        if: inputs.study == 'ml'
+        run: |
+          pip install -q -r trading/requirements-ml.txt
+          python -m trading.ml --csv-dir data/cache --symbols "$SYMBOLS" --horizons 5,15,30,60 --costs calibrated,dynamic --calibration sip-calibration.json --out ml.json | tee ml.txt
+          { echo '```'; cat ml.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: research-study

@@ -1,0 +1,9 @@
+{
+  "id": "ml-catboost",
+  "title": "ML baseline: CatBoost + SciPy walk-forward on minute-bar features (horizons 5-60 min, SIP-calibrated and dynamic costs), compared with the simplest predictor; one trial entry per config",
+  "kind": "code",
+  "tier": "strong",
+  "prefer": "claude",
+  "files": ["trading/ml.py", "tests/trading/test_ml.py", "trading/requirements-ml.txt", "trading/trials.json", ".github/workflows/research-study.yml", ".github/workflows/trading.yml"],
+  "max_attempts": 3
+}

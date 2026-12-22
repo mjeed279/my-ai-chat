@@ -16,15 +16,10 @@ Two questions, over the most recent sessions:
 from __future__ import annotations
 
 import argparse
-import csv
-import io
 import json
 import os
 import re
-import urllib.error
 import urllib.parse
-import urllib.request
-import zipfile
 from datetime import date, datetime, time, timedelta, timezone
 
 import numpy as np
@@ -33,35 +28,28 @@ from .alpaca_data import DATA_URL, NY
 from .flow import Client, market_busy
 from .opportunity import ranks
 
-FTD_PAGE = "https://www.sec.gov/foia/docs/failsdata.htm"
-FTD_FILE = "https://www.sec.gov/files/data/fails-deliver-data/cnsfails{}.zip"
-UA = {"User-Agent": "MY-AI research github.com/mjeed279/my-ai-chat"}
+ACTIONS_URL = "https://data.alpaca.markets/v1/corporate-actions"
+GONE = "cash_merger,stock_merger,stock_and_cash_merger,name_change,worthless_removal,reorganization"
+OLD_SYMBOL = ("acquiree_symbol", "old_symbol", "symbol")
 FUND = re.compile(r"\b(ETF|ETN|FUND|TRUST SERIES|ISHARES|PROSHARES|DIREXION|SPDR|INVESCO QQQ|2X|3X|ULTRA(PRO|SHORT)?|WARRANTS?|WTS?|UNITS?|RIGHTS?|PFD|PREFERRED|NOTES?)\b", re.I)
 SYMBOL = re.compile(r"^[A-Z]{1,5}$")
 LOOKBACK, MIN_PRICE, MIN_VOLUME, MIN_ATR = 14, 5.0, 1_000_000, 0.50
 
 
-def _read(url: str) -> bytes:
-    if urllib.parse.urlparse(url).hostname != "www.sec.gov":
-        raise ValueError(f"unexpected host in {url}")
-    with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60) as r:
-        return r.read()
-
-
-def ftd_links(page: str) -> dict[str, str]:
-    """{'202611a': url} for every half-month file linked on the SEC page."""
-    out = {}
-    for href in re.findall(r'href="([^"]*cnsfails\d{6}[ab][^"]*\.zip)"', page):
-        out[re.search(r"cnsfails(\d{6}[ab])", href).group(1)] = urllib.parse.urljoin("https://www.sec.gov/", href)
-    return out
-
-
-def ftd_rows(raw: bytes) -> list[tuple[str, str, str]]:
-    """(settlement date YYYYMMDD, ticker, description) from one zipped, pipe-delimited file."""
-    with zipfile.ZipFile(io.BytesIO(raw)) as z:
-        text = z.read(z.namelist()[0]).decode("latin-1")
-    return [(r[0], r[2].strip(), r[4]) for r in csv.reader(io.StringIO(text), delimiter="|", quoting=csv.QUOTE_NONE)
-            if len(r) >= 6 and r[0].isdigit() and SYMBOL.match(r[2].strip())]
+def departed(client: Client, start: str, end: str) -> dict[str, str]:
+    """{old ticker: last date} of companies merged away, renamed or removed in the period."""
+    out: dict[str, str] = {}
+    q = {"types": GONE, "start": start, "end": end, "limit": 1000}
+    while True:
+        page = client.get(ACTIONS_URL + "?" + urllib.parse.urlencode(q))
+        for rows in (page.get("corporate_actions") or {}).values():
+            for r in rows:
+                s = next((r[k] for k in OLD_SYMBOL if r.get(k)), "")
+                if SYMBOL.match(s):
+                    out[s] = max(out.get(s, ""), str(r.get("effective_date") or r.get("process_date") or ""))
+        if not page.get("next_page_token"):
+            return out
+        q["page_token"] = page["next_page_token"]
 
 
 def bars(client: Client, symbols: list[str], start: str, end: str, timeframe: str, feed: str) -> dict[str, list[dict]]:
@@ -122,31 +110,12 @@ def compare(names: list[str], now: dict, before: list[dict]) -> dict | None:
     return out
 
 
-def run(client: Client, assets: list[dict], sessions: list[str], n: int, read=_read, log=print, busy=market_busy) -> dict:
-    need = sorted({d[:4] + d[5:7] for d in sessions})
-    problems = []
-    try:
-        links = ftd_links(read(FTD_PAGE).decode("utf-8", "replace"))
-    except (urllib.error.URLError, TimeoutError) as e:
-        problems.append(f"SEC page: {e}")
-        links = {}
-    links = links or {m + h: FTD_FILE.format(m + h) for m in need for h in "ab"}
-    files, seen = [], {}
-    for f in [k for k in sorted(links) if k[:6] in need]:
-        try:
-            rows = ftd_rows(read(links[f]))
-        except (urllib.error.URLError, TimeoutError, zipfile.BadZipFile) as e:      # newest halves are not out yet
-            problems.append(f"SEC file {f}: {e}")
-            continue
-        files.append(f)
-        for _, s, name in rows:
-            seen.setdefault(s, name)
-    if not files:                                # without it the universe would be today's survivors
-        raise SystemExit(f"no SEC ticker file could be read: {problems[:3]}")
-    log(f"SEC files {files}: {len(seen)} tickers", flush=True)
+def run(client: Client, assets: list[dict], sessions: list[str], n: int, log=print, busy=market_busy) -> dict:
+    gone = departed(client, sessions[0], sessions[-1])
+    log(f"{len(gone)} tickers left the market or changed name", flush=True)
     by = {a["symbol"]: a for a in assets}
     active = {s for s, a in by.items() if a["status"] == "active"}
-    names = {s for s, nm in seen.items() if not FUND.search(by.get(s, {}).get("name") or nm)}
+    names = {s for s in gone if not FUND.search(by.get(s, {}).get("name") or "")}
     names |= {s for s, a in by.items() if SYMBOL.match(s) and a["exchange"] in ("NYSE", "NASDAQ", "AMEX") and not FUND.search(a["name"] or "")}
     names -= {s for s, a in by.items() if a["exchange"] in ("ARCA", "BATS", "OTC") and a["status"] == "active"}
     daily = {s: {r["t"][:10]: r for r in rows} for s, rows in
@@ -168,7 +137,7 @@ def run(client: Client, assets: list[dict], sessions: list[str], n: int, read=_r
             c["not_active_today"] = sum(s not in active for s in elig[i])
             c["not_in_asset_list"] = sum(s not in by for s in elig[i])
             out[sessions[i]] = c
-    return {"sec_files": files, "sec_problems": problems, "tickers_sec": len(seen), "candidates": len(names), "with_prices": len(daily), "ever_eligible": len(want),
+    return {"tickers_departed": len(gone), "candidates": len(names), "with_prices": len(daily), "ever_eligible": len(want),
             "ever_eligible_not_active_today": sorted(s for s in want if s not in active), "sessions": out, "requests": client.requests}
 
 
@@ -177,7 +146,7 @@ def summary(r: dict) -> str:
     if not v:
         return "no sessions"
     m = lambda k: np.array([x[k] for x in v if x[k] is not None], float)  # noqa: E731
-    lines = [f"{len(v)} sessions, eligible stocks per day {m('eligible').mean():.0f}; tickers: SEC {r['tickers_sec']}, candidates {r['candidates']}, with prices {r['with_prices']}",
+    lines = [f"{len(v)} sessions, eligible stocks per day {m('eligible').mean():.0f}; tickers: departed {r['tickers_departed']}, candidates {r['candidates']}, with prices {r['with_prices']}",
              f"eligible but not active today: {m('not_active_today').mean():.1f} a day; over the period {len(r['ever_eligible_not_active_today'])} of {r['ever_eligible']}; "
              f"not in the broker's list at all: {m('not_in_asset_list').mean():.1f} a day",
              f"IEX vs SIP: rank correlation {m('rank_corr').mean():.2f} (worst day {m('rank_corr').min():.2f}); no IEX bar for {m('no_iex_bar').mean():.1f} stocks a day"]

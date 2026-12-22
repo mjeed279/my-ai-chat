@@ -29,7 +29,9 @@ import statistics
 import sys
 from datetime import date, datetime, timedelta, timezone
 
-from .alpaca_data import NY, fetch_bars
+import urllib.parse
+
+from .alpaca_data import NY, _get, fetch_bars
 
 MODEL_PER_SIDE_BPS = 0.37 + 0.25
 
@@ -126,7 +128,6 @@ def main(argv=None) -> int:
     ap.add_argument("--out")
     a = ap.parse_args(argv)
     from . import paper
-    from .flow import Client
     key, secret = os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", "")
     if not key or not secret:
         print("paper keys not set", file=sys.stderr)
@@ -141,11 +142,16 @@ def main(argv=None) -> int:
     bars = fetch_bars([sym], start.strftime("%Y-%m-%dT%H:%M:%SZ"),
                       (start + timedelta(hours=17)).strftime("%Y-%m-%dT%H:%M:%SZ"), key, secret, feed="sip")
     opens = {r["t"][:16]: float(r["o"]) for r in bars.get(sym, [])}
-    data = Client(key, secret, per_min=60)
+    headers = {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret}
 
     def quote_at(s, t):
-        rows = data.pages("quotes", s, (t - timedelta(seconds=10)).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
-                          t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"))
+        """Last valid SIP quote in the 10 seconds up to t (standard library only)."""
+        t = t.astimezone(timezone.utc)
+        q = {"symbols": s, "feed": "sip", "limit": 10000, "sort": "asc",
+             "start": (t - timedelta(seconds=10)).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+             "end": t.strftime("%Y-%m-%dT%H:%M:%S.%fZ")}
+        page = _get("https://data.alpaca.markets/v2/stocks/quotes?" + urllib.parse.urlencode(q), headers)
+        rows = (page.get("quotes") or {}).get(s) or []
         rows = [r for r in rows if r.get("bp", 0) > 0 and r.get("ap", 0) > r.get("bp", 0)]
         return (float(rows[-1]["bp"]), float(rows[-1]["ap"])) if rows else None
 

@@ -62,5 +62,16 @@ class Audit(unittest.TestCase):
                          datetime(2026, 12, 22, 15, 0, 0, 123456, tzinfo=timezone.utc))
 
 
+
+class StandardLibraryOnly(unittest.TestCase):
+    def test_audit_imports_without_numpy(self):
+        """The workflow installs nothing: run 51182104786 failed on a numpy import."""
+        import subprocess, sys
+        code = ("import sys; sys.modules['numpy'] = None; sys.modules['pandas'] = None; "
+                "import trading.fills")
+        r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main()

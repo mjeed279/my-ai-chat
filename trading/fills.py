@@ -121,6 +121,14 @@ def summarize(rows: list[dict]) -> dict:
     return out
 
 
+SIP_DELAY = timedelta(minutes=16)     # the free plan refuses SIP data newer than 15 minutes (HTTP 403)
+
+
+def bars_end(start: datetime, now: datetime) -> datetime:
+    """End of the day's bar request: 17 hours after the 04:00 start, but never inside the delay."""
+    return min(start + timedelta(hours=17), now - SIP_DELAY)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--date", help="session day, default today (New York)")
@@ -140,7 +148,8 @@ def main(argv=None) -> int:
     orders = [o for o in broker.orders(sym, start.strftime("%Y-%m-%dT%H:%M:%SZ"))
               if _ts(o["submitted_at"]).astimezone(NY).date() == day]
     bars = fetch_bars([sym], start.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                      (start + timedelta(hours=17)).strftime("%Y-%m-%dT%H:%M:%SZ"), key, secret, feed="sip")
+                      bars_end(start, datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                      key, secret, feed="sip")
     opens = {r["t"][:16]: float(r["o"]) for r in bars.get(sym, [])}
     headers = {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret}
 

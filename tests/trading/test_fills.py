@@ -63,6 +63,18 @@ class Audit(unittest.TestCase):
 
 
 
+class BarsEnd(unittest.TestCase):
+    def test_bar_request_stays_outside_the_free_plan_delay(self):
+        """Run 51183251870: asking for bars up to 21:00 New York at 22:10 UTC got HTTP 403."""
+        from datetime import datetime, timedelta, timezone
+        from trading.fills import bars_end
+        start = datetime(2026, 12, 22, 9, 0, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 22, 22, 10, tzinfo=timezone.utc)
+        self.assertEqual(bars_end(start, now), now - timedelta(minutes=16))
+        later = datetime(2026, 12, 24, tzinfo=timezone.utc)
+        self.assertEqual(bars_end(start, later), start + timedelta(hours=17))
+
+
 class StandardLibraryOnly(unittest.TestCase):
     def test_audit_imports_without_numpy(self):
         """The workflow installs nothing: run 51182104786 failed on a numpy import."""

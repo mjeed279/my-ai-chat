@@ -310,7 +310,7 @@ def upload(job, pub, f, meta, folder, prog):
 
 def explain(errors):
     text = " ".join(e for _, e in errors).lower()
-    hints = [("drm", "المقطع محمي بنظام DRM ولا يمكن تحميله"), ("not a bot|sign in to confirm", "المنصة طلبت تسجيل الدخول من عنوان هذا الخادم. جرّب تشغيل المحرك على جهاز منزلي"),
+    hints = [("drm", "المقطع محمي بنظام DRM ولا يمكن تحميله"), ("not a bot|sign in to confirm|account authentication is required", "المنصة طلبت تسجيل الدخول من عنوان هذا الخادم. جرّب تشغيل المحرك على جهاز منزلي"),
              ("private|login|log in|logged.in|cookies|registered users", "المقطع خاص أو يتطلب تسجيل دخول"), ("geo|your country|your location", "المقطع غير متاح في بلد الخادم"),
              ("age", "المقطع مقيّد بالعمر"), ("404|not found|unavailable|removed|deleted|does not exist", "المقطع محذوف أو غير موجود"), ("unsupported url", "الموقع غير مدعوم")]
     why = next((h for pat, h in hints if re.search(rf"\b(?:{pat})", text)), "تعذر التحميل بكل المحركات")
@@ -336,7 +336,7 @@ def run(job, pub):
                 break
             except Failed as e:
                 errors.append((name, str(e)))
-                print(f"job {job['id'][:6]}: {name} failed: {e}", flush=True)  # no link, no title in logs
+                print(f"job {job['id'][:6]}: {name} failed", flush=True)  # the reason can name the video, so it goes only to the vault
         else:
             if not spare:
                 raise Failed(explain(errors))

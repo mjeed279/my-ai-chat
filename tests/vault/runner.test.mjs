@@ -47,5 +47,5 @@ test('pause and resume in the middle of yt-dlp; plaintext never stays on the run
   const [{ id }] = await me.add(src.url + '/watch/slow?slow=120'); for (let i = 0; !((await me.job(id)).bytes > 0) && i < 200; i++) await sleep(150);
   await me.api('POST', `jobs/${id}/pause`); await sleep(4000); assert.equal((await me.job(id)).state, 'paused'); assert.ok(readdirSync(`${dir}/work/${id}`).some(x => x.endsWith('.part')));
   await me.api('POST', `jobs/${id}/resume`); const j = await me.wait(id); assert.equal(j.state, 'done', j.error + log); assert.ok(src.log.some(l => l.url.startsWith('/watch/slow') && /bytes=[1-9]/.test(l.range || ''))); await decoded(await me.file(id));
-  await sleep(500); assert.deepEqual(readdirSync(dir + '/work'), []); assert.doesNotMatch(log, /watch|عنوان/);
+  await sleep(500); assert.deepEqual(readdirSync(dir + '/work'), []); assert.doesNotMatch(log, /watch|عنوان|127\.0\.0\.1|gone/);
 });

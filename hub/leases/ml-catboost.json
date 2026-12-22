@@ -1,8 +1,15 @@
 {
   "task": "ml-catboost",
   "agent": "claude",
-  "status": "held",
+  "status": "done",
   "expires": "2026-12-22T03:26:35Z",
   "generation": 1,
-  "attempt": 1
+  "attempt": 1,
+  "checkpoint": {
+    "sha": "7a2e606e0b0a3e548df9e4afa793797e50870793",
+    "tests": [
+      "tests/trading 141 in CI incl. 5 ML tests"
+    ],
+    "remaining": "run the ML study and report"
+  }
 }

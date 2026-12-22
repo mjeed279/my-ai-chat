@@ -2,15 +2,17 @@ name: Research study (descriptive, paper data)
 # Studies that fit nothing and select nothing, so they are not trials:
 #   horizon = per holding period, mean move vs round-trip cost and break-even accuracy,
 #             with dynamic, fixed and SIP-calibrated costs (national best bid/offer).
-#   ml      = CatBoost walk-forward baseline (trading/ml.py). Unlike horizon it IS a trial:
-#             its entry is in trading/trials.json before it runs.
+#   execution = market vs marketable limit vs passive limit on the same decisions.
+#   ml      = CatBoost walk-forward baseline (trading/ml.py). Unlike the others it IS a
+#             trial: its entry is in trading/trials.json before it runs.
+#   all     = every study above, on one download and one cost calibration.
 on:
   workflow_dispatch:
     inputs:
       study:
         description: Study to run
         type: choice
-        options: [horizon, ml]
+        options: [horizon, execution, ml, all]
         default: horizon
       symbols:
         description: Comma-separated symbols
@@ -53,14 +55,19 @@ jobs:
       - name: Calibrate costs on SIP national best bid/offer (free history)
         run: python -m trading.calibrate --feed sip --csv-dir data/cache --symbols "$SYMBOLS" --days 30 --out sip-calibration.json
       - name: Horizon study (dynamic and fixed as before; calibrated = SIP quotes)
-        if: inputs.study == 'horizon'
+        if: inputs.study == 'horizon' || inputs.study == 'all'
         run: |
           for costs in calibrated dynamic fixed; do
             python -m trading.horizon --csv-dir data/cache --symbols "$SYMBOLS" --costs $costs --calibration sip-calibration.json --out horizon-$costs.json | tee horizon-$costs.txt
           done
           { echo '```'; cat horizon-calibrated.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Execution study (market, marketable limit, passive limit)
+        if: inputs.study == 'execution' || inputs.study == 'all'
+        run: |
+          python -m trading.execution --csv-dir data/cache --symbols "$SYMBOLS" --calibration sip-calibration.json --out execution.json | tee execution.txt
+          { echo '```'; cat execution.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: CatBoost walk-forward (out of sample only; calibrated and dynamic costs)
-        if: inputs.study == 'ml'
+        if: inputs.study == 'ml' || inputs.study == 'all'
         run: |
           pip install -q -r trading/requirements-ml.txt
           python -m trading.ml --csv-dir data/cache --symbols "$SYMBOLS" --horizons 5,15,30,60 --costs calibrated,dynamic --calibration sip-calibration.json --out ml.json | tee ml.txt

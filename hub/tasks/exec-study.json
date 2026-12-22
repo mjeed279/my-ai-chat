@@ -1,0 +1,9 @@
+{
+  "id": "exec-study",
+  "title": "Execution study: market vs marketable limit vs passive limit on the same decisions (both sides, so direction cancels): fill rate, net per fill and per decision, missed opportunities; research workflow option 'all' on one calibration",
+  "kind": "code",
+  "tier": "strong",
+  "prefer": "claude",
+  "files": ["trading/execution.py", "tests/trading/test_execution.py", ".github/workflows/research-study.yml"],
+  "max_attempts": 3
+}

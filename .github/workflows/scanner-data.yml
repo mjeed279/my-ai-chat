@@ -1,0 +1,40 @@
+name: Scanner data study (no profit computed)
+# Is the free data good enough for stocks in play? Universe with delisted tickers, and the
+# live IEX feed against the full tape (trading/scanner_data.py). GET requests only.
+on:
+  workflow_dispatch:
+    inputs:
+      sessions:
+        description: Most recent sessions to study
+        default: '100'
+permissions:
+  contents: read
+concurrency:
+  group: confirm
+  cancel-in-progress: false
+jobs:
+  study:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      ALPACA_PAPER_KEY_ID: ${{ secrets.ALPACA_PAPER_KEY_ID }}
+      ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
+      SESSIONS: ${{ inputs.sessions }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Study
+        run: |
+          set -o pipefail
+          pip install -q -r trading/requirements-ml.txt
+          python -m trading.scanner_data --sessions "$SESSIONS" --out scanner.json | tee scanner.txt
+          { echo '```'; cat scanner.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: scanner-data
+          path: scanner.*
+          retention-days: 90

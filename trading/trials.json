@@ -67,8 +67,8 @@
       ],
       "period": "2024-01-01..2026-12-21 (test from month 7, refit quarterly)",
       "note": "4 horizons (5, 15, 30, 60 min) x 2 decision cost models (SIP-calibrated, dynamic). Recorded before the run.",
-      "result": "pending",
-      "evidence": "pending"
+      "result": "no_edge_after_costs (all 8): calibrated costs net -2.4/-1.4/-1.8/-1.1 bps per trade at 5/15/30/60 min, gross +0.06..+0.71 bps, hit 44-48%, t -2.5..-9; no better than the last-move baseline. Top features minute, prev_day, gap: time-of-day volatility, not direction.",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/50946062605"
     },
     {
       "date": "2026-12-22",
@@ -81,8 +81,8 @@
       ],
       "period": "2024-01-01..2026-12-21",
       "note": "The paper strategy re-judged with costs calibrated on the national quote (run 50943440042) instead of IEX quotes; long only and long/short. Recorded before the run.",
-      "result": "pending",
-      "evidence": "pending"
+      "result": "no_edge_after_costs (all 6). QQQ long/short best: +0.034 R per trade, PF 1.19, Sharpe 0.78, positive each year (+0.090/+0.016/+0.022 R), DSR 0.07 (needs 0.95). SPY and IWM negative.",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/50949727014"
     }
   ]
 }

@@ -97,6 +97,20 @@
       "note": "8 models (CatBoost bars only, CatBoost bars+flow+cross-asset, ridge, rules on OFI, microprice, tick imbalance, momentum, reversal) x 3 horizons (5/15/30 min); walk-forward by day, real quoted spread at entry and exit, verdict at 0.25 bps slippage per side (0-1 bps reported as sensitivity). Recorded before the run.",
       "result": "pending",
       "evidence": "pending"
+    },
+    {
+      "date": "2026-12-22",
+      "strategy": "regime-based dynamic strategy selection (trading/regime.py)",
+      "configs": 14,
+      "symbols": [
+        "SPY",
+        "QQQ",
+        "IWM"
+      ],
+      "period": "2024-01-01..2026-12-21 (SIP minute bars)",
+      "note": "5 fixed families (momentum, reversal, VWAP reversion, VWAP trend, opening-range breakout) and 2 selectors (best family per volatility x efficiency-ratio regime over the previous 6 months, t>1 or mean>0) x 2 holds (15/30 min); monthly walk-forward, NBBO costs. Recorded before the run.",
+      "result": "pending",
+      "evidence": "pending"
     }
   ]
 }

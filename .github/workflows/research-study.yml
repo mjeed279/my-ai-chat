@@ -5,6 +5,9 @@ name: Research study (descriptive, paper data)
 #   execution = market vs marketable limit vs passive limit on the same decisions.
 #   ml      = CatBoost walk-forward baseline (trading/ml.py). Unlike the others it IS a
 #             trial: its entry is in trading/trials.json before it runs.
+#   regime  = regime detection and dynamic strategy selection (trading/regime.py; a trial,
+#             entry in trading/trials.json), then leverage by simulation only on its
+#             daily results (trading/leverage.py).
 #   all     = every study above, on one download and one cost calibration.
 on:
   workflow_dispatch:
@@ -12,7 +15,7 @@ on:
       study:
         description: Study to run
         type: choice
-        options: [horizon, execution, ml, all]
+        options: [horizon, execution, ml, regime, all]
         default: horizon
       symbols:
         description: Comma-separated symbols
@@ -72,6 +75,14 @@ jobs:
           pip install -q -r trading/requirements-ml.txt
           python -m trading.ml --csv-dir data/cache --symbols "$SYMBOLS" --horizons 5,15,30,60 --costs calibrated,dynamic --calibration sip-calibration.json --out ml.json | tee ml.txt
           { echo '```'; cat ml.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Regimes and dynamic strategy selection, then leverage simulation (research only)
+        if: inputs.study == 'regime' || inputs.study == 'all'
+        run: |
+          pip install -q -r trading/requirements-ml.txt
+          python -m trading.regime --csv-dir data/cache --symbols "$SYMBOLS" --out regime.json | tee regime.txt
+          n=$(echo "$SYMBOLS" | tr ',' '\n' | wc -l)
+          python -m trading.leverage --input regime.json --symbols "$n" --paths 15.select_t1,30.select_t1,15.select_any,30.select_any,30.momentum --out leverage.json | tee leverage.txt
+          { echo '```'; cat regime.txt leverage.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: research-study

@@ -141,6 +141,18 @@
       "result": "no_edge_after_costs (all 24) on 98 test days of 118 (26,445 decisions). The 40-day CatBoost +3.0 bps at 30 min did not hold: -1.2 bps (bars only), -0.6 (with flow); every model negative at every horizon, even at zero slippage. Mean reversion to the open/VWAP/volume POC stays the strongest and most significant measure (5-min IC -0.14/-0.13/-0.09, t -22/-19/-13) but too small per trade to pay the quoted spread. Flow measures IC |0.01-0.03|. Tick rule agrees with Lee-Ready 82%.",
       "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/50986179944",
       "correction": "2026-12-22: the IC and t of the distances to the open/VWAP/POC were compared with zero. On a random walk with no signal the same code gives about -0.13/-0.11/-0.09 (trading/ic_null.py). They are not evidence of mean reversion; the no_edge verdict is unchanged."
+    },
+    {
+      "date": "2026-12-22",
+      "strategy": "noise_momentum (same fixed rules, long/short): pre-registered confirmation on years never used",
+      "configs": 1,
+      "symbols": [
+        "QQQ"
+      ],
+      "period": "2016-01-04..2023-12-29 (SIP minute bars)",
+      "note": "One run of trading/prereg/qqq-2016-2023.json, frozen by SHA-256 (lock file) and merged before the run. One hypothesis on new data, so its own test is not deflated by earlier trials; it still counts here for later ones.",
+      "result": "pending",
+      "evidence": "pending"
     }
   ]
 }

@@ -16,6 +16,13 @@
 
 ---
 
+### 2026-12-22 — Claude — batch1 (2 من 4): تثبيت تصميم تجربة QQQ قبل التشغيل
+- **الفرع / PR:** `claude/batch1-prereg`. نقطة الاستعادة: `main` قبل الدمج = `a8bf3c620c08157107ef9ae73a639fa9cf9998bb`.
+- **ما أُنجز:** `trading/confirm.py`، و`trading/prereg/` (الفرضية والتقويم والقفل)، و`confirm-qqq.yml`، ومدخل "pending" في `trials.json`.
+- **الفحوص:** `tests/trading/test_confirm.py` ‏12 OK محلياً على بيانات مصطنعة، منها اختبار عدم استخدام المستقبل، والمطابقة مع `evaluate.py`، ومعدل الخطأ في Bootstrap.
+- **ما بقي:** تشغيل واحد، ثم نشر النتيجة. **لا تعدّل الملفات المذكورة في القفل قبل ذلك.**
+- **يحتاج قرار المالك:** لا.
+
 ### 2026-12-22 — Claude — batch1 (1 من 4): تصحيح قياس الارتداد
 - **الفرع / PR:** `claude/batch1-reversion-correction`. نقطة الاستعادة: `main` قبل الدمج = `e8cbad7fd1b0a1f6cb8c29dc0e3e21033a463483`.
 - **ما أُنجز:** `trading/ic_null.py` (خط العشوائية لمقاييس المستوى)، وربطه بـ `flow.py`، وملاحظة تصحيح في `trials.json`، وسجل `coordination/DEFERRED.md`. تجربة الارتداد بأمر Limit متوقفة. أُغلق حجز `results-1222b` لأن عمله مدموج في #80.

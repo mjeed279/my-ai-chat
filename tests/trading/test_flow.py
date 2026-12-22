@@ -148,6 +148,49 @@ class Download(unittest.TestCase):
         self.assertEqual(tape.calls, 2 + 75)          # trades in two pages, one quote window per decision
 
 
+class FetchLoop(unittest.TestCase):
+    def test_writes_each_symbol_day_once_and_skips_existing(self):
+        from trading import flow
+        day = date(2026, 12, 21)
+        tape = FakeTape(day)
+        with tempfile.TemporaryDirectory() as tmp:
+            c = Client("PKTEST", "s", getter=tape, sleep=lambda s: None)
+            n = flow.fetch(["QQQ", "SPY"], [day], tmp, c, log=lambda *a, **k: None, busy=lambda: False)
+            self.assertEqual(n, 2)
+            self.assertEqual(sorted(os.listdir(tmp)), ["QQQ_2026-12-21.csv", "SPY_2026-12-21.csv"])
+            calls = tape.calls
+            self.assertEqual(flow.fetch(["QQQ", "SPY"], [day], tmp, c, log=lambda *a, **k: None,
+                                        busy=lambda: False), 0)
+            self.assertEqual(tape.calls, calls)
+
+    def test_stands_aside_during_market_hours(self):
+        from trading import flow
+        day = date(2026, 12, 21)
+        tape = FakeTape(day)
+        with tempfile.TemporaryDirectory() as tmp:
+            c = Client("PKTEST", "s", getter=tape, sleep=lambda s: None)
+            self.assertEqual(flow.fetch(["QQQ"], [day], tmp, c, log=lambda *a, **k: None, busy=lambda: True), 0)
+            self.assertEqual(tape.calls, 0)
+        self.assertTrue(flow.market_busy(datetime(2026, 12, 22, 14, 0, tzinfo=timezone.utc)))    # 09:00 NY
+        self.assertFalse(flow.market_busy(datetime(2026, 12, 22, 21, 20, tzinfo=timezone.utc)))  # 16:20 NY
+        self.assertFalse(flow.market_busy(datetime(2026, 12, 26, 15, 0, tzinfo=timezone.utc)))  # Saturday
+
+    def test_rate_limit_is_shared_across_threads(self):
+        import threading as th
+        slots, lock = [], th.Lock()
+
+        def getter(url, headers):
+            return {}
+        c = Client("PKTEST", "s", per_min=600, getter=getter)
+        ts = [th.Thread(target=lambda: [c.get("u") for _ in range(5)]) for _ in range(3)]
+        import time
+        t0 = time.monotonic()
+        [t.start() for t in ts]
+        [t.join() for t in ts]
+        self.assertGreaterEqual(time.monotonic() - t0, 14 * 0.1 - 0.05)   # 15 calls, 0.1 s apart
+        self.assertEqual(c.requests, 15)
+
+
 @unittest.skipUnless(HAVE_ML, "needs numpy, pandas and catboost (trading/requirements-ml.txt)")
 class Study(unittest.TestCase):
     def make(self, tmp, days=34, planted=True):

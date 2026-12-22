@@ -10,5 +10,7 @@
   "warmup_days": 35,
   "max_notional": 5000,
   "start_date": "2026-12-22",
-  "note": "start_date is the book's first day: changing it is the explicit reset of drawdown and P&L state."
+  "note": "start_date is the book's first day: changing it is the explicit reset of drawdown and P&L state.",
+  "notional_buffer": 0.01,
+  "max_mark_age_s": 180
 }

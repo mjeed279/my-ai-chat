@@ -1,0 +1,15 @@
+{
+  "task": "scalp-horizon",
+  "agent": "claude",
+  "status": "done",
+  "expires": "2026-12-22T02:37:51Z",
+  "generation": 1,
+  "attempt": 1,
+  "checkpoint": {
+    "sha": "51886405fd449f378ece773ddadaa0b756cf6aed",
+    "tests": [
+      "tests/trading OK (5 horizon tests); research-study run 50937135500 on SIP 2024-01..2026-12, SPY/QQQ/IWM"
+    ],
+    "remaining": "ML baseline (CatBoost, walk-forward) at 30-60 min; passive limit-order cost model"
+  }
+}

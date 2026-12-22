@@ -1,0 +1,61 @@
+name: Research study (descriptive, paper data)
+# Studies that fit nothing and select nothing, so they are not trials:
+#   horizon = per holding period, mean move vs round-trip cost and break-even accuracy.
+on:
+  workflow_dispatch:
+    inputs:
+      study:
+        description: Study to run
+        type: choice
+        options: [horizon]
+        default: horizon
+      symbols:
+        description: Comma-separated symbols
+        default: SPY,QQQ,IWM
+      start:
+        description: First day (YYYY-MM-DD)
+        default: '2024-01-01'
+      feed:
+        description: Bar feed
+        type: choice
+        options: [sip, iex]
+        default: sip
+permissions:
+  contents: read
+jobs:
+  study:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      ALPACA_PAPER_KEY_ID: ${{ secrets.ALPACA_PAPER_KEY_ID }}
+      ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
+      STUDY: ${{ inputs.study }}
+      SYMBOLS: ${{ inputs.symbols }}
+      START: ${{ inputs.start }}
+      FEED: ${{ inputs.feed }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Check paper keys
+        run: |
+          # Reports presence only, never values.
+          case "$ALPACA_PAPER_KEY_ID" in PK*) ;; *) echo "::error::ALPACA_PAPER_KEY_ID missing or not a paper key (PK...)"; exit 1;; esac
+          [ -n "$ALPACA_PAPER_SECRET" ] || { echo "::error::ALPACA_PAPER_SECRET missing"; exit 1; }
+      - name: Download minute bars (not committed)
+        run: python -m trading.fetch --feed "$FEED" --symbols "$SYMBOLS" --start "$START" --end "$(date -u -d yesterday +%F)" --out data/cache
+      - name: Horizon study (dynamic costs decide; fixed for sensitivity)
+        if: inputs.study == 'horizon'
+        run: |
+          for costs in dynamic fixed; do
+            python -m trading.horizon --csv-dir data/cache --symbols "$SYMBOLS" --costs $costs --out horizon-$costs.json | tee horizon-$costs.txt
+          done
+          { echo '```'; cat horizon-dynamic.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: research-study
+          path: '*.json'
+          retention-days: 30

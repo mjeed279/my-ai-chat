@@ -95,6 +95,17 @@ class ScannerData(unittest.TestCase):
         x = r["sessions"][sessions[-1]]
         self.assertEqual((x["eligible"], x["not_active_today"], x["not_in_asset_list"]), (61, 1, 1))
         self.assertIn("No profit was computed", D.summary(r))
+        import urllib.error
+
+        def no_page(u):
+            if u == D.FTD_PAGE or u.endswith("b.zip"):
+                raise urllib.error.HTTPError(u, 404, "no", {}, None)
+            return buf.getvalue()
+        q = D.run(cl, assets, sessions, 100, read=no_page, log=lambda *a, **k: None, busy=lambda: False)
+        self.assertEqual(q["ever_eligible_not_active_today"], ["GONE"])
+        self.assertTrue(q["sec_problems"])
+        with self.assertRaises(SystemExit):                  # never a survivors-only universe
+            D.run(cl, assets, sessions, 100, read=lambda u: no_page(D.FTD_PAGE), log=lambda *a, **k: None, busy=lambda: False)
         with self.assertRaises(SystemExit):
             D.run(cl, assets, sessions, 100, read=read, log=lambda *a, **k: None, busy=lambda: True)
 

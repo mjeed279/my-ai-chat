@@ -123,8 +123,8 @@
       ],
       "period": "2024-01-01..2026-12-21 (SIP minute bars, 5-minute decisions)",
       "note": "MLForecast lag features with LightGBM and ridge, AR(1), last move x 3 holds (5/15/30 min); tsfresh (FRESH-selected on the first 6 months) with CatBoost and ridge, MLForecast LightGBM and last move at 30-minute decisions, 30-minute hold. Quarterly walk-forward, 1.52 bps round trip. Recorded before the run.",
-      "result": "pending",
-      "evidence": "pending"
+      "result": "no_edge_after_costs (all 16), test 2024-07..2026-12, 132k-142k decisions per horizon. IC of every model |0.01| or less; best net mlf_ridge -0.58 (5 min) / -0.60 (15 min); tsfresh+CatBoost -0.71 at 30 min (gross +0.81). No model beats the simple ones by a margin that matters. tsfresh kept all 27 measures (FRESH relevance or its fallback).",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/51036623430"
     },
     {
       "date": "2026-12-22",
@@ -137,8 +137,8 @@
       ],
       "period": "last 120 trading days to 2026-12-21",
       "note": "Same 24 configurations as the 40-day run, re-run on 3x the days after seeing that run (so counted again). Recorded before the run.",
-      "result": "pending",
-      "evidence": "pending"
+      "result": "no_edge_after_costs (all 24) on 98 test days of 118 (26,445 decisions). The 40-day CatBoost +3.0 bps at 30 min did not hold: -1.2 bps (bars only), -0.6 (with flow); every model negative at every horizon, even at zero slippage. Mean reversion to the open/VWAP/volume POC stays the strongest and most significant measure (5-min IC -0.14/-0.13/-0.09, t -22/-19/-13) but too small per trade to pay the quoted spread. Flow measures IC |0.01-0.03|. Tick rule agrees with Lee-Ready 82%.",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/50986179944"
     }
   ]
 }

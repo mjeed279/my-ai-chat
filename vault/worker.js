@@ -3,7 +3,7 @@
 // cloud downloads from alarms, so a download continues when the phone is locked or Safari is closed.
 import { DurableObject } from 'cloudflare:workers';
 import { CHUNK, OVERHEAD, random, b64, hex, sha256, fileKeyFromRaw, seal, sealJSON, wrapFileKey, unb64 } from './public/crypto.js';
-import { Permanent, checkUrl, classify, safeFetch } from './engine.js';
+import { Permanent, checkUrl, classify, resolveTikTok, safeFetch } from './engine.js';
 import HTML from './public/index.html?text';
 import CSS from './public/style.css?text';
 import APP from './public/app.js?text';
@@ -115,7 +115,7 @@ export class VaultDO extends DurableObject {
     const runners = this.q('SELECT id,name,seen,info FROM runners');
     return {
       files: this.q("SELECT id,size,key,meta,thumb IS NOT NULL AS thumb,created,trashed FROM files WHERE state='ready' ORDER BY created DESC"),
-      jobs: this.o_jobs().jobs, library: this.get('library') || null, runners,
+      jobs: this.o_jobs().jobs, library: this.get('library') || null, runners, online: runners.some(r => r.seen > now() - RUNNER_LEASE),
       storage: { limit: this.limit(), used: this.used(), backend: 'Cloudflare Durable Objects' },
     };
   }
@@ -307,7 +307,7 @@ export class StoreDO extends DurableObject {
     if (!job.raw) { const raw = random(32); job.raw = b64(raw); job.key = await wrapFileKey(job.pub, raw); }
     if (!job.src) {
       const c = classify(checkUrl(job.url, local));
-      job.src = { url: job.url, meta: { name: decodeURIComponent(new URL(job.url).pathname.split('/').pop() || 'ملف').slice(0, 120) } };
+      job.src = c.platform === 'TikTok' ? await resolveTikTok(job.url, job.quality, job.denied) : { url: job.url, meta: { name: decodeURIComponent(new URL(job.url).pathname.split('/').pop() || 'ملف').slice(0, 120) } };
       job.src.meta.url = job.url; job.src.meta.platform = c.platform;
     }
     await this.ctx.storage.put('job', job);
@@ -321,7 +321,7 @@ export class StoreDO extends DurableObject {
     alive();
     let reader;
     try {
-      const res = await safeFetch(job.src.url, { signal: ac.signal, headers: { range: `bytes=${from}-`, ...(from && job.etag ? { 'if-range': job.etag } : {}) } }, local);
+      const res = await safeFetch(job.src.url, { signal: ac.signal, headers: { ...job.src.headers, range: `bytes=${from}-`, ...(from && job.etag ? { 'if-range': job.etag } : {}) } }, local);
       if ([401, 403, 404, 410].includes(res.status)) {
         await res.body?.cancel(); job.denied = (job.denied || 0) + 1; if (job.denied > 2) throw new Permanent(`المصدر رفض التحميل (${res.status}): الملف محذوف أو خاص أو يتطلب تسجيل دخول`);
         throw Object.assign(new Error('المصدر ردّ ' + res.status), { relink: true });
@@ -372,11 +372,15 @@ export class StoreDO extends DurableObject {
       if (total !== null && pos !== total) throw new Error(`وصل ${pos} من ${total} بايت`);
       if (n || next === 0) await flush();
       if (!pos) throw new Permanent('الملف فارغ');
-      const meta = await sealJSON(key, { ...job.src.meta, size: pos, added: now() }, id + ':meta');
-      const c = await this.vault().call('complete', id, { size: pos, key: job.key, meta });
+      const meta = await sealJSON(key, { ...job.src.meta, size: pos, added: now() }, id + ':meta'), thumb = await this.thumb(key, id, job.src.thumb);
+      const c = await this.vault().call('complete', id, { size: pos, key: job.key, meta, thumb });
       if (c.error) throw new Permanent(c.error);
       await this.ctx.storage.delete('job'); // the raw file key leaves the server here
     } finally { clearTimeout(idle); }
+  }
+  async thumb(key, id, url) {
+    if (!url) return null;
+    try { const r = await safeFetch(url), d = r.ok && /^image\//.test(r.headers.get('content-type')) && new Uint8Array(await r.arrayBuffer()); return d && d.length < 250000 ? b64(await seal(key, d, id + ':thumb')) : null; } catch { return null; }
   }
   async handOff(job, p) {
     if (!await this.tell(p)) return;

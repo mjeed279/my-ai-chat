@@ -220,8 +220,9 @@ const add = guard(async text => {
   const urls = [...new Set(text.match(/https?:\/\/[^\s<>"']+/gi) || [])]; if (!urls.length) return;
   $('#url').value = ''; $('#pasteMsg').textContent = 'جارٍ الإضافة…';
   let r; try { r = await api('POST', 'jobs', { urls, quality: pref.get('quality', 'best') }); } catch (e) { $('#url').value = text; $('#pasteMsg').textContent = e.message; return; }
-  const ok = r.results.filter(x => x.id), dup = r.results.filter(x => x.duplicate), bad = r.results.filter(x => x.error), say = [];
-  if (ok.length) say.push(ok.length === 1 ? `بدأ التحميل من ${ok[0].platform}. يمكنك إغلاق الصفحة` : `بدأ ${ok.length} تحميلات. يمكنك إغلاق الصفحة`);
+  const ok = r.results.filter(x => x.id), dup = r.results.filter(x => x.duplicate), bad = r.results.filter(x => x.error), say = [], go = ok.filter(x => x.engine === 'cloud' || info.online), hold = ok.length - go.length;
+  if (go.length) say.push(go.length === 1 ? `بدأ التحميل من ${go[0].platform}. يمكنك إغلاق الصفحة` : `بدأ ${go.length} تحميلات. يمكنك إغلاق الصفحة`);
+  if (hold) say.push(hold === 1 ? 'حُفظ الرابط ولم يبدأ التحميل: ينتظر ربط المحرك' : `حُفظ ${hold} روابط ولم يبدأ تحميلها: تنتظر ربط المحرك`);
   if (dup.length) say.push('موجود لديك مسبقاً، فلم يُكرر'); for (const b of bad) say.push(b.error);
   $('#pasteMsg').textContent = say.join('. ');
   if (dup.length) $('#pasteMsg').append(' ', btn('حمّله مجدداً', guard(async () => { await api('POST', 'jobs', { urls: dup.map(d => d.url), quality: pref.get('quality', 'best'), force: true }); $('#pasteMsg').textContent = ''; await refresh(); })));
@@ -283,7 +284,7 @@ function renderSettings() {
   $('#settings').replaceChildren(
     el('div', { className: 'panel' }, el('h2', {}, 'مساحة التخزين'), el('div', { className: 'bar' }, i), el('div', { className: 'stats' }, el('span', {}, 'المستخدم ' + size(s.used)), el('span', {}, 'المتبقي ' + size(Math.max(0, s.limit - s.used))), el('span', {}, 'الإجمالي ' + size(s.limit))), el('p', { className: 'dim' }, 'مجانية بالكامل. عند الامتلاء يتوقف التحميل برسالة واضحة، ولا يُحذف شيء ولا تُحتسب رسوم.')),
     el('div', { className: 'panel' }, el('h2', {}, 'التحميل'), el('label', { className: 'set' }, 'الجودة', select('quality', 'best', [['best', 'الأعلى المتاحة'], ['1080', '1080p'], ['720', '720p'], ['480', '480p لتوفير المساحة']]))),
-    el('div', { className: 'panel' }, el('h2', {}, 'محرك Cobalt وyt-dlp'), el('p', { className: 'dim' }, 'روابط الملفات المباشرة (MP4 ونحوها) تُحمَّل داخل السحابة. منصات X وTikTok وInstagram وYouTube وغيرها يحمّلها محرك خاص بك يعمل على جهاز أو خادم لك: يجرّب Cobalt أولاً، ثم ينتقل تلقائياً إلى yt-dlp عند الفشل.'),
+    el('div', { className: 'panel' }, el('h2', {}, 'محرك Cobalt وyt-dlp'), el('p', { className: 'dim' }, 'روابط TikTok والملفات المباشرة (MP4 ونحوها) تُحمَّل داخل السحابة دون أي جهاز. منصات X وInstagram وYouTube وغيرها يحمّلها محرك خاص بك يعمل على جهاز أو خادم لك: يجرّب Cobalt أولاً، ثم ينتقل تلقائياً إلى yt-dlp عند الفشل.'),
       ...(info.runners || []).map(r => el('div', { className: 'set' }, el('span', {}, r.name, el('br'), el('small', { className: Date.now() - r.seen < 3e5 ? 'ok' : 'dim' }, Date.now() - r.seen < 3e5 ? 'متصل · ' + (r.info || '') : r.seen ? 'غير متصل' : 'لم يتصل بعد')), btn('إلغاء الربط', guard(async () => { if (await sure('إلغاء ربط المحرك؟', 'يتوقف المحرك عن استقبال الروابط. ملفاتك لا تتأثر.', 'إلغاء الربط')) { await api('DELETE', 'runners/' + r.id); await refresh(); } })))), btn('ربط محرك', guard(addRunner))),
     el('div', { className: 'panel' }, el('h2', {}, 'الأمان'), el('label', { className: 'set' }, 'القفل التلقائي عند الخمول', select('idle', '5', [['1', 'دقيقة'], ['5', '5 دقائق'], ['15', '15 دقيقة'], ['30', '30 دقيقة']])),
       el('div', { className: 'acts' }, btn('تفعيل Face ID', guard(addPasskey)), btn('تغيير كلمة المرور', guard(changePassword)), btn('رمز استعادة جديد', guard(newRecovery)), btn('قفل كل الأجهزة', guard(async () => { await api('POST', 'lock/all'); await lock(false); }), 'bad'))),

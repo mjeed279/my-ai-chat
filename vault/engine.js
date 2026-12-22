@@ -1,5 +1,6 @@
-// Link rules for the cloud engine. Direct media files are downloaded inside Cloudflare; every platform page goes to the
-// runner (Cobalt, then yt-dlp), because neither can run in a Worker and X, for one, refuses requests from Workers (403).
+// Link rules for the cloud engine. Direct media files are downloaded inside Cloudflare; so are public TikTok
+// videos. Every other platform goes to the runner (Cobalt, then yt-dlp), because neither can run in a Worker and X, for one,
+// refuses requests from Workers (403). A cloud failure also moves to the runner when one is connected.
 export class Permanent extends Error {}
 const bad = m => { throw Object.assign(new Permanent(m), { final: true }); }; // refused by policy: no engine may retry it
 const miss = m => { throw new Permanent(m); }; // this engine cannot; another one may
@@ -29,6 +30,7 @@ const PLATFORMS = [[/(^|\.)(twitter|x)\.com$|^t\.co$/i, 'X'], [/(^|\.)tiktok\.co
 export function classify(u) {
   const x = X_HOST.test(u.hostname) && u.pathname.match(/\/status(?:es)?\/(\d{5,25})/);
   if (x) return { engine: 'runner', platform: 'X', key: 'x:' + x[1] };
+  if (/(^|\.)tiktok\.com$/i.test(u.hostname)) { const v = u.pathname.match(/\/video\/(\d{10,25})/); return { engine: 'cloud', platform: 'TikTok', key: v ? 'tiktok:' + v[1] : u.origin + u.pathname }; }
   const p = new URL(u); for (const k of [...p.searchParams.keys()]) if (/^(utm_|fbclid|igsh|si$|feature$|s$|t$)/.test(k)) p.searchParams.delete(k);
   const platform = PLATFORMS.find(([r]) => r.test(u.hostname))?.[1] || u.hostname.replace(/^www\./, '');
   return { engine: MEDIA_EXT.test(u.pathname) ? 'cloud' : 'runner', platform, key: p.href };
@@ -45,4 +47,24 @@ export async function safeFetch(url, init = {}, allowLocal = false) {
     u = checkUrl(new URL(to, u).href, allowLocal);
   }
   miss('تحويلات الرابط كثيرة جداً');
+}
+
+const DESKTOP = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36';
+// Reads the public video page exactly as a signed-out browser does. `skip` moves to the next copy when the best one is refused.
+export async function resolveTikTok(url, quality, skip = 0, get = safeFetch) {
+  const r = await get(url, { headers: { 'user-agent': DESKTOP, 'accept-language': 'en' } });
+  if (r.status === 404) miss('المقطع محذوف أو غير موجود في TikTok');
+  if (!r.ok) throw new Error('TikTok ردّ بالحالة ' + r.status);
+  const cookie = r.headers.getSetCookie().map(c => c.split(';')[0]).join('; '), m = (await r.text()).match(/<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([^]*?)<\/script>/);
+  if (!m) throw new Error('TikTok أعاد صفحة بلا بيانات المقطع');
+  const d = JSON.parse(m[1]).__DEFAULT_SCOPE__?.['webapp.video-detail'], item = d?.itemInfo?.itemStruct, v = item?.video;
+  if (!item) miss(d?.statusCode ? 'المقطع خاص أو محذوف أو مقيّد في TikTok' : 'الرابط ليس مقطع TikTok');
+  if (item.imagePost) miss('المنشور صور وليس مقطع فيديو');
+  const side = c => Math.min(c.w, c.h), copies = (v?.bitrateInfo || []).map(b => ({ url: b.PlayAddr?.UrlList?.[0], w: b.PlayAddr?.Width || 0, h: b.PlayAddr?.Height || 0, rate: b.Bitrate || 0, codec: b.CodecType }));
+  if (v?.playAddr) copies.push({ url: v.playAddr, w: v.width || 0, h: v.height || 0, rate: 0, codec: v.codecType });
+  const all = copies.filter(c => c.url).sort((a, b) => side(b) - side(a) || b.rate - a.rate), cap = quality === 'best' ? Infinity : Number(quality), ok = all.filter(c => side(c) <= cap * 1.1);
+  if (!all.length) miss('لا توجد نسخة قابلة للتحميل من هذا المقطع');
+  const list = ok.length ? ok : all.slice(-1), pick = list[Math.min(skip, list.length - 1)];
+  return { url: pick.url, headers: { 'user-agent': DESKTOP, referer: 'https://www.tiktok.com/', cookie }, thumb: v.cover,
+    meta: { name: (item.desc || '').replace(/\s+/g, ' ').trim().slice(0, 120) || 'مقطع من TikTok', author: item.author?.uniqueId, type: 'video/mp4', w: pick.w, h: pick.h, dur: v.duration || 0, codec: pick.codec, engine: 'cloud' } };
 }

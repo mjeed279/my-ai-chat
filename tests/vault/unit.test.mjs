@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import * as C from '../../vault/public/crypto.js';
-import { checkUrl, classify } from '../../vault/engine.js';
+import { checkUrl, classify, resolveTikTok } from '../../vault/engine.js';
 const file = p => readFileSync(new URL('../../vault/' + p, import.meta.url), 'utf8');
 
 test('SSRF: internal, encoded, credentialed and odd-port links are refused', () => {
@@ -14,10 +14,19 @@ test('SSRF: internal, encoded, credentialed and odd-port links are refused', () 
 test('platform detection and engine choice', () => {
   const c = u => classify(new URL(u));
   assert.deepEqual([c('https://x.com/a/status/1234567890?s=20').key, c('https://mobile.twitter.com/b/status/1234567890/video/1').key], ['x:1234567890', 'x:1234567890']);
-  for (const [u, p] of [['https://x.com/a/status/1234567890', 'X'], ['https://vm.tiktok.com/x/', 'TikTok'], ['https://www.instagram.com/reel/a/', 'Instagram'], ['https://youtu.be/a', 'YouTube'], ['https://fb.watch/a', 'Facebook'], ['https://www.reddit.com/r/a/comments/b', 'Reddit'], ['https://dai.ly/a', 'Dailymotion']])
+  for (const [u, p] of [['https://x.com/a/status/1234567890', 'X'], ['https://www.instagram.com/reel/a/', 'Instagram'], ['https://youtu.be/a', 'YouTube'], ['https://fb.watch/a', 'Facebook'], ['https://www.reddit.com/r/a/comments/b', 'Reddit'], ['https://dai.ly/a', 'Dailymotion']])
     assert.deepEqual([c(u).platform, c(u).engine], [p, 'runner']);
   assert.equal(c('https://archive.org/download/a/a.mp4').engine, 'cloud');
   assert.equal(c('https://evilx.com/a/status/1234567890').engine, 'runner');
+});
+test('TikTok: best copy, quality cap, next copy when refused, private and photo posts', async () => {
+  const page = item => async () => new Response(`<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">${JSON.stringify({ __DEFAULT_SCOPE__: { 'webapp.video-detail': item ? { itemInfo: { itemStruct: item } } : { statusCode: 10204 } } })}</script>`, { headers: { 'set-cookie': 'tt_chain_token=a; Path=/' } });
+  const copy = (w, h, n) => ({ Bitrate: n, CodecType: 'h264', PlayAddr: { Width: w, Height: h, UrlList: ['https://v.tiktok.com/' + n] } }), item = { desc: 'hi', author: { uniqueId: 'a' }, video: { duration: 9, bitrateInfo: [copy(576, 1024, 1), copy(1080, 1920, 3), copy(720, 1280, 2)] } };
+  const h = async (...a) => (await resolveTikTok('https://www.tiktok.com/@a/video/1', ...a, page(item))).meta.w;
+  assert.deepEqual([await h('best', 0), await h('best', 1), await h('1080', 0), await h('720', 0), await h('480', 0)], [1080, 720, 1080, 720, 576]);
+  assert.equal((await resolveTikTok('x', 'best', 0, page(item))).headers.cookie, 'tt_chain_token=a');
+  await assert.rejects(resolveTikTok('x', 'best', 0, page(null)), /خاص/); await assert.rejects(resolveTikTok('x', 'best', 0, page({ imagePost: {}, video: {} })), /صور/);
+  assert.equal(classify(new URL('https://www.tiktok.com/@a/video/7195741644585454894?x=1')).key, 'tiktok:7195741644585454894'); assert.equal(classify(new URL('https://vm.tiktok.com/x/')).engine, 'cloud'); assert.equal(classify(new URL('https://nottiktok.com/@a/video/7195741644585454894')).engine, 'runner');
 });
 test('crypto: only the private key opens a file; tampering, reordering and wrong secrets fail', async () => {
   const v = await C.newVaultKeys(), w = await C.newVaultKeys(), mine = await C.openVault(v.master, v.priv), other = await C.openVault(w.master, w.priv);

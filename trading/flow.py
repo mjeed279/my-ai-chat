@@ -594,12 +594,14 @@ def report(res: dict) -> str:
             continue
         lines += ["", f"h = {h} min, {r['test_days']} test days; net bps per trade by slippage per side "
                   f"(verdict at {VERDICT_SLIP}):",
-                  f"{'model':<15} {'IC':>7} {'trades':>7} {'gross':>7} " + " ".join(f"{s:>6}" for s in SLIPPAGE) + "  verdict"]
+                  f"{'model':<15} {'IC':>7} {'trades':>7} {'gross':>7} " + " ".join(f"{s:>6}" for s in SLIPPAGE)
+                  + f" {'t':>6} {'sharpe':>6} {'DSR':>6}  verdict"]
         for name in MODELS:
             m = r[name]
             v = m[f"slip_{VERDICT_SLIP}"]
             lines.append(f"{name:<15} {m['ic_mean']:>+7.4f} {v['trades']:>7} {v.get('gross_bps', 0):>7} "
-                         + " ".join(f"{m[f'slip_{s}'].get('net_bps', 0):>6}" for s in SLIPPAGE) + f"  {m['verdict']}")
+                         + " ".join(f"{m[f'slip_{s}'].get('net_bps', 0):>6}" for s in SLIPPAGE)
+                         + f" {v.get('t') or 0:>6} {v.get('sharpe') or 0:>6} {round(v.get('dsr') or 0, 3):>6}  {m['verdict']}")
     return "\n".join(lines)
 
 

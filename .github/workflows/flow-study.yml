@@ -11,7 +11,7 @@ on:
         description: Comma-separated symbols
         default: SPY,QQQ,IWM
       days:
-        description: Trading days back from yesterday
+        description: Trading days back from the last closed session
         default: '40'
       reuse_run:
         description: Earlier run id to reuse the dataset of (optional)

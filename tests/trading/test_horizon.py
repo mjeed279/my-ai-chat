@@ -3,7 +3,7 @@ from datetime import datetime, timedelta
 
 from trading.costs import CostModel
 from trading.data import synthetic
-from trading.horizon import FIXED, bucket, study
+from trading.horizon import FIXED, bucket, calibrated, study
 from trading.models import Bar
 
 ZERO = CostModel(half_spread_bps=0, slippage_bps=0, sec_fee_rate=0, taf_per_share=0)
@@ -47,6 +47,18 @@ class Horizon(unittest.TestCase):
             if r["bucket"] == "all":
                 self.assertAlmostEqual(r["base_hit"], 0.5, delta=0.03)
         self.assertLess(abs(res["lag1_ac"]), 0.03)
+
+    def test_cost_sweep_does_not_depend_on_one_model(self):
+        res = study(day([100] + [100 + (i % 2) for i in range(20)]), FIXED, horizons=(1,))
+        (w,) = res["sweep"]
+        move = res["rows"][0]["move_bps"]
+        self.assertAlmostEqual(w["need_hit_at_1bps"], (1 + 1 / move) / 2, places=3)
+        self.assertLess(w["need_hit_at_0.5bps"], w["need_hit_at_5bps"])
+
+    def test_calibrated_model_from_sip_output(self):
+        m = calibrated({"suggest": {"half_spread_bps": 0.1, "spread_range_frac": 0.2}})
+        self.assertEqual((m.half_spread_bps, m.slippage_bps, m.spread_range_frac), (0.1, 0.25, 0.2))
+        self.assertAlmostEqual(m.cost_bps(), 0.35)
 
     def test_buckets(self):
         self.assertEqual(bucket(datetime(2026, 1, 5, 9, 45).time()), "open_30m")

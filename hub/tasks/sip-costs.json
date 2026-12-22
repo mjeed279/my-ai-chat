@@ -1,0 +1,9 @@
+{
+  "id": "sip-costs",
+  "title": "Calibrate costs on SIP national best bid/offer (free history) and rerun the horizon study with calibrated costs and a cost sweep; record the 20 adopted repositories (capabilities, licences, cost, fit) in coordination/REPOS.md",
+  "kind": "code",
+  "tier": "strong",
+  "prefer": "claude",
+  "files": ["trading/calibrate.py", "trading/horizon.py", "tests/trading/test_horizon.py", "tests/trading/test_costs_dynamic.py", ".github/workflows/research-study.yml", "coordination/REPOS.md"],
+  "max_attempts": 3
+}

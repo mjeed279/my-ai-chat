@@ -103,6 +103,21 @@ class Calibration(unittest.TestCase):
         with self.assertRaises(LiveTradingBlocked):
             calibrate(data, "SPY", "AKLIVE", "s", days=1, getter=getter)
 
+    def test_calibrate_on_sip_uses_ten_second_windows_and_no_floor(self):
+        data = synthetic(2, symbol="QQQ", seed=1)
+        urls = []
+
+        def getter(url, headers):
+            urls.append(url)
+            return {"quotes": {"QQQ": [{"bp": 675.39, "ap": 675.40}] * 3}, "next_page_token": None}
+
+        out = calibrate(data, "QQQ", "PKTEST", "s", days=2, getter=getter, feed="sip")
+        self.assertIn("feed=sip", urls[0])
+        self.assertIn("start=2026-01-05T14%3A35%3A00Z", urls[0])
+        self.assertIn("end=2026-01-05T14%3A35%3A10Z", urls[0])        # 10 seconds, not a minute
+        self.assertEqual((out["feed"], out["samples"]), ("sip", 26))
+        self.assertAlmostEqual(out["suggest"]["half_spread_bps"], 0.074, places=3)  # no 1 bps floor
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,6 +1,7 @@
 name: Research study (descriptive, paper data)
 # Studies that fit nothing and select nothing, so they are not trials:
-#   horizon = per holding period, mean move vs round-trip cost and break-even accuracy.
+#   horizon = per holding period, mean move vs round-trip cost and break-even accuracy,
+#             with dynamic, fixed and SIP-calibrated costs (national best bid/offer).
 on:
   workflow_dispatch:
     inputs:
@@ -47,13 +48,16 @@ jobs:
           [ -n "$ALPACA_PAPER_SECRET" ] || { echo "::error::ALPACA_PAPER_SECRET missing"; exit 1; }
       - name: Download minute bars (not committed)
         run: python -m trading.fetch --feed "$FEED" --symbols "$SYMBOLS" --start "$START" --end "$(date -u -d yesterday +%F)" --out data/cache
-      - name: Horizon study (dynamic costs decide; fixed for sensitivity)
+      - name: Calibrate costs on SIP national best bid/offer (free history)
+        if: inputs.study == 'horizon'
+        run: python -m trading.calibrate --feed sip --csv-dir data/cache --symbols "$SYMBOLS" --days 30 --out sip-calibration.json
+      - name: Horizon study (dynamic and fixed as before; calibrated = SIP quotes)
         if: inputs.study == 'horizon'
         run: |
-          for costs in dynamic fixed; do
-            python -m trading.horizon --csv-dir data/cache --symbols "$SYMBOLS" --costs $costs --out horizon-$costs.json | tee horizon-$costs.txt
+          for costs in calibrated dynamic fixed; do
+            python -m trading.horizon --csv-dir data/cache --symbols "$SYMBOLS" --costs $costs --calibration sip-calibration.json --out horizon-$costs.json | tee horizon-$costs.txt
           done
-          { echo '```'; cat horizon-dynamic.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          { echo '```'; cat horizon-calibrated.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: research-study

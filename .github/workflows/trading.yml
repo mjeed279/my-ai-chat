@@ -10,7 +10,7 @@ permissions:
 jobs:
   unit:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
         with:
@@ -22,6 +22,12 @@ jobs:
         run: pip install -q -r trading/requirements-ml.txt
       - name: Unit tests (synthetic data only, no network)
         run: python -m unittest discover -s tests/trading -t . -v
+      - name: Forecast study tests (MLForecast and tsfresh; own environment, pandas < 3)
+        run: |
+          python -m venv /tmp/fc
+          /tmp/fc/bin/pip install -q -r trading/requirements-forecast.txt
+          rm -rf "$(/tmp/fc/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/tests"
+          /tmp/fc/bin/python -m unittest tests.trading.test_forecast -v
       - name: Walk-forward on pure noise must not find an edge
         run: |
           python -m trading.research --synthetic 200 --out noise.json

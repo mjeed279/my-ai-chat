@@ -111,6 +111,20 @@
       "note": "5 fixed families (momentum, reversal, VWAP reversion, VWAP trend, opening-range breakout) and 2 selectors (best family per volatility x efficiency-ratio regime over the previous 6 months, t>1 or mean>0) x 2 holds (15/30 min); monthly walk-forward, NBBO costs. Recorded before the run.",
       "result": "pending",
       "evidence": "pending"
+    },
+    {
+      "date": "2026-12-22",
+      "strategy": "MLForecast and tsfresh vs simple statistical models (trading/forecast.py)",
+      "configs": 16,
+      "symbols": [
+        "SPY",
+        "QQQ",
+        "IWM"
+      ],
+      "period": "2024-01-01..2026-12-21 (SIP minute bars, 5-minute decisions)",
+      "note": "MLForecast lag features with LightGBM and ridge, AR(1), last move x 3 holds (5/15/30 min); tsfresh (FRESH-selected on the first 6 months) with CatBoost and ridge, MLForecast LightGBM and last move at 30-minute decisions, 30-minute hold. Quarterly walk-forward, 1.52 bps round trip. Recorded before the run.",
+      "result": "pending",
+      "evidence": "pending"
     }
   ]
 }

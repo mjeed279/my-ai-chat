@@ -1,0 +1,9 @@
+{
+  "id": "forecast-libs",
+  "title": "MLForecast (lag features; LightGBM, ridge) and tsfresh (shape features, FRESH selection) against AR(1), last move and no trade, walk-forward, own pinned environment",
+  "kind": "code",
+  "tier": "strong",
+  "prefer": "claude",
+  "files": ["trading/forecast.py", "tests/trading/test_forecast.py", "trading/requirements-forecast.txt", ".github/workflows/trading.yml", ".github/workflows/research-study.yml", "trading/trials.json"],
+  "max_attempts": 3
+}

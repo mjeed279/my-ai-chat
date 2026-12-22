@@ -28,6 +28,7 @@ import json
 import math
 import os
 import sys
+import threading
 import time as _time
 import urllib.error
 import urllib.parse
@@ -66,6 +67,7 @@ class Client:
         self.getter = getter or self._urlopen
         self.sleep = sleep
         self.requests = 0
+        self.lock = threading.Lock()
 
     @staticmethod
     def _urlopen(url, headers):
@@ -74,11 +76,13 @@ class Client:
 
     def get(self, url: str) -> dict:
         for attempt in range(7):
-            wait = self.last + self.gap - _time.monotonic()
-            if wait > 0:
-                self.sleep(wait)
-            self.last = _time.monotonic()
-            self.requests += 1
+            with self.lock:                              # shared by the worker threads
+                now = _time.monotonic()
+                slot = max(now, self.last + self.gap)
+                self.last = slot
+                self.requests += 1
+            if slot > now:
+                self.sleep(slot - now)
             try:
                 return self.getter(url, self.headers)
             except urllib.error.HTTPError as e:
@@ -332,27 +336,47 @@ def trading_days(end: date, n: int) -> list[date]:
     return sorted(out)
 
 
-def fetch(symbols: list[str], days: list[date], out_dir: str, client: Client, log=print) -> int:
-    """One CSV per symbol-day (derived measures only; raw prints are not kept)."""
+def market_busy(now: datetime | None = None) -> bool:
+    """09:00-16:15 New York on a weekday: the paper runner needs the same key's request
+    budget, so research downloads stand aside."""
+    t = (now or datetime.now(timezone.utc)).astimezone(NY)
+    return t.weekday() < 5 and (9 * 60) <= t.hour * 60 + t.minute < (16 * 60 + 15)
+
+
+def fetch(symbols: list[str], days: list[date], out_dir: str, client: Client, log=print,
+          workers: int = 3, busy=market_busy) -> int:
+    """One CSV per symbol-day (derived measures only; raw prints are not kept), newest days
+    first, ``workers`` symbol-days at a time under the client's shared rate limit. Stops
+    taking new symbol-days while the market is open."""
     import csv
+    from concurrent.futures import ThreadPoolExecutor
     os.makedirs(out_dir, exist_ok=True)
-    written = 0
-    for day in days:
-        for sym in symbols:
+    todo = [(d, s) for d in sorted(days, reverse=True) for s in symbols
+            if not os.path.exists(os.path.join(out_dir, f"{s}_{d.isoformat()}.csv"))]
+    stopped = threading.Event()
+
+    def one(task):
+        day, sym = task
+        if stopped.is_set() or busy():
+            if not stopped.is_set():
+                log("market hours: research download stops so the paper session keeps its quota", flush=True)
+            stopped.set()
+            return 0
+        t0 = _time.monotonic()
+        rows = symbol_day(sym, day, client)
+        if rows:
             path = os.path.join(out_dir, f"{sym}_{day.isoformat()}.csv")
-            if os.path.exists(path):
-                continue
-            t0, r0 = _time.monotonic(), client.requests
-            rows = symbol_day(sym, day, client)
-            if rows:
-                with open(path, "w", newline="", encoding="utf-8") as f:
-                    w = csv.DictWriter(f, fieldnames=list(rows[0]))
-                    w.writeheader()
-                    w.writerows(rows)
-                written += 1
-            log(f"{sym} {day}: {len(rows)} decisions, {client.requests - r0} requests, "
-                f"{_time.monotonic() - t0:.0f}s", flush=True)
-    return written
+            with open(path + ".tmp", "w", newline="", encoding="utf-8") as f:
+                w = csv.DictWriter(f, fieldnames=list(rows[0]))
+                w.writeheader()
+                w.writerows(rows)
+            os.replace(path + ".tmp", path)
+        log(f"{sym} {day}: {len(rows)} decisions, {_time.monotonic() - t0:.0f}s, "
+            f"{client.requests} requests so far", flush=True)
+        return 1 if rows else 0
+
+    with ThreadPoolExecutor(max_workers=workers) as ex:
+        return sum(ex.map(one, todo))
 
 
 # ---------------------------------------------------------------- study
@@ -593,7 +617,9 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if a.cmd == "fetch":
         key, secret = os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", "")
-        end = date.fromisoformat(a.end) if a.end else datetime.now(NY).date() - timedelta(days=1)
+        now = datetime.now(NY)                      # today counts once its session has closed
+        end = date.fromisoformat(a.end) if a.end else (now.date() if now.hour * 60 + now.minute >= 16 * 60 + 30
+                                                        else now.date() - timedelta(days=1))
         client = Client(key, secret)
         n = fetch(a.symbols.split(","), trading_days(end, a.days), a.out, client)
         print(f"{n} symbol-days written, {client.requests} requests")

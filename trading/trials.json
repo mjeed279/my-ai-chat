@@ -83,6 +83,20 @@
       "note": "The paper strategy re-judged with costs calibrated on the national quote (run 50943440042) instead of IEX quotes; long only and long/short. Recorded before the run.",
       "result": "no_edge_after_costs (all 6). QQQ long/short best: +0.034 R per trade, PF 1.19, Sharpe 0.78, positive each year (+0.090/+0.016/+0.022 R), DSR 0.07 (needs 0.95). SPY and IWM negative.",
       "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/50949727014"
+    },
+    {
+      "date": "2026-12-22",
+      "strategy": "order-flow models on the SIP tape (trading/flow.py)",
+      "configs": 24,
+      "symbols": [
+        "SPY",
+        "QQQ",
+        "IWM"
+      ],
+      "period": "last 40 trading days to 2026-12-21",
+      "note": "8 models (CatBoost bars only, CatBoost bars+flow+cross-asset, ridge, rules on OFI, microprice, tick imbalance, momentum, reversal) x 3 horizons (5/15/30 min); walk-forward by day, real quoted spread at entry and exit, verdict at 0.25 bps slippage per side (0-1 bps reported as sensitivity). Recorded before the run.",
+      "result": "pending",
+      "evidence": "pending"
     }
   ]
 }

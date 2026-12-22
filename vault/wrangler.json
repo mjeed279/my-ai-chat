@@ -1,0 +1,11 @@
+{
+  "name": "my-ai-vault",
+  "main": "dist/worker.js",
+  "no_bundle": true,
+  "rules": [],
+  "compatibility_date": "2026-08-01",
+  "workers_dev": true,
+  "observability": { "enabled": false },
+  "durable_objects": { "bindings": [{ "name": "VAULT", "class_name": "VaultDO" }, { "name": "STORE", "class_name": "StoreDO" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["VaultDO", "StoreDO"] }]
+}

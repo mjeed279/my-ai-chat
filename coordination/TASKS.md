@@ -12,6 +12,7 @@
 | 7 | intraday-strategies • استرداد VWAP على بيانات مصطنعة | ChatGPT | في المراجعة | `chatgpt/vwap-reclaim` / حجز #18 | `trading/strategies/` و`tests/trading/strategies/` | إعداد ثابت، بلا تقييم حقيقي. |
 | 8 | رسائل المالك من الجوال | ChatGPT | في المراجعة | #25 | hub.html وملفات استقبال واختبار داخل coordination | owner-composer |
 | 9 | مجموعة MY-AI TEAM على Telegram: وسيط Worker وD1 وDO، وصلاحيات، وحصص، واستئناف | Claude | في المراجعة | `claude/telegram-team` | `team/` و`tests/team/` و`.github/workflows/team.yml` | منشور على `my-ai-team`. ينتظر توكنات المالك. |
+| 10 | Private Vault: خزنة مشفرة ومحرك تحميل (Cobalt ثم yt-dlp وFFmpeg) (#53) | Claude | في المراجعة | `claude/vault-53` / #57 | `vault/` و`tests/vault/` و`.github/workflows/vault.yml` | منشورة على `my-ai-vault`. معزولة عن التداول والنماذج. تنتظر إعداد المالك وربط المحرك. |
 
 ## توزيع الأدوار (اعتمده المالك في 2026-12-21، مع تفويض مستمر بالدمج والنشر)
 

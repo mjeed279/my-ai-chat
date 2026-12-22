@@ -1,0 +1,65 @@
+# Tests the vault software. It is not a download service: nothing fetched here is kept or published.
+name: Vault checks
+on:
+  push:
+    paths: ['vault/**', 'tests/vault/**', '.github/workflows/vault.yml']
+  pull_request:
+    paths: ['vault/**', 'tests/vault/**', '.github/workflows/vault.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg && pip install -q "yt-dlp[default,curl-cffi]" cryptography
+      - working-directory: vault
+        run: npm ci && npx playwright install --with-deps chromium webkit
+      - run: python tests/vault/test_guard.py
+      - working-directory: vault
+        run: npm test
+      - name: Page in Chromium at iPhone width
+        working-directory: vault
+        run: node ../tests/vault/e2e.mjs chromium
+      - name: Page in WebKit (Safari's engine)
+        working-directory: vault
+        run: node ../tests/vault/e2e.mjs webkit
+  live:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    if: github.event_name != 'push'
+    env: { VAULT_URL: 'https://unused.invalid', VAULT_TOKEN: unused }
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - working-directory: vault/runner
+        run: docker compose build -q && docker compose up -d cobalt
+      - name: Real Cobalt, yt-dlp and FFmpeg on public samples
+        working-directory: vault/runner
+        run: |
+          set -o pipefail
+          docker compose run --rm --use-aliases -e PYTHONUNBUFFERED=1 -e GITHUB_STEP_SUMMARY= -v "$GITHUB_WORKSPACE:/t:ro" runner python /t/tests/vault/live.py | tee "$RUNNER_TEMP/live.txt"
+          { echo '```'; cat "$RUNNER_TEMP/live.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          grep -q ^PASS "$RUNNER_TEMP/live.txt"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Real platforms, through the runner, into an encrypted vault, and back
+        working-directory: vault
+        run: |
+          set -o pipefail
+          (cd runner && docker compose down)
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg && npm ci --silent
+          node ../tests/vault/live_e2e.mjs | tee "$RUNNER_TEMP/e2e.txt"
+          { echo '```'; cat "$RUNNER_TEMP/e2e.txt"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

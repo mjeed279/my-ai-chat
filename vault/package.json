@@ -1,0 +1,3 @@
+{ "name": "my-ai-vault", "private": true, "type": "module",
+  "scripts": { "build": "node build.mjs", "test": "node --test --test-force-exit ../tests/vault/unit.test.mjs ../tests/vault/integration.test.mjs ../tests/vault/runner.test.mjs", "e2e": "node ../tests/vault/e2e.mjs" },
+  "devDependencies": { "esbuild": "^0.25.0", "miniflare": "^4.0.0", "playwright": "^1.56.1" } }

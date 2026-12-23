@@ -1,0 +1,20 @@
+name: Paper watchdog tests
+on:
+  push:
+    paths: ['cloudflare/paper-watchdog/**', 'tests/watchdog/**', '.github/workflows/paper-watchdog.yml', '.github/workflows/paper-trading.yml']
+  pull_request:
+    paths: ['cloudflare/paper-watchdog/**', 'tests/watchdog/**', '.github/workflows/paper-watchdog.yml', '.github/workflows/paper-trading.yml']
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: node --test tests/watchdog/watchdog.test.mjs

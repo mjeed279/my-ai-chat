@@ -132,6 +132,57 @@ class Dead(unittest.TestCase):
         self.assertEqual((kinds(cr), clock.now()), (["closer_shut"], utc(9, 0)))
 
 
+class Judgement(unittest.TestCase):
+    def test_half_a_minute_without_a_stop_is_the_runners_business(self):
+        b, clock = killed_after_the_stop_was_cancelled()
+        t, real = clock.now(), b.orders
+        back = lambda: clock.now() - t >= timedelta(seconds=35)           # noqa: E731
+
+        def orders(*a):
+            if back() and not [o for o in b._all() if o["client_order_id"] == "t-s-x-0"]:
+                b.submit_stop("QQQ", 49, -1, 90.0, "t-s-x-0")             # the living runner puts it back
+            return real(*a)
+        b.orders = orders
+        c, cr, wire = beside(b, clock, alive=lambda: True)
+        self.assertTrue(c.run(max_minutes=10))
+        self.assertEqual(({m for _, m, _, _ in wire.seen}, qty(b)), ({"GET"}, 49))
+
+    def test_a_stop_that_is_too_small_or_being_cancelled_is_no_stop(self):
+        for change in ({"qty": "48"}, {"status": "pending_cancel"}):
+            r, b, _, clock = session(path=hold)
+            r.run(max_minutes=20)
+            for o in b._all():
+                if o["type"] == "stop":
+                    o.update(change)
+            real = b.cancel
+
+            def cancel(oid):
+                o = b.order(oid)
+                if o["status"] == "pending_cancel":
+                    o["status"] = "new"
+                real(oid)
+            b.cancel = cancel
+            c, cr, _ = beside(b, clock, alive=lambda: True)
+            self.assertFalse(c.run(max_minutes=20))
+            self.assertEqual((qty(b), why(cr)), (0, ["bare"]), change)
+
+    def test_a_position_held_while_the_market_is_shut_is_a_red_job(self):
+        r, b, _, clock = session(path=hold)
+        r.run(max_minutes=20)
+        b.is_open = False
+        clock.t = utc(17, 0)
+        c, cr, wire = beside(b, clock)
+        self.assertFalse(c.run())
+        self.assertEqual({m for _, m, _, _ in wire.seen}, {"GET"})
+
+    def test_it_sends_no_stop_while_it_waits_for_the_calendar(self):
+        b, clock = killed_after_the_stop_was_cancelled()
+        t = clock.now()
+        c, cr, _ = beside(b, clock, plan=lambda i, m, p, at: (FAULTS["503"], "before") if p == "/v2/clock" and at < t + timedelta(minutes=2) else None)
+        c.run(max_minutes=20)
+        self.assertEqual((qty(b), calls(b, "stop")), (0, []))
+
+
 class Races(unittest.TestCase):
     def test_the_runner_wakes_up_and_sends_the_same_exit(self):
         """Both reach for the exit at the same moment, whoever is first."""

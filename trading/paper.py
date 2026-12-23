@@ -35,7 +35,9 @@ Safety, all in code:
   blocks entries and turns the job red.
 - ``exit_mode``: "cancel" (default) cancels the stop, then sends a market exit, so the position is
   bare in between. "replace" enters with a GTC bracket and exits by moving its target to a
-  marketable price: the stop keeps working until the exit has filled, even if this process dies.
+  marketable price: the stop keeps working until the exit begins to fill, even if this process dies.
+  At the first partial fill Alpaca cancels the whole stop (seen on the paper broker, against its
+  documentation), so what is left is sold at market within seconds.
   While the stop covers the position it is cancelled for an exit only in the last minute before the
   close, because a position held overnight is worse, or when the owner's emergency stop could not
   be carried out otherwise (``unsafe_exit``, a red job either way).
@@ -121,6 +123,7 @@ OUTAGE = timedelta(minutes=2)
 FAR_TARGET = 0.20                         # a bracket's target, out of reach until we move it
 EXIT_PADS = (0.002, 0.01)                 # how far through the last price the moved target goes, first and second try
 EXIT_TRIES = 4                            # moves in one go; then again within the minute, the stop still working
+PART_WAIT_S = 1.5                         # Alpaca cancels the whole stop at the target's first partial fill: finish at once
 EXIT_WAIT_S = 10.0                        # then the next step; the stop works all the while
 ORDER = (dict, ("id", "status"))
 
@@ -876,7 +879,12 @@ class Runner:
         stops = [o for o in b.stops() if _side(o) == side]
         have = sum(_num(o.get("qty") or 0, "stop qty") - _filled(o) for o in stops)
         if b.pending_exit and abs(have - need) >= EPS:
-            return True                      # an exit of ours is working without a stop behind it
+            # An exit of ours is working without a stop behind it. A market order ends by itself; a moved
+            # target that filled in part may rest for ever, and nobody else will finish it.
+            if not self._flattening and any(o.get("type") == "limit" for o in b.targets()):
+                self.exposed = True
+                self.flatten("unfinished_exit")
+            return True
         if abs(have - need) < EPS:
             self.exposed = any(o.get("status") == "pending_cancel" for o in stops)
             return True
@@ -914,10 +922,12 @@ class Runner:
                 self.log("unprotected_position", qty=b.qty, note="exit and stop both failed; retried every minute")
             return False
 
-    def _wait(self, order_id: str, done=FINAL, seconds: float = 20) -> dict:
+    def _wait(self, order_id: str, done=FINAL, seconds: float = 20, part: float | None = None) -> dict:
         """Poll an order until it is final: every 0.25 s for 3 s (a cancelled stop leaves the
-        position bare until we see it), then every second."""
+        position bare until we see it), then every second. ``part``: once it has filled in part, wait
+        only this much longer, polling fast."""
         cur, waited = {}, 0.0
+        whole = seconds
         while True:
             try:
                 cur = self.broker.order(order_id)
@@ -925,7 +935,9 @@ class Runner:
                 pass
             if cur.get("status") in done or waited >= seconds:
                 return cur
-            step = 0.25 if waited < 3 else 1.0
+            if part is not None and seconds == whole and cur.get("status") == "partially_filled":
+                seconds = min(whole, waited + part)
+            step = 0.25 if waited < 3 or part is not None else 1.0
             self.sleep(step)
             waited += step
 
@@ -1078,13 +1090,13 @@ class Runner:
         old = b.targets()[0]
         at = _num(old.get("limit_price"), "limit price") if old.get("limit_price") else None
         if at is not None and str(old.get("client_order_id", "")).startswith(self.prefix + "-x-") and at * side <= limit * side:
-            return self._wait(old["id"], seconds=EXIT_WAIT_S)      # moved this far already: only time can fill it
+            return self._wait(old["id"], seconds=EXIT_WAIT_S, part=PART_WAIT_S)      # moved this far already: only time can fill it
         try:
             o = self.broker.replace(old["id"], limit, cid)
         except RuntimeError as e:
             self.log("exit_replace_failed", reason=why, order=cid, error=str(e)[:160], unknown=isinstance(e, BrokerError))
             return None
-        cur = self._wait(o["id"], seconds=EXIT_WAIT_S)
+        cur = self._wait(o["id"], seconds=EXIT_WAIT_S, part=PART_WAIT_S)
         self.log("exit_replaced", reason=why, order=cid, limit=limit, ref=ref, status=cur.get("status"),
                  filled_qty=cur.get("filled_qty"))
         return cur

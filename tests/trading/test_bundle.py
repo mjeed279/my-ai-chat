@@ -131,6 +131,13 @@ class NextDay(unittest.TestCase):
                 self.assertIsNone(b.position("QQQ"))
                 self.assertEqual([c[-1] for c in calls(b, "entry")][:1], [cid] if appears else [])
 
+    def test_every_unknown_entry_is_carried_not_only_the_first(self):
+        two = {"t-e-202601161459L", "t-e-202601191459S"}
+        r, *_ = session(path=hold)
+        r.earlier_fn, r.earlier_read = (lambda day: two), False
+        r.run(max_minutes=3)
+        self.assertEqual(run_journal.open_ids(lines(r)), two)
+
     def test_a_process_killed_while_sending_leaves_its_trace_on_disk(self):
         """A real process, a real SIGKILL inside the request, the real log file."""
         code = """
@@ -483,10 +490,10 @@ class ExitRaces(unittest.TestCase):
     def test_stop_fills_behind_a_resting_or_partly_filled_exit(self):
         for move in ("rest", "part"):
             r, b, w, _ = B.run(path=self.crash, move=move)
-            r.run(max_minutes=400)
+            r.run(max_minutes=92)                                # before the next signal of the day
             self.check(r, b, [w], move)
-            self.assertTrue(calls(b, "stop_fill"), move)
-            self.assertEqual(calls(b, "exit"), [], move)         # no market order beside a working stop
+            self.assertEqual(bool(calls(b, "stop_fill")), move == "rest")
+            self.assertEqual(len(calls(b, "exit")), move == "part")      # a market order only once the stop is gone
 
     def test_the_emergency_exit_meets_the_stop(self):
         """The stop is hit in full or in part at the moment an unsafe exit cancels it."""
@@ -545,12 +552,13 @@ class ExitRaces(unittest.TestCase):
         for when in ("before", "after"):
             for name in ("timeout", "503", "empty"):
                 r, b, w, _ = B.run(lambda i, *_: (FAULTS[name], when) if i == n else None, path=self.crash, move="part")
-                r.run(max_minutes=400)
+                r.run(max_minutes=92)
                 self.check(r, b, [w], (name, when))
             r, b, w, clock = B.run(lambda i, *_: (boom(Killed), when) if i == n else None, path=self.crash, move="part")
             with self.assertRaises(Killed):
                 r.run(max_minutes=400)
-            self.assertEqual(B.working(b)[0], B.held(b))         # covered while nobody is there
+            # before the move the stop covers it; after a partial exit only the resting exit is left
+            self.assertEqual(B.working(b), (49, 0) if when == "before" else (0, B.held(b)))
             clock.sleep(240)                                     # the stop is hit in the meantime
             r2, _, w2, _ = B.run(fake=b, clock=clock)
             r2.run(max_minutes=20)                               # before the next signal of the day

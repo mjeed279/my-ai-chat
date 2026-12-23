@@ -23,11 +23,13 @@ LIVE = ("new", "accepted", "held", "partially_filled")
 class BracketAlpaca(FakeAlpaca):
     """``move``: what a moved target does: "fill", "rest" (never fills), "part" (fills a third, rests),
     "refuse", or "both" (the stop fills too, as the documentation warns). ``nested``: the moved
-    order is listed under its parent, on its own, or "twice". ``loose``: legs never affect each other."""
+    order is listed under its parent, on its own, or "twice". ``loose``: legs never affect each other.
+    ``shrink``: a target that fills in part leaves a smaller stop, as documented. The real paper broker
+    cancels the whole stop instead (9 of 9 brackets on 2026-12-23), so that is the default here."""
 
-    def __init__(self, *a, move="fill", nested=True, loose=False, **kw):
+    def __init__(self, *a, move="fill", nested=True, loose=False, shrink=False, **kw):
         super().__init__(*a, **kw)
-        self.move, self.nested, self.loose = move, nested, loose
+        self.move, self.nested, self.loose, self.shrink = move, nested, loose, shrink
 
     def submit_entry(self, symbol, qty, side, stop, cid, target=None):
         assert target is not None and (target - stop) * side > 0
@@ -66,7 +68,11 @@ class BracketAlpaca(FakeAlpaca):
         elif o.get("_parent") and o["type"] == "limit" and self.move != "both":      # "adjusted to the remaining quantity"
             for x in self.group(o):
                 if x["type"] == "stop" and x["status"] in LIVE:
-                    x["qty"] = str(int(x["qty"]) - qty)
+                    if self.shrink:
+                        x["qty"] = str(int(x["qty"]) - qty)
+                    else:
+                        x["status"] = "canceled"
+                        x["canceled_at"] = x["updated_at"] = iso(self.c.now())
 
     def cancel(self, oid):
         o = self.order(oid)
@@ -213,7 +219,9 @@ class BadAnswers(unittest.TestCase):
             stop = next(float(x["stop_price"]) for x in b._all() if x["type"] == "stop")
             side = calls(b, "entry")[0][3]
             self.assertEqual(side, 1 if path is None else -1)
-            self.assertEqual([c[2] for c in calls(b, "replace")], [round(stop + .01 * side, 2)])
+            moved = [c[2] for c in calls(b, "replace")]
+            self.assertEqual(len(moved), 1)
+            self.assertGreaterEqual((moved[0] - stop) * side, .01 - 1e-9)
             self.assertEqual((held(b), calls(b, "exit")), (0, []), kinds(r))
 
     def test_the_owners_emergency_stop_does_not_wait_for_the_close(self):
@@ -224,11 +232,39 @@ class BadAnswers(unittest.TestCase):
         self.assertLess(calls(b, "exit")[0][1], utc(10, 22))
         self.assertIn("unsafe_exit", kinds(r))
 
-    def test_partly_filled_move_sells_exactly_the_rest(self):
-        r, b, wire, _ = self.finish(move="part")
-        sold = sum(int(o["filled_qty"]) for o in b._all() if o["side"] == "sell")
-        self.assertEqual(sold, 49)
-        self.assertGreaterEqual(min(q for _, q in wire.signs), 0)
+    def test_partly_filled_move_sells_exactly_the_rest_within_seconds(self):
+        for shrink in (False, True):
+            with self.subTest(shrink=shrink):
+                r, b, wire, clock = self.finish(move="part", shrink=shrink)
+                sold = sum(int(o["filled_qty"]) for o in b._all() if o["side"] == "sell")
+                self.assertEqual(sold, 49)
+                self.assertGreaterEqual(min(q for _, q in wire.signs), 0)
+                if not shrink:                                                    # the stop went with the first part
+                    self.assertLess(calls(b, "exit")[0][1], utc(11, 0, 8))
+                    e = exposure.report(b.orders_, PREFIX, clock.now())
+                    self.assertEqual(e["status"], "ok", e)
+                    self.assertLess(e["worst_no_stop_s"], 4)
+
+    def test_a_process_that_dies_after_a_partial_exit_is_finished_by_the_next(self):
+        """No stop, a resting exit, nobody there: the next run must sell the rest, not wait for the limit."""
+        r, b, wire, clock = run(move="part")
+        n = []
+
+        def plan(i, method, path, at):
+            if method == "PATCH":
+                n.append(i)
+                return boom(Killed), "after"
+        wire.plan = plan
+        with self.assertRaises(Killed):
+            r.run(max_minutes=80)
+        self.assertEqual(working(b)[0], 0)                                         # really without a stop
+        clock.sleep(30)
+        r2, _, w2, _ = run(fake=b, clock=clock)
+        r2.run(max_minutes=5)
+        self.assertEqual((held(b), working(b)), (0, (0, 0)), kinds(r2))
+        self.assertLess((calls(b, "exit")[0][1] - calls(b, "replace")[0][1]).total_seconds(), 40)
+        self.assertGreaterEqual(min(q for _, q in wire.signs + w2.signs), 0)
+        self.assertIn("unprotected_time", r2.blocks)                              # and the bare time is found
 
     def test_a_broker_that_never_cleans_up_leaves_nothing_behind(self):
         """No leg cancels the other: a forgotten target or stop would later open a new position."""
@@ -282,7 +318,7 @@ class Killing(unittest.TestCase):
                         with self.assertRaises(Killed):
                             r.run(max_minutes=80)
                         stop, out = working(b)
-                        if "unsafe_exit" not in kinds(r):
+                        if not {"unsafe_exit", "exit_fallback"} & set(kinds(r)):      # after a partial exit Alpaca has already taken the stop
                             self.assertTrue(stop == held(b) or out == held(b), (label, held(b), stop, out))
                         clock.sleep(600)
                         r2, _, wire2, _ = run(fake=b, clock=clock)

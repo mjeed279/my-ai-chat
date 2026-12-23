@@ -1,0 +1,40 @@
+name: Paper session verdict
+# E4: after the close, does the session count towards approval? Reads the logs of the runner and
+# the closer (trading/session.py) and keeps the verdict and the logs in the branch paper-sessions.
+# It sends no order and the runner does not depend on it.
+on:
+  schedule:
+    - cron: '37 21 * * 1-5'
+    - cron: '37 23 * * 1-5'     # again, in case the first was late, dropped or found a run still working
+  workflow_dispatch:
+    inputs:
+      day:
+        description: Session (YYYY-MM-DD); empty = today in New York
+        default: ''
+permissions:
+  contents: write   # one new file in the branch paper-sessions
+  actions: read
+concurrency:
+  group: paper-session
+  cancel-in-progress: false
+jobs:
+  verdict:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      ALPACA_PAPER_KEY_ID: ${{ secrets.ALPACA_PAPER_KEY_ID }}
+      ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
+      GITHUB_TOKEN: ${{ github.token }}
+      DAY: ${{ inputs.day }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Judge the session and keep it
+        run: |
+          set -o pipefail
+          python -m trading.session --day "$DAY" --keep | tee verdict.txt
+          { echo '```'; cat verdict.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

@@ -33,9 +33,9 @@ from .paper import AlpacaPaper, Runner, _http
 GRACE = timedelta(seconds=45)       # longer than any exit or entry of a living runner
 ALONE = timedelta(minutes=5)        # longer than the hand-over from one job to the next
 LEAD = timedelta(minutes=3)
-LOOK_S, IDLE_S = 10.0, 30.0         # with a position, without one
+LOOK_S, IDLE_S = 10.0, 20.0         # with a position, without one
 BLIND = timedelta(seconds=60)       # unreadable for longer than this is not watching
-MARK = timedelta(minutes=5)         # how often the log proves that it still sees
+MARK = timedelta(seconds=20)        # how often the log proves that it still sees: a freeze shows between two marks
 
 
 def runner_at_work(repo: str, token: str, http=_http) -> bool:
@@ -139,17 +139,20 @@ class Closer:
 def coverage(logs: list[list[dict]], opened: datetime, close: datetime, allowed: timedelta = BLIND) -> dict:
     """The gaps between open and close in which no closer proved that it was watching. ``logs``: the
     events of every closer run of the day. No log at all is one gap. ``eligible``: no gap is longer
-    than ``allowed``; every gap is listed."""
+    than ``allowed``; every gap is listed. Two marks prove nothing about a longer time between them."""
     at = lambda s: datetime.fromisoformat(str(s).replace("Z", "+00:00"))           # noqa: E731
     spans = []
     for events in logs:
         begin = last = None
         for e in events:
             k, t = e.get("kind"), at(e["t"])
+            if k in ("closer_seen", "closer_done", "closer_handoff", "closer_blind") and begin is not None and t - last > allowed:
+                spans.append((begin, max(last, at(e["since"])) if k == "closer_blind" and e.get("since") else last))
+                begin = t if k in ("closer_seen", "closer_done") else None
             if k in ("closer_watching", "closer_sees") and begin is None:
                 begin = last = t
             elif k == "closer_blind" and begin is not None:
-                spans.append((begin, at(e["since"]) if e.get("since") else last))
+                spans.append((begin, max(last, at(e["since"])) if e.get("since") else last))
                 begin = None
             elif k in ("closer_seen", "closer_done") or (k == "closer_handoff" and not e.get("blind")):
                 last = t if begin is not None else last

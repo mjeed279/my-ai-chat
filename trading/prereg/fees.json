@@ -1,0 +1,7 @@
+{
+  "verified": false,
+  "why_not": "copied from the registrations qqq-2016-2023 and batch1b; the TAF rate has not been checked year by year against FINRA's notices. The study refuses to run until this says true",
+  "sec_usd_per_million": [["2015-02-14", 18.4], ["2016-02-16", 21.8], ["2017-07-04", 23.1], ["2018-05-22", 13.0], ["2019-04-16", 20.7], ["2020-02-18", 22.1], ["2021-02-25", 5.1], ["2022-05-14", 22.9], ["2023-02-27", 8.0], ["2024-05-22", 27.8], ["2025-05-14", 0.0], ["2026-04-04", 20.6]],
+  "taf_per_share": [["2015-01-01", 0.000166]],
+  "verified_through": "2026-12-21"
+}

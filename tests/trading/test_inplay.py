@@ -94,9 +94,25 @@ class Decision(unittest.TestCase):
         self.assertEqual(o.qty, 50)                                 # 1% of the earlier sessions' opening volume binds
 
     def test_size_never_uses_the_days_sip_volume(self):
-        self.assertEqual(set(I.Stock.__annotations__), {"atr", "open_volume", "sip_open_volume", "tape"})
+        self.assertEqual(set(I.Stock.__annotations__), {"atr", "open_volume", "sip_open_volume", "tape", "bar"})
         day = world(1)
         self.assertLessEqual(sum(o.qty * o.limit for o in I.decide(day, 302, 1e5)[0]), 1e5)
+
+    def test_ranking_on_the_bar(self):
+        k = tape([(1, 50, 10), (200, 51, 10)], [quote(250, 49.9, 50.1)])
+        day = {"A": I.Stock(1, 100, 1e6, k, (500, 303)), "B": I.Stock(1, 100, 1e6, k, (900, 303)), "LATE": I.Stock(1, 100, 1e6, k, (9e9, 305.1)),
+               "LOW": I.Stock(1, 100, 1e6, k, (99, 303)), "NOBAR": I.Stock(1, 100, 1e6, k, (0, 303))}
+        o, no = I.decide(day, 305, 1e5)
+        self.assertEqual([(x.symbol, x.x[0]) for x in o], [("B", 9), ("A", 5)])
+        self.assertEqual({r["symbol"]: r["reason"] for r in no}, {"LATE": "no_data_at_decision", "NOBAR": "no_data_at_decision", "LOW": "low_relative_volume"})
+        rest = {f"S{i:02d}": I.Stock(1, 100, 1e6, k if i < 20 else None, (1000 - i, 303)) for i in range(40)}
+        self.assertEqual(len(I.decide(rest, 305, 1e5)[0]), 20)              # nobody outside the twenty needs a tape
+        rest["S05"].tape = None
+        with self.assertRaises(I.MissingData):
+            I.decide(rest, 305, 1e5)
+        for bad in (math.nan, -5.0):
+            with self.assertRaises(I.MissingData):
+                I.shortlist({"A": I.Stock(1, 100, 1e6, k, (bad, 303))}, 305)
 
     def test_no_decision_before_the_range_is_complete(self):
         with self.assertRaises(ValueError):

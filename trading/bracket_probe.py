@@ -28,6 +28,7 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from . import exposure
+from .alpaca_data import NY
 from .paper import EPS, FINAL, AlpacaPaper, _num
 
 PREFIX = "myai-probe"
@@ -82,6 +83,7 @@ class Probe:
     def price(self) -> float:
         return self.quote(self.sym)
 
+    limit_shares = 1
     quote = None                                      # set by main (IEX last bar) or a test
 
     def close(self) -> None:
@@ -99,7 +101,7 @@ class Probe:
             q = _num(p["qty"], "position") if p else 0.0
             if abs(q) < EPS:
                 return
-            if abs(q) > 1 + EPS:
+            if abs(q) > self.limit_shares + EPS:
                 raise RuntimeError(f"{self.sym}: {q} shares is more than the probe can own; nothing sold")
             self.closes += 1
             try:
@@ -179,7 +181,8 @@ class Probe:
             after = (self.start - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
             rows = [o for o in self.b.orders(self.sym, after) if str(o.get("client_order_id", "")).startswith(self.tag)]
             out["orders"] = [slim(o) for o in rows]
-            out["exposure"] = exposure.report(rows, self.tag, self.now())
+            ex = {k: [(t.replace(tzinfo=NY), q, p) for t, q, p in v] for k, v in self.b.executions(self.sym, after).items()}
+            out["exposure"] = exposure.report(rows, self.tag, self.now(), (), ex)
         out["verdict"] = verdict(a)
         return out
 

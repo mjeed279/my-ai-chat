@@ -5,13 +5,14 @@ completely filled; one leg filling cancels the other; cancelling a leg cancels t
 can be moved with PATCH. Whether the real broker behaves so is the paper experiment E2a
 (trading/bracket_probe.py). Nothing here is evidence about Alpaca."""
 import json
+import random
 import unittest
 from datetime import timedelta
 
 from tests.trading.test_network_faults import FAULTS, Killed, Wire, boom, session
 from tests.trading.test_paper import CFG, Clock, FakeAlpaca, calls, hold, iso, kinds, utc
 from tests.trading import test_network_faults as N
-from trading import bracket_probe, exposure
+from trading import bracket_probe, exposure, race_probe
 from trading.paper import Book
 
 PREFIX = "t"
@@ -355,7 +356,7 @@ class Experiment(unittest.TestCase):
     def probe(self, start=utc(10, 30), symbol="SPY", path=lambda m: 100.0 if m < 29 else (100.7 if m < 62 else 100.5), **kw):
         clock = Clock(start)
         b = BracketAlpaca(clock, N.tape(path), **kw)
-        b.orders_ = []                                               # nobody else in this symbol
+        b.orders_, b.symbol = [], "SPY"                              # nobody else in this symbol
         broker = N.AlpacaPaper("PK-test", "s", http=BracketWire(b), sleep=clock.sleep)
         p = bracket_probe.Probe(broker, symbol, "QQQ", sleep=clock.sleep, now=clock.now)
         p.quote = lambda s: b._last().close
@@ -379,6 +380,25 @@ class Experiment(unittest.TestCase):
                     pass
                 self.assertEqual((held(b), working(b)), (0, (0, 0)))
         self.assertFalse(bracket_probe.verdict({})["supported"])
+
+    def test_races(self):
+        """The second experiment on brokers that behave and on one whose legs both sell."""
+        for kw, fine in (({}, True), ({"move": "part"}, True), ({"move": "refuse"}, True), ({"move": "both"}, False)):
+            with self.subTest(**kw):
+                clock = Clock(utc(10, 30))
+                b = BracketAlpaca(clock, N.tape(lambda m: 100.0 if m < 29 else 100.7), **kw)
+                b.orders_, b.symbol = [], "SPY"
+                p = race_probe.Race(N.AlpacaPaper("PK-test", "s", http=BracketWire(b), sleep=clock.sleep), "SPY", "QQQ", sleep=clock.sleep, now=clock.now, qty=5, rng=random.Random(1))
+                p.quote = lambda s: b._last().close
+                out = p.run(6)
+                self.assertEqual((held(b), working(b)), (0, (0, 0)))
+                self.assertEqual((out["result"]["never_reversed"], out["result"]["net"], out["result"]["position_left"]), (fine, 0, 0))
+                self.assertEqual(out["result"]["brackets_where_stop_and_target_both_sold"] > 0, not fine)
+                self.assertEqual(max(int(o["qty"]) for o in b._all()), 5)
+        with self.assertRaises(RuntimeError):                         # executions missing: no verdict, never a good one
+            race_probe.result(b.orders_, {})
+        with self.assertRaises(SystemExit):
+            race_probe.main(["--out", "x.json"])
 
     def test_refuses_to_start(self):
         with self.assertRaises(bracket_probe.Refused):

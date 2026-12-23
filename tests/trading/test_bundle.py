@@ -4,6 +4,10 @@ Everything runs on the simulated broker. What only Alpaca can answer is asked by
 """
 import io
 import json
+import os
+import subprocess
+import sys
+import tempfile
 import unittest
 import zipfile
 from datetime import date, timedelta
@@ -84,9 +88,9 @@ class LateArrival(unittest.TestCase):
                         r.run(max_minutes=20)
                 else:
                     r.run(max_minutes=20)
-                self.assertEqual(run_journal.open_ids(lines(r), TODAY), {"t-e-202601200959L"})
+                self.assertEqual(run_journal.open_ids(lines(r)), {"t-e-202601200959L"})
                 r2, _, wire2, _ = session(fake=b, clock=clock, data=b.bars)
-                r2.earlier_fn, r2.earlier_read = (lambda day: run_journal.open_ids(lines(r), day)), False
+                r2.earlier_fn, r2.earlier_read = (lambda day: run_journal.open_ids(lines(r))), False
                 r2.run(max_minutes=30)
                 self.assertIn("order_unknown", r2.blocks)
                 self.assertEqual([x for x in wire2.seen if x[1] == "POST"], [])
@@ -104,12 +108,58 @@ class LateArrival(unittest.TestCase):
         self.assertEqual(calls(b, "entry"), [])
 
 
+class NextDay(unittest.TestCase):
+    """An entry lost yesterday, listed today."""
+
+    def test_it_blocks_the_next_day_and_is_adopted_when_it_appears(self):
+        cid = "t-e-202601191459L"
+        for appears in (True, False):
+            with self.subTest(appears):
+                r, b, wire, clock = session(path=hold, start=utc(9, 31))
+                r.earlier_fn, r.earlier_read = (lambda day: {cid}), False
+                r.run(max_minutes=40)
+                self.assertIn("order_unknown", r.blocks)
+                self.assertEqual(calls(b, "entry"), [])          # 10:00 had a signal
+                self.assertEqual(run_journal.open_ids(lines(r)), {cid})      # carried to the run after this one
+                if appears:
+                    b.submit_entry("QQQ", 49, 1, 100.2, cid)
+                    r.run(max_minutes=5)
+                    self.assertNotIn("order_unknown", r.blocks)
+                    live = [o for o in b._all() if o["type"] == "stop" and o["status"] == "new"]
+                    self.assertEqual(sum(int(o["qty"]) for o in live), 49)
+                r.run(max_minutes=400)
+                self.assertIsNone(b.position("QQQ"))
+                self.assertEqual([c[-1] for c in calls(b, "entry")][:1], [cid] if appears else [])
+
+    def test_a_process_killed_while_sending_leaves_its_trace_on_disk(self):
+        """A real process, a real SIGKILL inside the request, the real log file."""
+        code = """
+import os, signal, sys
+from tests.trading import test_paper as P, test_network_faults as N
+from trading import paper
+clock = P.Clock(P.utc(9, 55))
+fake = P.FakeAlpaca(clock, N.tape(P.hold))
+fake.submit_entry = lambda *a: os.kill(os.getpid(), signal.SIGKILL)
+real = paper.Runner
+paper.AlpacaPaper = lambda k, s: fake
+paper.live_bars = lambda s, a, b, k, x: [z for z in fake.bars if a.astimezone(P.ET).replace(tzinfo=None) <= z.ts <= b.astimezone(P.ET).replace(tzinfo=None)]
+paper.Runner = lambda c, b, f, **kw: real({**P.CFG}, b, f, now_fn=clock.now, sleep_fn=clock.sleep, **kw)
+paper.main(["--log", sys.argv[1], "--max-minutes", "20"])
+"""
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GITHUB_")}
+        with tempfile.TemporaryDirectory() as d:
+            p = subprocess.run([sys.executable, "-c", code, os.path.join(d, "log")], env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(p.returncode, -9, p.stderr[-800:])
+            with open(os.path.join(d, "log"), encoding="utf-8") as f:
+                self.assertEqual(run_journal.open_ids(f), {"t-e-202601200959L"})
+
+
 class Journal(unittest.TestCase):
     day = date(2026, 12, 23)
     cid = "myai-noise-e-202612231031L"
 
     def ids(self, *events):
-        return run_journal.open_ids([json.dumps({"t": "x", **e}) for e in events], self.day)
+        return run_journal.open_ids([json.dumps({"t": "x", **e}) for e in events])
 
     def test_outcomes(self):
         sent = {"kind": "entry_sending", "order": self.cid}
@@ -119,8 +169,9 @@ class Journal(unittest.TestCase):
         self.assertEqual(self.ids(sent, {"kind": "entry_error", "order": self.cid, "unknown": True}), {self.cid})
         self.assertEqual(self.ids(sent, {"kind": "entry_error", "order": self.cid, "unknown": True}, {"kind": "order_resolved", "order": self.cid, "outcome": "found"}), set())
         self.assertEqual(self.ids({"kind": "entry_error", "order": self.cid}), {self.cid})             # a log of the old version
-        self.assertEqual(self.ids({"kind": "entry_sending", "order": "myai-noise-e-202612221031L"}), set())     # yesterday's day order is dead
-        self.assertEqual(run_journal.open_ids([json.dumps(sent), '{"kind": "ent'], self.day), {self.cid})       # killed while writing
+        self.assertEqual(self.ids({"kind": "order_carried", "order": self.cid}), {self.cid})
+        self.assertEqual(self.ids({"kind": "entries_blocked", "order": self.cid, "reason": "order_unknown"}), {self.cid})
+        self.assertEqual(run_journal.open_ids([json.dumps(sent), '{"kind": "ent']), {self.cid})       # killed while writing
 
     def github(self, runs, logs, jobs=None):
         def get(url, token):
@@ -148,12 +199,18 @@ class Journal(unittest.TestCase):
         self.assertEqual(self.github([self.run_(1), self.run_(2)], {1: lost, 2: ""})(), {self.cid})
         self.assertEqual(self.github([self.run_(1), self.run_(3, "pending"), self.run_(4, title="flatten")], {1: ""})(), set())
         self.assertEqual(self.github([self.run_(5, "in_progress")], {})("5"), set())                    # ourselves
+        resume = {**self.run_(2, title="resume"), "conclusion": "success"}
+        self.assertEqual(self.github([self.run_(1), resume], {1: lost})(), set())                        # the owner decided
+        self.assertEqual(self.github([self.run_(1), {**resume, "conclusion": "failure"}], {1: lost})(), {self.cid})
+        self.assertEqual(self.github([resume, self.run_(3)], {3: lost})(), {self.cid})                   # lost after the decision
 
     def test_a_run_that_worked_and_left_nothing_is_an_error(self):
         worked = [{"runner_id": 3, "steps": [{"name": "Run the paper session (refuses any non-paper endpoint or key)", "conclusion": "cancelled"}]}]
-        for jobs in (worked, [{"runner_id": 3, "steps": []}]):
+        vanished = [{"runner_id": 3, "steps": [{"name": worked[0]["steps"][0]["name"], "status": "in_progress", "conclusion": None}]}]       # the machine died
+        for jobs in (worked, vanished, [{"runner_id": 3, "steps": []}]):
             with self.assertRaises(RuntimeError):
-                self.github([self.run_(1)], {}, {1: jobs})()
+                self.github([self.run_(1), self.run_(2)], {2: ""}, {1: jobs})()
+            self.assertEqual(self.github([self.run_(1), {**self.run_(2, title="resume"), "conclusion": "success"}], {}, {1: jobs})(), set())
         waited = [{"runner_id": 0, "steps": []}]
         self.assertEqual(self.github([self.run_(1)], {}, {1: waited})(), set())
         with self.assertRaises(RuntimeError):
@@ -226,6 +283,71 @@ class Unprotected(unittest.TestCase):
         r, *_ = session()
         r.measure(final=True)
         self.assertTrue(r.failed)
+
+    def test_history_unreadable_then_a_restart(self):
+        """The bare minute happened while nobody could read. Blind runs block; the first that sees, finds it."""
+        f = P.Faults()
+        b, clock, data = f.held()
+        f.drop_stops(b)
+        clock.t += timedelta(seconds=60)
+        real = b.orders
+
+        def blind(*a):
+            raise BrokerError("503")
+        b.orders = blind
+        for _ in range(2):
+            r = f.again(b, data)
+            r.run(max_minutes=3)
+            self.assertIn("protection_unknown", r.blocks)
+            self.assertIn("book_unreadable", r.blocks)
+            self.assertTrue(r.failed)
+        b.orders = real
+        r = f.again(b, data)
+        r.run(max_minutes=3)
+        self.assertNotIn("protection_unknown", r.blocks)
+        self.assertIn("unprotected_time", r.blocks)
+        self.assertGreater(max(e["no_stop_s"] for e in r.events if e["kind"] == "exposure"), 400)
+
+    def test_executions_that_lag_are_unknown_and_heal(self):
+        r, b, _, _ = session(path=hold)
+        real = b.executions
+        b.executions = lambda *a: {}
+        r.run(max_minutes=10)
+        self.assertIn("protection_unknown", r.blocks)
+        self.assertNotIn("unprotected_time", r.blocks)
+        b.executions = real
+        r.run(max_minutes=3)
+        self.assertNotIn("protection_unknown", r.blocks)
+
+    def entry(self, first, last):
+        """Seven shares in two parts; the leg works only from the last one."""
+        t = lambda s: f"2026-12-22T17:30:{s:09.6f}Z"                  # noqa: E731
+        e = {"id": "1", "client_order_id": "t-e-1", "type": "market", "side": "sell", "qty": "7", "filled_qty": "7", "status": "filled", "submitted_at": t(9), "filled_at": t(last),
+             "legs": [{"id": "2", "client_order_id": "u", "type": "stop", "side": "buy", "qty": "7", "filled_qty": "0", "status": "held", "submitted_at": t(9), "created_at": t(9)}]}
+        ex = {"1": [(exposure.ts(t(first)), -3.0), (exposure.ts(t(last)), -4.0)]}
+        return exposure.report([e], "t", exposure.ts(t(59)), (), ex)
+
+    def test_the_first_part_of_an_entry_is_bare_until_the_last(self):
+        r = self.entry(11.745301, 12.869482)                             # the real trade of 2026-12-22
+        self.assertEqual((r["status"], r["worst_no_stop_s"]), ("ok", 1.124))
+        r = self.entry(11.745301, 19.0)
+        self.assertEqual((r["status"], r["worst_no_stop_s"]), ("breach", 7.255))
+
+    def test_an_entry_that_fills_in_parts_in_the_runner(self):
+        """3 of 49 at once, the rest eight seconds later: the runner sees a complete order and a breach."""
+        r, b, _, clock = session(path=hold)
+        submit = b.submit_entry
+
+        def slow(*a):
+            o = submit(*a)
+            t = clock.now()
+            o["_ex"] = [(t, 3, 100.71), (t + timedelta(seconds=8), 46, 100.71)]
+            o["filled_at"] = o["updated_at"] = P.iso(t + timedelta(seconds=8))
+            return o
+        b.submit_entry = slow
+        r.run(max_minutes=10)
+        self.assertIn("unprotected_time", r.blocks)
+        self.assertEqual([e["no_stop_s"] for e in r.events if e["kind"] == "exposure"], [8.0])
 
     def test_a_normal_exit_is_measured_and_allowed(self):
         r, b, _, _ = session()
@@ -365,6 +487,56 @@ class ExitRaces(unittest.TestCase):
             self.check(r, b, [w], move)
             self.assertTrue(calls(b, "stop_fill"), move)
             self.assertEqual(calls(b, "exit"), [], move)         # no market order beside a working stop
+
+    def test_the_emergency_exit_meets_the_stop(self):
+        """The stop is hit in full or in part at the moment an unsafe exit cancels it."""
+        for part in (49, 20, 1, 0):
+            for how in ("close", "emergency"):
+                with self.subTest(part=part, how=how):
+                    r, b, w, clock = B.run(path=hold, move="rest")
+                    if how == "emergency":
+                        r.control_fn = lambda: (clock.now() < utc(10, 20), "flatten")
+                    real, hit = b.cancel, []
+
+                    def cancel(oid):
+                        o = b.order(oid)
+                        if o["type"] == "stop" and o["status"] in B.LIVE and not hit:
+                            hit.append(oid)
+                            if part:
+                                b._fill(o, part, 100.2)
+                        real(oid)
+                    b.cancel = cancel
+                    r.run(max_minutes=400)
+                    self.assertEqual(len(hit), 1)
+                    self.check(r, b, [w], (part, how))
+                    self.assertEqual(sum(c[2] for c in calls(b, "exit")), 49 - part)      # only what the stop left
+                    self.assertIn("unsafe_exit", r.blocks)
+                    self.assertTrue(r.failed)
+
+    def test_the_emergency_exit_waits_for_a_stop_whose_cancel_is_not_answered(self):
+        """Cancel requested, not confirmed for 25 seconds, then the stop fills after all: no second sale."""
+        r, b, w, clock = B.run(path=hold, move="rest")
+        r.control_fn = lambda: (clock.now() < utc(10, 20), "flatten")
+        real_order, real_cancel, asked = b.order, b.cancel, {}
+
+        def order(oid):
+            o = real_order(oid)
+            if oid in asked and o["status"] == "pending_cancel" and clock.now() >= asked[oid] + timedelta(seconds=25):
+                o["status"] = "new"
+                b._fill(o, 49, 100.2)
+            return o
+
+        def cancel(oid):
+            o = real_order(oid)
+            if o["type"] == "stop" and o["status"] in ("new", "pending_cancel"):
+                asked.setdefault(oid, clock.now())
+                o["status"] = "pending_cancel"
+            elif o["type"] != "limit":
+                real_cancel(oid)
+        b.order, b.cancel = order, cancel
+        r.run(max_minutes=400)
+        self.assertEqual(calls(b, "exit"), [])
+        self.assertIsNone(b.position("QQQ"))
 
     def test_with_the_reply_to_the_move_lost_and_a_restart(self):
         r, b, w, _ = B.run(path=self.crash, move="part")

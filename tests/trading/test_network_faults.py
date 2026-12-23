@@ -76,7 +76,7 @@ class Wire:
                 o = self.b.by_client_id(q["client_order_id"])
                 return (200, o) if o else (404, {"message": "order not found"})
             if u.path == "/v2/account/activities/FILL":
-                return 200, [{"id": f"{k}-{i}", "order_id": k, "symbol": "QQQ", "side": "buy" if n > 0 else "sell", "qty": str(abs(n)), "price": str(px),
+                return 200, [{"id": f"{k}-{i}", "order_id": k, "symbol": getattr(self.b, "symbol", "QQQ"), "side": "buy" if n > 0 else "sell", "qty": str(abs(n)), "price": str(px),
                               "transaction_time": t.replace(tzinfo=ET).isoformat()} for k, rows in self.b.executions("QQQ", q["after"]).items() for i, (t, n, px) in enumerate(rows)]
             if u.path == "/v2/orders" and method == "GET":
                 return 200, self.b.orders("QQQ", q["after"])

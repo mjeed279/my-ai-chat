@@ -136,7 +136,7 @@
       "scale": "training mean and standard deviation after clipping",
       "ridge": "target: the outcome, L2 penalty 10",
       "logistic": "target: top 20% of training trades by the outcome, L2 penalty 10, no calibration (only the order matters)",
-      "training": "2016-2023 trades of the same version, fitted once, frozen for 2024-2026, no refit",
+      "training": "2016-2023 trades of the same version (version B: from 2020-08-17), fitted once, frozen for 2024-2026, no refit",
       "tuning": "none on any period",
       "overlap": "no position crosses a session; the training ends before the judged period"
     },

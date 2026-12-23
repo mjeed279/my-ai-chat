@@ -72,8 +72,9 @@ def drawdown_paths(daily: list[float], years=(1, 5), paths: int = 2000, limits=(
     return out
 
 
-def consistent(values: dict[str, float | None], trades: list, equity: float, tol: float = 2e-6) -> list[str]:
-    """Rebuilds every daily return from the raw trades. Empty when they tell the same story."""
+def consistent(values: dict[str, float | None], trades: list, equity: float, tol: float = 2e-6, compounding: bool = True) -> list[str]:
+    """Rebuilds every daily return from the raw trades. Empty when they tell the same story.
+    ``compounding`` False: every session starts with the same equity."""
     by, bad, eq = {}, [], equity
     for t in trades:
         by[t[0][:10]] = by.get(t[0][:10], 0.0) + t[6]
@@ -84,7 +85,7 @@ def consistent(values: dict[str, float | None], trades: list, equity: float, tol
             continue
         if abs(by.get(d, 0.0) / eq - values[d]) > tol:
             bad.append(f"{d}: trades give {by.get(d, 0.0) / eq:.6f}, record says {values[d]:.6f}")
-        eq *= 1 + values[d]
+        eq *= 1 + values[d] if compounding else 1
     bad += [f"{d}: trades outside the record" for d in sorted(set(by) - set(values))]
     return bad
 
@@ -99,7 +100,7 @@ def profitability(rec: dict, equity: float, n_trials: int) -> dict:
     m, b = ratios(daily, pnl), bootstrap(np.asarray(daily), **BOOT)
     dsr, best = deflated_sharpe(daily, n_trials), without_best(pnl, .01)
     stress, timing, by = rec.get("stressed_costs_x2"), rec.get("timing"), rec.get("recomputed_by")
-    wrong = consistent(values, rec["trades"], equity)
+    wrong = consistent(values, rec["trades"], equity, compounding=rec.get("equity_basis") != "constant")
     claims = {k: rec["main"][k] for k in ("sessions", "trades", "mean_daily_bps", "sharpe", "total_return", "max_drawdown", "profit_factor")
               if rec.get("main", {}).get(k) is not None}
     wrong += [f"{k}: recomputed {m[k]:.5f}, record says {v}" for k, v in claims.items()

@@ -127,6 +127,14 @@ class Gates(unittest.TestCase):
                        lambda r: r["trades"].append(["2031-01-01T10:00:00", "", 1, 1, 1., 1., 5., 0., "x"])):
             self.assertEqual(self.result(change)["profitability"]["gates"]["record_agrees_with_its_trades"]["result"], "fail")
 
+    def test_constant_equity_is_declared_not_guessed(self):
+        def constant(r):
+            for d, v in r["daily_returns"]["values"].items():
+                r["daily_returns"]["values"][d] = sum(t[6] for t in r["trades"] if t[0][:10] == d) / 1e5
+        gate = lambda c: self.result(c)["profitability"]["gates"]["record_agrees_with_its_trades"]["result"]  # noqa: E731
+        self.assertEqual(gate(constant), "fail")
+        self.assertEqual(gate(lambda r: (constant(r), r.update(equity_basis="constant"))), "pass")
+
     def test_numbers_that_are_not_numbers_stop_the_report(self):
         with self.assertRaises(ValueError):
             self.result(lambda r: r["portfolio"].update(daily=[math.nan]))

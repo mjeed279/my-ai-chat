@@ -1,26 +1,33 @@
-name: Batch 2 simulations (research only)
-# Leverage simulator on the proven base trades (trading/leverage40.py). Paper keys, market
-# data only, no orders, never during market hours.
+# Temporary: runs bracket-probe.yml's job from this branch, because GitHub starts by hand only
+# workflows whose file name exists on main. Never merged.
+name: Bracket experiment (paper, one share)
+# E2a of the final plan (room thread plan-16): does Alpaca's paper broker behave as
+# exit_mode "replace" needs? By hand only, only while the market is open. It sends real PAPER
+# orders for one share of a symbol the bot does not trade and closes them itself.
+# Not before the owner has detached the live-account tools from the scheduled task (S0).
 on:
   workflow_dispatch:
     inputs:
-      study:
-        type: choice
-        options: [leverage]
-        default: leverage
+      symbol:
+        description: Symbol, never the bot's own
+        default: SPY
+      confirm:
+        description: Type PAPER to send the orders
+        default: ''
 permissions:
   contents: read
 concurrency:
-  group: confirm
+  group: bracket-probe
   cancel-in-progress: false
 jobs:
-  study:
+  probe:
+    if: inputs.confirm == 'PAPER'
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 10
     env:
       ALPACA_PAPER_KEY_ID: ${{ secrets.ALPACA_PAPER_KEY_ID }}
       ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
-      STUDY: ${{ inputs.study }}
+      SYMBOL: ${{ inputs.symbol }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,29 +35,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Outside market hours
-        run: |
-          pip install -q -r trading/requirements-ml.txt
-          python -c "import sys; from trading.flow import market_busy; sys.exit('market hours: the paper session keeps its quota' if market_busy() else 0)"
-      - name: Download SIP minute bars, one year at a time (not committed)
-        run: |
-          python - <<'PY'
-          import os, subprocess, sys
-          rows = []
-          for y in range(2016, 2024):
-              subprocess.run([sys.executable, "-m", "trading.fetch", "--feed", "sip", "--symbols", "QQQ",
-                              "--start", max("2016-01-04", f"{y}-01-01"), "--end", min("2023-12-29", f"{y}-12-31"), "--out", f"data/{y}"], check=True)
-              rows += open(f"data/{y}/QQQ.csv").read().splitlines()[bool(rows):]
-          os.makedirs("data/cache", exist_ok=True)
-          open("data/cache/QQQ.csv", "w").write("\n".join(rows) + "\n")
-          PY
-      - name: Study
+      - name: Ask the paper broker
         run: |
           set -o pipefail
-          python -m trading.batch2 "$STUDY" --csv data/cache/QQQ.csv --out result.json | tee result.txt
-          { echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          python -m trading.bracket_probe --symbol "$SYMBOL" --send-paper-orders --out bracket.json | tee bracket.txt
+          { echo '```'; cat bracket.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: batch2-${{ inputs.study }}
-          path: result.*
+          name: bracket-probe
+          path: bracket.json
           retention-days: 90

@@ -11,6 +11,10 @@ name: Research study (descriptive, paper data)
 #   forecast = MLForecast and tsfresh vs AR(1), last move and no trade (trading/forecast.py;
 #             a trial, entry in trading/trials.json), in its own environment (pandas < 3).
 #   new     = regime + forecast (no quote calibration needed).
+#   timing  = timing cost 0/1/2/4/6 bps per side on runner-sent fills and signals 0/1/2 min late,
+#             on the confirmation's exact strategy and costs (trading/timing.py). QQQ only; set
+#             start 2016-01-04 for the confirmation years plus 2024-2026. Not a trial: the
+#             strategy is fixed, only the cost assumption moves; the locked verdict is unchanged.
 #   all     = every study above, on one download and one cost calibration.
 on:
   workflow_dispatch:
@@ -18,7 +22,7 @@ on:
       study:
         description: Study to run
         type: choice
-        options: [horizon, execution, ml, regime, forecast, new, all]
+        options: [horizon, execution, ml, regime, forecast, new, timing, all]
         default: horizon
       symbols:
         description: Comma-separated symbols
@@ -95,6 +99,13 @@ jobs:
           rm -rf "$(/tmp/fc/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/tests"
           /tmp/fc/bin/python -m trading.forecast --csv-dir data/cache --symbols "$SYMBOLS" --out forecast.json | tee forecast.txt
           { echo '```'; cat forecast.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Timing cost and decision delay on the confirmed strategy
+        if: inputs.study == 'timing'
+        run: |
+          set -o pipefail
+          pip install -q -r trading/requirements-ml.txt
+          python -m trading.timing --csv data/cache/QQQ.csv --out timing.json | tee timing.txt
+          { echo '```'; cat timing.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:
           name: research-study

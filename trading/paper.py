@@ -542,6 +542,7 @@ class Runner:
         self.cfg, self.broker, self.bars_fn, self.log_fn = cfg, broker, bars_fn, log
         self.control_fn = control_fn or (lambda: (True, "no control source"))
         self.now = now_fn or (lambda: datetime.now(timezone.utc))
+        self.mono = (lambda: now_fn().timestamp()) if now_fn else _time.monotonic     # real time spent, network included
         self.sleep = sleep_fn
         self.sym = cfg["symbol"]
         self.prefix = cfg.get("client_prefix", "myai-paper")
@@ -655,6 +656,7 @@ class Runner:
                 for cid in self.earlier_fn(self._local(self.now()).date()):
                     self.lost.setdefault(cid, self.now())
                     self.log("order_carried", order=cid)     # so that the next run finds it in this log
+                self.log(run_journal.READ)                   # everything before this log is accounted for in it
                 self.earlier_read = True
                 self.unblock("earlier_run_unknown")
             except Exception as e:
@@ -871,7 +873,8 @@ class Runner:
 
     def ensure_protection(self, b: Book, mark: float | None = None) -> bool:
         """One working stop of ours covering exactly the position; replace it if not. If that
-        fails: block entries and liquidate."""
+        fails: block entries and liquidate. True only when such a stop has been seen working;
+        everything else leaves ``exposed`` set, so the next look comes within 5 seconds."""
         if not b.qty:
             return True
         need = abs(b.qty)
@@ -881,13 +884,13 @@ class Runner:
         if b.pending_exit and abs(have - need) >= EPS:
             # An exit of ours is working without a stop behind it. A market order ends by itself; a moved
             # target that filled in part may rest for ever, and nobody else will finish it.
+            self.exposed = True
             if not self._flattening and any(o.get("type") == "limit" for o in b.targets()):
-                self.exposed = True
                 self.flatten("unfinished_exit")
-            return True
+            return False
         if abs(have - need) < EPS:
             self.exposed = any(o.get("status") == "pending_cancel" for o in stops)
-            return True
+            return not self.exposed
         self.exposed = True
         price = b.last_stop if b.last_stop is not None else self.stop_hint
         if price is None:
@@ -896,23 +899,24 @@ class Runner:
         if stops:                            # wrong size: gone for certain before the new one
             if not self.cancel_and_settle(b.exits()):
                 self.log("stop_cancel_pending", note="replacement waits; checked again in seconds")
-                return True
+                return False
             nb = self.safe_book()
             if nb is None or nb.pending_exit or nb.qty * b.qty <= 0:
-                return True                  # changed meanwhile: the next check decides
+                return False                 # changed meanwhile: the next check decides
             b, need = nb, abs(nb.qty)
         cid = f"{self.prefix}-s-{b.key or 'none'}-{b.n_stops}"
         try:
             o = self.broker.submit_stop(self.sym, need, side, price, cid)
-            st = self.broker.order(o["id"]).get("status")
-            if st not in WORKING:
-                raise RuntimeError(f"stop order {st}")
+            got = self.broker.order(o["id"])
+            st = got.get("status")
+            if st not in WORKING or st == "pending_cancel" or abs(_num(got.get("qty"), "stop qty") - _filled(got) - need) > EPS:
+                raise RuntimeError(f"stop order {st}, qty {got.get('qty')}, filled {got.get('filled_qty')}, needed {need:g}")
             self.log("protection_restored", qty=need, stop=round(price, 2), had=have, order=cid)
             self.exposed = False
             return True
         except RuntimeError as e:
-            if is_duplicate(e):              # another process restored it with the same id
-                return True
+            if is_duplicate(e):              # another process restored it with the same id: looked at in seconds
+                return False
             self.failed = True
             self.log("protection_failed", error=str(e)[:160], qty=need)
             self.block("protection_failed")
@@ -925,21 +929,21 @@ class Runner:
     def _wait(self, order_id: str, done=FINAL, seconds: float = 20, part: float | None = None) -> dict:
         """Poll an order until it is final: every 0.25 s for 3 s (a cancelled stop leaves the
         position bare until we see it), then every second. ``part``: once it has filled in part, wait
-        only this much longer, polling fast."""
-        cur, waited = {}, 0.0
-        whole = seconds
+        only this much longer, polling fast. Time spent in requests counts; a request that is already
+        under way when the time is up can still overrun it (4 s an attempt, three attempts)."""
+        cur, t0, whole = {}, self.mono(), seconds
         while True:
             try:
                 cur = self.broker.order(order_id)
             except RuntimeError:
                 pass
+            waited = self.mono() - t0
             if cur.get("status") in done or waited >= seconds:
                 return cur
             if part is not None and seconds == whole and cur.get("status") == "partially_filled":
                 seconds = min(whole, waited + part)
             step = 0.25 if waited < 3 or part is not None else 1.0
-            self.sleep(step)
-            waited += step
+            self.sleep(min(step, max(0.05, seconds - waited)))
 
     def cancel_and_settle(self, orders: list, seconds: float = 10) -> bool:
         """Cancel and see each order reach a final state. False when any is still unresolved."""
@@ -1074,8 +1078,10 @@ class Runner:
         return b.qty != 0 and abs(sum(_num(o.get("qty") or 0, "stop qty") - _filled(o) for o in stops) - abs(b.qty)) < EPS
 
     def exit_by_replace(self, b: Book, p: dict | None, pad: float, why: str) -> dict | None:
-        """Close by moving the bracket's target through the market. The stop is not touched, so a
-        lost answer, a refusal or the end of this process leaves the position protected."""
+        """Close by moving the bracket's target through the market. Until it begins to fill the stop is
+        not touched, so a lost answer, a refusal or the end of this process leaves the position
+        protected. At the first partial fill Alpaca cancels the stop: if this process ends then, the
+        rest has only the resting exit until the next run. That is why ``replace`` is not approved."""
         side, ref = (1 if b.qty > 0 else -1), self.mark(p)
         if not is_price(ref):
             return None
@@ -1423,6 +1429,44 @@ def broker_check(broker: AlpacaPaper, symbol: str, price: float, log=print, slee
     return ok
 
 
+def settle_with_broker(r: Runner) -> bool:
+    """The owner's ``resume``: every unknown entry is looked up at the broker before it may be forgotten.
+    Found: the book counts it. Not found and its day is over: a day order can no longer arrive, so it
+    is closed. Not found today, or the broker cannot be read: nothing is forgotten."""
+    today, note = r._local(r.now()).date(), None
+    try:
+        ids = r.earlier_fn(today) if r.earlier_fn else set()
+    except run_journal.Broken as e:                # logs are missing: the broker's own state must be clean
+        ids, note = e.known, str(e)
+    except Exception as e:
+        r.log("journal_unreadable", error=f"{type(e).__name__}: {e}"[:160])
+        return False
+    try:
+        b = r.book()
+        qty, _ = r.broker_qty()
+        clean = b.qty == 0 and not b.open_ours and qty == 0
+        if note and not clean:
+            r.log("journal_unreadable", error=note, note="and the broker still shows a position or an order of ours")
+            return False
+        left = set()
+        for cid in sorted(ids):
+            o = r.broker.by_client_id(cid)
+            if o is not None:
+                r.log("order_resolved", order=cid, outcome="found", status=o.get("status"))
+            elif cid.split("-e-")[-1][:8] < f"{today:%Y%m%d}" and r.exit_mode == "cancel":
+                r.log("order_closed", order=cid, note="not at the broker and its day is over; closed by the owner's resume")
+            else:
+                left.add(cid)
+                r.log("order_carried", order=cid)
+    except RuntimeError as e:
+        r.log("journal_unreadable", error=str(e)[:160])
+        return False
+    if note:
+        r.log("journal_reset", note=note)
+    r.log(run_journal.READ)
+    return not left
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=os.path.join(os.path.dirname(__file__), "paper.json"))
@@ -1432,6 +1476,8 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     with open(a.config, encoding="utf-8") as f:
         cfg = json.load(f)
+    if cfg.get("exit_mode", "cancel") != "cancel":
+        raise SystemExit("exit_mode replace has no approval of its own yet (room thread plan-16)")
     key, secret = os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", "")
     broker = AlpacaPaper(key, secret)          # refuses anything but paper, before any request
     out = open(a.log, "a", encoding="utf-8")
@@ -1467,7 +1513,9 @@ def main(argv=None) -> int:
             r.log("manual_flatten")
             code = 0 if r.close_out("manual_emergency", r.now() + timedelta(minutes=5)) else 1
         elif a.action == "resume":
-            r.log("resume", note="entries allowed again if enabled is true on main")
+            code = 0 if settle_with_broker(r) else 1
+            r.log("resume", note="entries allowed again if enabled is true on main" if not code
+                  else "unknown entries remain: they go on blocking")
         else:
             r.run(a.max_minutes)
             code = 1 if r.failed else 0

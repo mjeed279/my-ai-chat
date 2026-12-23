@@ -1,0 +1,1251 @@
+{
+ "what": "Alternative exit, asked of the paper broker before proposing it: move the position's own STOP to the price (PATCH stop_price), 5 SPY a round, 2026-12-23. Not part of the package.",
+ "run": "51377405454",
+ "answers": [
+  "14 of 14 accepted and filled, also with the stop 5 cents above the last IEX trade",
+  "7 of them filled in parts and went on by themselves: one order, so nothing else is cancelled",
+  "in 2 of 2 replaced stops looked up by id, replaced_at of the old one equals submitted_at of the new one to the microsecond: no gap",
+  "seconds from the request to the last fill: median 1.9; 11 within 4 s; three waited 11.4, 27.3 and 28.0 s for the price to touch, protected meanwhile"
+ ],
+ "warning": "The exposure figures inside this file (1.6 to 4.7 s) are wrong: the order list no longer shows a replaced stop, only its successor. A measurement for this exit must look the old order up by id.",
+ "data": {
+  "rows": [
+   {
+    "i": 0,
+    "offset": -0.01,
+    "before": "new",
+    "http": 200,
+    "status": "filled",
+    "filled": "5",
+    "answer_s": 0.151,
+    "new_id": "a93d7de7-8fe7-47bf-a509-628540b80801",
+    "old": "replaced",
+    "done_s": 3.71
+   },
+   {
+    "i": 1,
+    "offset": -0.02,
+    "before": "new",
+    "http": 200,
+    "status": "filled",
+    "filled": "5",
+    "answer_s": 0.17,
+    "new_id": "9bd942e2-d2e8-4020-875d-c0a6b863c6ec",
+    "old": "replaced",
+    "done_s": 2.03
+   },
+   {
+    "i": 2,
+    "offset": 0.05,
+    "before": "new",
+    "http": 200,
+    "status": "filled",
+    "filled": "5",
+    "answer_s": 0.155,
+    "new_id": "3e59cfe7-1cee-4897-8124-1a146638b8d4",
+    "old": "replaced",
+    "done_s": 28.01
+   },
+   {
+    "i": 3,
+    "offset": -0.01,
+    "before": "new",
+    "http": 200,
+    "status": "filled",
+    "filled": "5",
+    "answer_s": 0.167,
+    "new_id": "20df2186-b2c1-4856-aa3a-f4cbec7bd56c",
+    "old": "replaced",
+    "done_s": 27.32
+   },
+   {
+    "i": 4,
+    "offset": -0.02,
+    "before": "new",
+    "http": 200,
+    "status": "filled",
+    "filled": "5",
+    "answer_s": 0.155,
+    "new_id": "e90dba73-a3de-4139-b156-d30712afda26",
+    "old": "replaced",
+    "done_s": 1.74
+   },
+   {
+    "i": 5,
+    "offset": 0.05,
+    "before": "new",
+    "http": 200,
+    "status": "filled",
+    "filled": "5",
+    "answer_s": 0.154,
+    "new_id": "4a74ec93-35e4-486f-af0f-0cb6232d0d1c",
+    "old": "replaced",
+    "done_s": 1.39
+   },
+   {
+    "i": 6,
+    "offset": -0.01,
+    "before": "new",
+    "http": 200,
+    "status": "filled",
+    "filled": "5",
+    "answer_s": 0.196,
+    "new_id": "7d695f0b-6d78-4828-8a27-555b7f70b824",
+    "old": "replaced",
+    "done_s": 0.56
+   },
+   {
+    "i": 7,
+    "offset": -0.02,
+    "before": "new",
+    "http": 200,
+    "status": "filled",
+    "filled": "5",
+    "answer_s": 0.186,
+    "new_id": "7920bb29-b2e2-4c70-929e-1f31e68e60b9",
+    "old": "replaced",
+    "done_s": 0.5
+   },
+   {
+    "i": 8,
+    "offset": 0.05,
+    "before": "new",
+    "http": 200,
+    "status": "filled",
+    "filled": "5",
+    "answer_s": 0.155,
+    "new_id": "235cc022-a1a0-425c-b2cc-5b1809ccf5ee",
+    "old": "replaced",
+    "done_s": 0.7
+   },
+   {
+    "i": 9,
+    "offset": -0.01,
+    "before": "new",
+    "http": 200,
+    "status": "filled",
+    "filled": "5",
+    "answer_s": 0.174,
+    "new_id": "402e5da2-f317-40ce-b176-5762be787a81",
+    "old": "replaced",
+    "done_s": 0.63
+   },
+   {
+    "i": 10,
+    "offset": -0.02,
+    "before": "new",
+    "http": 200,
+    "status": "filled",
+    "filled": "5",
+    "answer_s": 0.434,
+    "new_id": "b489c5ae-2c10-4aee-a474-8dd717f39b16",
+    "old": "replaced",
+    "done_s": 2.58
+   },
+   {
+    "i": 11,
+    "offset": 0.05,
+    "before": "new",
+    "http": 200,
+    "status": "filled",
+    "filled": "5",
+    "answer_s": 0.336,
+    "new_id": "7a80004d-1bc3-48d1-a596-a11d062206e4",
+    "old": "replaced",
+    "done_s": 1.02
+   },
+   {
+    "i": 12,
+    "offset": -0.01,
+    "before": "new",
+    "http": 200,
+    "status": "filled",
+    "filled": "5",
+    "answer_s": 0.177,
+    "new_id": "754101a1-2228-44e8-8936-05e10c1c7683",
+    "old": "replaced",
+    "done_s": 11.41
+   },
+   {
+    "i": 13,
+    "offset": -0.02,
+    "before": "new",
+    "http": 200,
+    "status": "filled",
+    "filled": "5",
+    "answer_s": 0.146,
+    "new_id": "ba9096c8-3f8d-4fc6-841b-abb0e3022634",
+    "old": "replaced",
+    "done_s": 2.29
+   }
+  ],
+  "result": {
+   "net": 0.0,
+   "lowest_position": 0.0,
+   "never_reversed": true,
+   "stops_filled": 14,
+   "targets_filled": 0,
+   "orders_filled_in_parts": {
+    "entry": 5,
+    "stop": 7,
+    "limit": 0,
+    "market": 0
+   },
+   "brackets_where_stop_and_target_both_sold": 0
+  },
+  "orders": [
+   {
+    "id": "269b9e0c-735e-4785-915e-ae4c4e8c7a94",
+    "client_order_id": "myai-probe-20261223160742-e-1",
+    "type": "market",
+    "side": "buy",
+    "status": "filled",
+    "qty": "5",
+    "filled_qty": "5",
+    "filled_avg_price": "729.162",
+    "limit_price": null,
+    "stop_price": null,
+    "time_in_force": "day",
+    "order_class": "oto",
+    "created_at": "2026-12-23T16:07:43.3082Z",
+    "submitted_at": "2026-12-23T16:07:43.313809Z",
+    "filled_at": "2026-12-23T16:07:45.38595Z",
+    "canceled_at": null,
+    "replaced_at": null,
+    "replaced_by": null,
+    "replaces": null,
+    "legs": [
+     {
+      "id": "a93d7de7-8fe7-47bf-a509-628540b80801",
+      "client_order_id": "myai-probe-20261223160742-x-1",
+      "type": "stop",
+      "side": "sell",
+      "status": "filled",
+      "qty": "5",
+      "filled_qty": "5",
+      "filled_avg_price": "729.102",
+      "limit_price": null,
+      "stop_price": "729.13",
+      "time_in_force": "day",
+      "order_class": "oto",
+      "created_at": "2026-12-23T16:07:47.438272Z",
+      "submitted_at": "2026-12-23T16:07:47.459126Z",
+      "filled_at": "2026-12-23T16:07:51.000588Z",
+      "canceled_at": null,
+      "replaced_at": null,
+      "replaced_by": null,
+      "replaces": "637cde2c-66a2-430f-b2e9-6d59d619692c",
+      "legs": []
+     }
+    ]
+   },
+   {
+    "id": "3d7a65d9-71c4-4219-a77f-0bb3713b25a2",
+    "client_order_id": "myai-probe-20261223160742-e-2",
+    "type": "market",
+    "side": "buy",
+    "status": "filled",
+    "qty": "5",
+    "filled_qty": "5",
+    "filled_avg_price": "729.16",
+    "limit_price": null,
+    "stop_price": null,
+    "time_in_force": "day",
+    "order_class": "oto",
+    "created_at": "2026-12-23T16:07:55.144688Z",
+    "submitted_at": "2026-12-23T16:07:55.150226Z",
+    "filled_at": "2026-12-23T16:07:56.057861Z",
+    "canceled_at": null,
+    "replaced_at": null,
+    "replaced_by": null,
+    "replaces": null,
+    "legs": [
+     {
+      "id": "9bd942e2-d2e8-4020-875d-c0a6b863c6ec",
+      "client_order_id": "myai-probe-20261223160742-x-2",
+      "type": "stop",
+      "side": "sell",
+      "status": "filled",
+      "qty": "5",
+      "filled_qty": "5",
+      "filled_avg_price": "729.1",
+      "limit_price": null,
+      "stop_price": "729.12",
+      "time_in_force": "day",
+      "order_class": "oto",
+      "created_at": "2026-12-23T16:07:57.797174Z",
+      "submitted_at": "2026-12-23T16:07:57.802874Z",
+      "filled_at": "2026-12-23T16:07:59.656831Z",
+      "canceled_at": null,
+      "replaced_at": null,
+      "replaced_by": null,
+      "replaces": "d650358c-0ffd-4589-a7de-e6776e0d0572",
+      "legs": []
+     }
+    ]
+   },
+   {
+    "id": "3e1227eb-01bd-419e-8ee2-b5422b778f37",
+    "client_order_id": "myai-probe-20261223160742-e-3",
+    "type": "market",
+    "side": "buy",
+    "status": "filled",
+    "qty": "5",
+    "filled_qty": "5",
+    "filled_avg_price": "729.18",
+    "limit_price": null,
+    "stop_price": null,
+    "time_in_force": "day",
+    "order_class": "oto",
+    "created_at": "2026-12-23T16:08:04.218515Z",
+    "submitted_at": "2026-12-23T16:08:04.222894Z",
+    "filled_at": "2026-12-23T16:08:05.443516Z",
+    "canceled_at": null,
+    "replaced_at": null,
+    "replaced_by": null,
+    "replaces": null,
+    "legs": [
+     {
+      "id": "3e59cfe7-1cee-4897-8124-1a146638b8d4",
+      "client_order_id": "myai-probe-20261223160742-x-3",
+      "type": "stop",
+      "side": "sell",
+      "status": "filled",
+      "qty": "5",
+      "filled_qty": "5",
+      "filled_avg_price": "729.18",
+      "limit_price": null,
+      "stop_price": "729.24",
+      "time_in_force": "day",
+      "order_class": "oto",
+      "created_at": "2026-12-23T16:08:07.495954Z",
+      "submitted_at": "2026-12-23T16:08:07.527221Z",
+      "filled_at": "2026-12-23T16:08:35.354857Z",
+      "canceled_at": null,
+      "replaced_at": null,
+      "replaced_by": null,
+      "replaces": "203cedfd-814d-4361-8d6c-b7cbe5027dea",
+      "legs": []
+     }
+    ]
+   },
+   {
+    "id": "b8b4ad67-35df-460a-8fd5-2a3fa5b8a6b6",
+    "client_order_id": "myai-probe-20261223160742-e-4",
+    "type": "market",
+    "side": "buy",
+    "status": "filled",
+    "qty": "5",
+    "filled_qty": "5",
+    "filled_avg_price": "729.19",
+    "limit_price": null,
+    "stop_price": null,
+    "time_in_force": "day",
+    "order_class": "oto",
+    "created_at": "2026-12-23T16:08:39.910374Z",
+    "submitted_at": "2026-12-23T16:08:39.914611Z",
+    "filled_at": "2026-12-23T16:08:40.414568Z",
+    "canceled_at": null,
+    "replaced_at": null,
+    "replaced_by": null,
+    "replaces": null,
+    "legs": [
+     {
+      "id": "20df2186-b2c1-4856-aa3a-f4cbec7bd56c",
+      "client_order_id": "myai-probe-20261223160742-x-4",
+      "type": "stop",
+      "side": "sell",
+      "status": "filled",
+      "qty": "5",
+      "filled_qty": "5",
+      "filled_avg_price": "729.184",
+      "limit_price": null,
+      "stop_price": "729.17",
+      "time_in_force": "day",
+      "order_class": "oto",
+      "created_at": "2026-12-23T16:08:42.079898Z",
+      "submitted_at": "2026-12-23T16:08:42.085127Z",
+      "filled_at": "2026-12-23T16:09:09.232054Z",
+      "canceled_at": null,
+      "replaced_at": null,
+      "replaced_by": null,
+      "replaces": "a761dbdf-339e-41ca-8887-cccb0e2a5e45",
+      "legs": []
+     }
+    ]
+   },
+   {
+    "id": "3955833d-749d-4df0-aec4-dab146d0872d",
+    "client_order_id": "myai-probe-20261223160742-e-5",
+    "type": "market",
+    "side": "buy",
+    "status": "filled",
+    "qty": "5",
+    "filled_qty": "5",
+    "filled_avg_price": "729.178",
+    "limit_price": null,
+    "stop_price": null,
+    "time_in_force": "day",
+    "order_class": "oto",
+    "created_at": "2026-12-23T16:09:13.440477Z",
+    "submitted_at": "2026-12-23T16:09:13.445074Z",
+    "filled_at": "2026-12-23T16:09:14.843042Z",
+    "canceled_at": null,
+    "replaced_at": null,
+    "replaced_by": null,
+    "replaces": null,
+    "legs": [
+     {
+      "id": "e90dba73-a3de-4139-b156-d30712afda26",
+      "client_order_id": "myai-probe-20261223160742-x-5",
+      "type": "stop",
+      "side": "sell",
+      "status": "filled",
+      "qty": "5",
+      "filled_qty": "5",
+      "filled_avg_price": "729.172",
+      "limit_price": null,
+      "stop_price": "729.19",
+      "time_in_force": "day",
+      "order_class": "oto",
+      "created_at": "2026-12-23T16:09:16.527805Z",
+      "submitted_at": "2026-12-23T16:09:16.537191Z",
+      "filled_at": "2026-12-23T16:09:18.113786Z",
+      "canceled_at": null,
+      "replaced_at": null,
+      "replaced_by": null,
+      "replaces": "d0ee0e67-15fa-43f2-ac23-f6987a657552",
+      "legs": []
+     }
+    ]
+   },
+   {
+    "id": "6f69f558-0ea5-4b4a-84ed-f7c798163e45",
+    "client_order_id": "myai-probe-20261223160742-e-6",
+    "type": "market",
+    "side": "buy",
+    "status": "filled",
+    "qty": "5",
+    "filled_qty": "5",
+    "filled_avg_price": "729.152",
+    "limit_price": null,
+    "stop_price": null,
+    "time_in_force": "day",
+    "order_class": "oto",
+    "created_at": "2026-12-23T16:09:22.61897Z",
+    "submitted_at": "2026-12-23T16:09:22.624046Z",
+    "filled_at": "2026-12-23T16:09:23.807042Z",
+    "canceled_at": null,
+    "replaced_at": null,
+    "replaced_by": null,
+    "replaces": null,
+    "legs": [
+     {
+      "id": "4a74ec93-35e4-486f-af0f-0cb6232d0d1c",
+      "client_order_id": "myai-probe-20261223160742-x-6",
+      "type": "stop",
+      "side": "sell",
+      "status": "filled",
+      "qty": "5",
+      "filled_qty": "5",
+      "filled_avg_price": "729.202",
+      "limit_price": null,
+      "stop_price": "729.26",
+      "time_in_force": "day",
+      "order_class": "oto",
+      "created_at": "2026-12-23T16:09:25.648127Z",
+      "submitted_at": "2026-12-23T16:09:25.661315Z",
+      "filled_at": "2026-12-23T16:09:26.883769Z",
+      "canceled_at": null,
+      "replaced_at": null,
+      "replaced_by": null,
+      "replaces": "ab48d756-1257-4182-b5eb-b5fb70144dc5",
+      "legs": []
+     }
+    ]
+   },
+   {
+    "id": "b75f76a2-58ca-49ba-aa6f-c61a8eb8f736",
+    "client_order_id": "myai-probe-20261223160742-e-7",
+    "type": "market",
+    "side": "buy",
+    "status": "filled",
+    "qty": "5",
+    "filled_qty": "5",
+    "filled_avg_price": "729.23",
+    "limit_price": null,
+    "stop_price": null,
+    "time_in_force": "day",
+    "order_class": "oto",
+    "created_at": "2026-12-23T16:09:31.355809Z",
+    "submitted_at": "2026-12-23T16:09:31.360319Z",
+    "filled_at": "2026-12-23T16:09:31.584236Z",
+    "canceled_at": null,
+    "replaced_at": null,
+    "replaced_by": null,
+    "replaces": null,
+    "legs": [
+     {
+      "id": "7d695f0b-6d78-4828-8a27-555b7f70b824",
+      "client_order_id": "myai-probe-20261223160742-x-7",
+      "type": "stop",
+      "side": "sell",
+      "status": "filled",
+      "qty": "5",
+      "filled_qty": "5",
+      "filled_avg_price": "729.22",
+      "limit_price": null,
+      "stop_price": "729.22",
+      "time_in_force": "day",
+      "order_class": "oto",
+      "created_at": "2026-12-23T16:09:33.577618Z",
+      "submitted_at": "2026-12-23T16:09:33.582889Z",
+      "filled_at": "2026-12-23T16:09:33.941566Z",
+      "canceled_at": null,
+      "replaced_at": null,
+      "replaced_by": null,
+      "replaces": "d37ac70f-1685-48ad-9411-bba31d7bf866",
+      "legs": []
+     }
+    ]
+   },
+   {
+    "id": "dba39620-5314-435a-8878-f57db3b3469e",
+    "client_order_id": "myai-probe-20261223160742-e-8",
+    "type": "market",
+    "side": "buy",
+    "status": "filled",
+    "qty": "5",
+    "filled_qty": "5",
+    "filled_avg_price": "729.24",
+    "limit_price": null,
+    "stop_price": null,
+    "time_in_force": "day",
+    "order_class": "oto",
+    "created_at": "2026-12-23T16:09:38.428993Z",
+    "submitted_at": "2026-12-23T16:09:38.433405Z",
+    "filled_at": "2026-12-23T16:09:38.721658Z",
+    "canceled_at": null,
+    "replaced_at": null,
+    "replaced_by": null,
+    "replaces": null,
+    "legs": [
+     {
+      "id": "7920bb29-b2e2-4c70-929e-1f31e68e60b9",
+      "client_order_id": "myai-probe-20261223160742-x-8",
+      "type": "stop",
+      "side": "sell",
+      "status": "filled",
+      "qty": "5",
+      "filled_qty": "5",
+      "filled_avg_price": "729.21",
+      "limit_price": null,
+      "stop_price": "729.22",
+      "time_in_force": "day",
+      "order_class": "oto",
+      "created_at": "2026-12-23T16:09:40.609709Z",
+      "submitted_at": "2026-12-23T16:09:40.6148Z",
+      "filled_at": "2026-12-23T16:09:40.920923Z",
+      "canceled_at": null,
+      "replaced_at": null,
+      "replaced_by": null,
+      "replaces": "a537b8c7-78ca-4317-b79d-0c5c5ff3c792",
+      "legs": []
+     }
+    ]
+   },
+   {
+    "id": "669440b8-b0a5-4590-94c5-e7c0cd5ec580",
+    "client_order_id": "myai-probe-20261223160742-e-9",
+    "type": "market",
+    "side": "buy",
+    "status": "filled",
+    "qty": "5",
+    "filled_qty": "5",
+    "filled_avg_price": "729.19",
+    "limit_price": null,
+    "stop_price": null,
+    "time_in_force": "day",
+    "order_class": "oto",
+    "created_at": "2026-12-23T16:09:45.461464Z",
+    "submitted_at": "2026-12-23T16:09:45.483928Z",
+    "filled_at": "2026-12-23T16:09:46.047678Z",
+    "canceled_at": null,
+    "replaced_at": null,
+    "replaced_by": null,
+    "replaces": null,
+    "legs": [
+     {
+      "id": "235cc022-a1a0-425c-b2cc-5b1809ccf5ee",
+      "client_order_id": "myai-probe-20261223160742-x-9",
+      "type": "stop",
+      "side": "sell",
+      "status": "filled",
+      "qty": "5",
+      "filled_qty": "5",
+      "filled_avg_price": "729.19",
+      "limit_price": null,
+      "stop_price": "729.27",
+      "time_in_force": "day",
+      "order_class": "oto",
+      "created_at": "2026-12-23T16:09:47.678694Z",
+      "submitted_at": "2026-12-23T16:09:47.684164Z",
+      "filled_at": "2026-12-23T16:09:48.228603Z",
+      "canceled_at": null,
+      "replaced_at": null,
+      "replaced_by": null,
+      "replaces": "bca3d893-3785-4d7f-be24-2394f67668f0",
+      "legs": []
+     }
+    ]
+   },
+   {
+    "id": "8d293bd0-b47f-40b0-8157-d74eb403da08",
+    "client_order_id": "myai-probe-20261223160742-e-10",
+    "type": "market",
+    "side": "buy",
+    "status": "filled",
+    "qty": "5",
+    "filled_qty": "5",
+    "filled_avg_price": "729.2",
+    "limit_price": null,
+    "stop_price": null,
+    "time_in_force": "day",
+    "order_class": "oto",
+    "created_at": "2026-12-23T16:09:52.557173Z",
+    "submitted_at": "2026-12-23T16:09:52.561739Z",
+    "filled_at": "2026-12-23T16:09:53.252098Z",
+    "canceled_at": null,
+    "replaced_at": null,
+    "replaced_by": null,
+    "replaces": null,
+    "legs": [
+     {
+      "id": "402e5da2-f317-40ce-b176-5762be787a81",
+      "client_order_id": "myai-probe-20261223160742-x-10",
+      "type": "stop",
+      "side": "sell",
+      "status": "filled",
+      "qty": "5",
+      "filled_qty": "5",
+      "filled_avg_price": "729.12",
+      "limit_price": null,
+      "stop_price": "729.18",
+      "time_in_force": "day",
+      "order_class": "oto",
+      "created_at": "2026-12-23T16:09:55.4316Z",
+      "submitted_at": "2026-12-23T16:09:55.436818Z",
+      "filled_at": "2026-12-23T16:09:55.890189Z",
+      "canceled_at": null,
+      "replaced_at": null,
+      "replaced_by": null,
+      "replaces": "aeab2034-fab9-484d-82d5-d3cb6da2578e",
+      "legs": []
+     }
+    ]
+   },
+   {
+    "id": "6547324e-a0e0-477e-aa4e-53e093a22ffb",
+    "client_order_id": "myai-probe-20261223160742-e-11",
+    "type": "market",
+    "side": "buy",
+    "status": "filled",
+    "qty": "5",
+    "filled_qty": "5",
+    "filled_avg_price": "729.23",
+    "limit_price": null,
+    "stop_price": null,
+    "time_in_force": "day",
+    "order_class": "oto",
+    "created_at": "2026-12-23T16:10:00.439331Z",
+    "submitted_at": "2026-12-23T16:10:00.444707Z",
+    "filled_at": "2026-12-23T16:10:01.1268Z",
+    "canceled_at": null,
+    "replaced_at": null,
+    "replaced_by": null,
+    "replaces": null,
+    "legs": [
+     {
+      "id": "b489c5ae-2c10-4aee-a474-8dd717f39b16",
+      "client_order_id": "myai-probe-20261223160742-x-11",
+      "type": "stop",
+      "side": "sell",
+      "status": "filled",
+      "qty": "5",
+      "filled_qty": "5",
+      "filled_avg_price": "729.158",
+      "limit_price": null,
+      "stop_price": "729.17",
+      "time_in_force": "day",
+      "order_class": "oto",
+      "created_at": "2026-12-23T16:10:03.659378Z",
+      "submitted_at": "2026-12-23T16:10:03.664673Z",
+      "filled_at": "2026-12-23T16:10:05.803067Z",
+      "canceled_at": null,
+      "replaced_at": null,
+      "replaced_by": null,
+      "replaces": "dd9d67ce-72ec-4808-8e18-75037c145128",
+      "legs": []
+     }
+    ]
+   },
+   {
+    "id": "5c7c613d-345a-45a3-a562-3ffbf811bacd",
+    "client_order_id": "myai-probe-20261223160742-e-12",
+    "type": "market",
+    "side": "buy",
+    "status": "filled",
+    "qty": "5",
+    "filled_qty": "5",
+    "filled_avg_price": "729.096",
+    "limit_price": null,
+    "stop_price": null,
+    "time_in_force": "day",
+    "order_class": "oto",
+    "created_at": "2026-12-23T16:10:11.598509Z",
+    "submitted_at": "2026-12-23T16:10:11.611333Z",
+    "filled_at": "2026-12-23T16:10:14.859823Z",
+    "canceled_at": null,
+    "replaced_at": null,
+    "replaced_by": null,
+    "replaces": null,
+    "legs": [
+     {
+      "id": "7a80004d-1bc3-48d1-a596-a11d062206e4",
+      "client_order_id": "myai-probe-20261223160742-x-12",
+      "type": "stop",
+      "side": "sell",
+      "status": "filled",
+      "qty": "5",
+      "filled_qty": "5",
+      "filled_avg_price": "729.08",
+      "limit_price": null,
+      "stop_price": "729.24",
+      "time_in_force": "day",
+      "order_class": "oto",
+      "created_at": "2026-12-23T16:10:17.142137Z",
+      "submitted_at": "2026-12-23T16:10:17.148425Z",
+      "filled_at": "2026-12-23T16:10:17.829916Z",
+      "canceled_at": null,
+      "replaced_at": null,
+      "replaced_by": null,
+      "replaces": "810abf98-20b2-41b2-a1c1-a6af115e050e",
+      "legs": []
+     }
+    ]
+   },
+   {
+    "id": "ca1e340e-5c7d-4f45-bdb8-330020bdcf0b",
+    "client_order_id": "myai-probe-20261223160742-e-13",
+    "type": "market",
+    "side": "buy",
+    "status": "filled",
+    "qty": "5",
+    "filled_qty": "5",
+    "filled_avg_price": "729.2",
+    "limit_price": null,
+    "stop_price": null,
+    "time_in_force": "day",
+    "order_class": "oto",
+    "created_at": "2026-12-23T16:10:22.156054Z",
+    "submitted_at": "2026-12-23T16:10:22.161542Z",
+    "filled_at": "2026-12-23T16:10:22.464559Z",
+    "canceled_at": null,
+    "replaced_at": null,
+    "replaced_by": null,
+    "replaces": null,
+    "legs": [
+     {
+      "id": "754101a1-2228-44e8-8936-05e10c1c7683",
+      "client_order_id": "myai-probe-20261223160742-x-13",
+      "type": "stop",
+      "side": "sell",
+      "status": "filled",
+      "qty": "5",
+      "filled_qty": "5",
+      "filled_avg_price": "729.17",
+      "limit_price": null,
+      "stop_price": "729.18",
+      "time_in_force": "day",
+      "order_class": "oto",
+      "created_at": "2026-12-23T16:10:24.72037Z",
+      "submitted_at": "2026-12-23T16:10:24.725805Z",
+      "filled_at": "2026-12-23T16:10:35.954095Z",
+      "canceled_at": null,
+      "replaced_at": null,
+      "replaced_by": null,
+      "replaces": "94004250-7c39-471c-91fe-12a1e1b43f4b",
+      "legs": []
+     }
+    ]
+   },
+   {
+    "id": "d28c4959-d2ba-46e5-b40a-bb04dcbb9345",
+    "client_order_id": "myai-probe-20261223160742-e-14",
+    "type": "market",
+    "side": "buy",
+    "status": "filled",
+    "qty": "5",
+    "filled_qty": "5",
+    "filled_avg_price": "729.198",
+    "limit_price": null,
+    "stop_price": null,
+    "time_in_force": "day",
+    "order_class": "oto",
+    "created_at": "2026-12-23T16:10:40.474302Z",
+    "submitted_at": "2026-12-23T16:10:40.479332Z",
+    "filled_at": "2026-12-23T16:10:41.736438Z",
+    "canceled_at": null,
+    "replaced_at": null,
+    "replaced_by": null,
+    "replaces": null,
+    "legs": [
+     {
+      "id": "ba9096c8-3f8d-4fc6-841b-abb0e3022634",
+      "client_order_id": "myai-probe-20261223160742-x-14",
+      "type": "stop",
+      "side": "sell",
+      "status": "filled",
+      "qty": "5",
+      "filled_qty": "5",
+      "filled_avg_price": "729.124",
+      "limit_price": null,
+      "stop_price": "729.2",
+      "time_in_force": "day",
+      "order_class": "oto",
+      "created_at": "2026-12-23T16:10:43.495964Z",
+      "submitted_at": "2026-12-23T16:10:43.515779Z",
+      "filled_at": "2026-12-23T16:10:45.639629Z",
+      "canceled_at": null,
+      "replaced_at": null,
+      "replaced_by": null,
+      "replaces": "6bb9c1bc-be76-4520-9306-7db682c7e01d",
+      "legs": []
+     }
+    ]
+   }
+  ],
+  "executions": {
+   "269b9e0c-735e-4785-915e-ae4c4e8c7a94": [
+    [
+     "2026-12-23T11:07:43.938046-05:00",
+     2.0,
+     729.16
+    ],
+    [
+     "2026-12-23T11:07:44.183299-05:00",
+     1.0,
+     729.15
+    ],
+    [
+     "2026-12-23T11:07:44.914662-05:00",
+     1.0,
+     729.16
+    ],
+    [
+     "2026-12-23T11:07:45.385950-05:00",
+     1.0,
+     729.18
+    ]
+   ],
+   "a93d7de7-8fe7-47bf-a509-628540b80801": [
+    [
+     "2026-12-23T11:07:50.223952-05:00",
+     -1.0,
+     729.11
+    ],
+    [
+     "2026-12-23T11:07:51.000588-05:00",
+     -4.0,
+     729.1
+    ]
+   ],
+   "3d7a65d9-71c4-4219-a77f-0bb3713b25a2": [
+    [
+     "2026-12-23T11:07:56.057861-05:00",
+     5.0,
+     729.16
+    ]
+   ],
+   "9bd942e2-d2e8-4020-875d-c0a6b863c6ec": [
+    [
+     "2026-12-23T11:07:59.656831-05:00",
+     -5.0,
+     729.1
+    ]
+   ],
+   "3e1227eb-01bd-419e-8ee2-b5422b778f37": [
+    [
+     "2026-12-23T11:08:05.443516-05:00",
+     5.0,
+     729.18
+    ]
+   ],
+   "3e59cfe7-1cee-4897-8124-1a146638b8d4": [
+    [
+     "2026-12-23T11:08:34.297817-05:00",
+     -3.0,
+     729.19
+    ],
+    [
+     "2026-12-23T11:08:34.651101-05:00",
+     -1.0,
+     729.17
+    ],
+    [
+     "2026-12-23T11:08:35.354857-05:00",
+     -1.0,
+     729.16
+    ]
+   ],
+   "b8b4ad67-35df-460a-8fd5-2a3fa5b8a6b6": [
+    [
+     "2026-12-23T11:08:40.414568-05:00",
+     5.0,
+     729.19
+    ]
+   ],
+   "20df2186-b2c1-4856-aa3a-f4cbec7bd56c": [
+    [
+     "2026-12-23T11:09:08.998060-05:00",
+     -1.0,
+     729.16
+    ],
+    [
+     "2026-12-23T11:09:09.232054-05:00",
+     -4.0,
+     729.19
+    ]
+   ],
+   "3955833d-749d-4df0-aec4-dab146d0872d": [
+    [
+     "2026-12-23T11:09:14.235652-05:00",
+     3.0,
+     729.17
+    ],
+    [
+     "2026-12-23T11:09:14.843042-05:00",
+     2.0,
+     729.19
+    ]
+   ],
+   "e90dba73-a3de-4139-b156-d30712afda26": [
+    [
+     "2026-12-23T11:09:17.156367-05:00",
+     -3.0,
+     729.18
+    ],
+    [
+     "2026-12-23T11:09:18.113786-05:00",
+     -2.0,
+     729.16
+    ]
+   ],
+   "6f69f558-0ea5-4b4a-84ed-f7c798163e45": [
+    [
+     "2026-12-23T11:09:22.962336-05:00",
+     4.0,
+     729.15
+    ],
+    [
+     "2026-12-23T11:09:23.807042-05:00",
+     1.0,
+     729.16
+    ]
+   ],
+   "4a74ec93-35e4-486f-af0f-0cb6232d0d1c": [
+    [
+     "2026-12-23T11:09:26.217115-05:00",
+     -4.0,
+     729.2
+    ],
+    [
+     "2026-12-23T11:09:26.883769-05:00",
+     -1.0,
+     729.21
+    ]
+   ],
+   "b75f76a2-58ca-49ba-aa6f-c61a8eb8f736": [
+    [
+     "2026-12-23T11:09:31.584236-05:00",
+     5.0,
+     729.23
+    ]
+   ],
+   "7d695f0b-6d78-4828-8a27-555b7f70b824": [
+    [
+     "2026-12-23T11:09:33.941566-05:00",
+     -5.0,
+     729.22
+    ]
+   ],
+   "dba39620-5314-435a-8878-f57db3b3469e": [
+    [
+     "2026-12-23T11:09:38.721658-05:00",
+     5.0,
+     729.24
+    ]
+   ],
+   "7920bb29-b2e2-4c70-929e-1f31e68e60b9": [
+    [
+     "2026-12-23T11:09:40.920923-05:00",
+     -5.0,
+     729.21
+    ]
+   ],
+   "669440b8-b0a5-4590-94c5-e7c0cd5ec580": [
+    [
+     "2026-12-23T11:09:46.047678-05:00",
+     5.0,
+     729.19
+    ]
+   ],
+   "235cc022-a1a0-425c-b2cc-5b1809ccf5ee": [
+    [
+     "2026-12-23T11:09:48.228603-05:00",
+     -5.0,
+     729.19
+    ]
+   ],
+   "8d293bd0-b47f-40b0-8157-d74eb403da08": [
+    [
+     "2026-12-23T11:09:53.252098-05:00",
+     5.0,
+     729.2
+    ]
+   ],
+   "402e5da2-f317-40ce-b176-5762be787a81": [
+    [
+     "2026-12-23T11:09:55.890189-05:00",
+     -5.0,
+     729.12
+    ]
+   ],
+   "6547324e-a0e0-477e-aa4e-53e093a22ffb": [
+    [
+     "2026-12-23T11:10:01.126800-05:00",
+     5.0,
+     729.23
+    ]
+   ],
+   "b489c5ae-2c10-4aee-a474-8dd717f39b16": [
+    [
+     "2026-12-23T11:10:04.630200-05:00",
+     -2.0,
+     729.17
+    ],
+    [
+     "2026-12-23T11:10:05.803067-05:00",
+     -3.0,
+     729.15
+    ]
+   ],
+   "5c7c613d-345a-45a3-a562-3ffbf811bacd": [
+    [
+     "2026-12-23T11:10:12.397751-05:00",
+     2.0,
+     729.1
+    ],
+    [
+     "2026-12-23T11:10:13.148930-05:00",
+     1.0,
+     729.08
+    ],
+    [
+     "2026-12-23T11:10:14.193987-05:00",
+     1.0,
+     729.1
+    ],
+    [
+     "2026-12-23T11:10:14.859823-05:00",
+     1.0,
+     729.1
+    ]
+   ],
+   "7a80004d-1bc3-48d1-a596-a11d062206e4": [
+    [
+     "2026-12-23T11:10:17.829916-05:00",
+     -5.0,
+     729.08
+    ]
+   ],
+   "ca1e340e-5c7d-4f45-bdb8-330020bdcf0b": [
+    [
+     "2026-12-23T11:10:22.464559-05:00",
+     5.0,
+     729.2
+    ]
+   ],
+   "754101a1-2228-44e8-8936-05e10c1c7683": [
+    [
+     "2026-12-23T11:10:35.954095-05:00",
+     -5.0,
+     729.17
+    ]
+   ],
+   "d28c4959-d2ba-46e5-b40a-bb04dcbb9345": [
+    [
+     "2026-12-23T11:10:40.816989-05:00",
+     4.0,
+     729.2
+    ],
+    [
+     "2026-12-23T11:10:41.736438-05:00",
+     1.0,
+     729.19
+    ]
+   ],
+   "ba9096c8-3f8d-4fc6-841b-abb0e3022634": [
+    [
+     "2026-12-23T11:10:43.964758-05:00",
+     -1.0,
+     729.14
+    ],
+    [
+     "2026-12-23T11:10:44.580124-05:00",
+     -3.0,
+     729.12
+    ],
+    [
+     "2026-12-23T11:10:45.639629-05:00",
+     -1.0,
+     729.12
+    ]
+   ]
+  },
+  "exposure": {
+   "status": "ok",
+   "limit_s": 5.0,
+   "worst_no_stop_s": 4.744,
+   "breaches": [],
+   "positions": [
+    {
+     "start": "2026-12-23T11:07:43.938046-05:00",
+     "end": "2026-12-23T11:07:51.000588-05:00",
+     "seconds": 7.062542,
+     "no_stop_s": 3.5,
+     "bare_s": 3.5,
+     "outside_session_s": 0.0,
+     "flipped": false
+    },
+    {
+     "start": "2026-12-23T11:07:56.057861-05:00",
+     "end": "2026-12-23T11:07:59.656831-05:00",
+     "seconds": 3.59897,
+     "no_stop_s": 1.739,
+     "bare_s": 1.739,
+     "outside_session_s": 0.0,
+     "flipped": false
+    },
+    {
+     "start": "2026-12-23T11:08:05.443516-05:00",
+     "end": "2026-12-23T11:08:35.354857-05:00",
+     "seconds": 29.911341,
+     "no_stop_s": 2.052,
+     "bare_s": 2.052,
+     "outside_session_s": 0.0,
+     "flipped": false
+    },
+    {
+     "start": "2026-12-23T11:08:40.414568-05:00",
+     "end": "2026-12-23T11:09:09.232054-05:00",
+     "seconds": 28.817486,
+     "no_stop_s": 1.665,
+     "bare_s": 1.665,
+     "outside_session_s": 0.0,
+     "flipped": false
+    },
+    {
+     "start": "2026-12-23T11:09:14.235652-05:00",
+     "end": "2026-12-23T11:09:18.113786-05:00",
+     "seconds": 3.878134,
+     "no_stop_s": 2.292,
+     "bare_s": 2.292,
+     "outside_session_s": 0.0,
+     "flipped": false
+    },
+    {
+     "start": "2026-12-23T11:09:22.962336-05:00",
+     "end": "2026-12-23T11:09:26.883769-05:00",
+     "seconds": 3.921433,
+     "no_stop_s": 2.686,
+     "bare_s": 2.686,
+     "outside_session_s": 0.0,
+     "flipped": false
+    },
+    {
+     "start": "2026-12-23T11:09:31.584236-05:00",
+     "end": "2026-12-23T11:09:33.941566-05:00",
+     "seconds": 2.35733,
+     "no_stop_s": 1.993,
+     "bare_s": 1.993,
+     "outside_session_s": 0.0,
+     "flipped": false
+    },
+    {
+     "start": "2026-12-23T11:09:38.721658-05:00",
+     "end": "2026-12-23T11:09:40.920923-05:00",
+     "seconds": 2.199265,
+     "no_stop_s": 1.888,
+     "bare_s": 1.888,
+     "outside_session_s": 0.0,
+     "flipped": false
+    },
+    {
+     "start": "2026-12-23T11:09:46.047678-05:00",
+     "end": "2026-12-23T11:09:48.228603-05:00",
+     "seconds": 2.180925,
+     "no_stop_s": 1.631,
+     "bare_s": 1.631,
+     "outside_session_s": 0.0,
+     "flipped": false
+    },
+    {
+     "start": "2026-12-23T11:09:53.252098-05:00",
+     "end": "2026-12-23T11:09:55.890189-05:00",
+     "seconds": 2.638091,
+     "no_stop_s": 2.18,
+     "bare_s": 2.18,
+     "outside_session_s": 0.0,
+     "flipped": false
+    },
+    {
+     "start": "2026-12-23T11:10:01.126800-05:00",
+     "end": "2026-12-23T11:10:05.803067-05:00",
+     "seconds": 4.676267,
+     "no_stop_s": 2.533,
+     "bare_s": 2.533,
+     "outside_session_s": 0.0,
+     "flipped": false
+    },
+    {
+     "start": "2026-12-23T11:10:12.397751-05:00",
+     "end": "2026-12-23T11:10:17.829916-05:00",
+     "seconds": 5.432165,
+     "no_stop_s": 4.744,
+     "bare_s": 4.744,
+     "outside_session_s": 0.0,
+     "flipped": false
+    },
+    {
+     "start": "2026-12-23T11:10:22.464559-05:00",
+     "end": "2026-12-23T11:10:35.954095-05:00",
+     "seconds": 13.489536,
+     "no_stop_s": 2.256,
+     "bare_s": 2.256,
+     "outside_session_s": 0.0,
+     "flipped": false
+    },
+    {
+     "start": "2026-12-23T11:10:40.816989-05:00",
+     "end": "2026-12-23T11:10:45.639629-05:00",
+     "seconds": 4.82264,
+     "no_stop_s": 2.679,
+     "bare_s": 2.679,
+     "outside_session_s": 0.0,
+     "flipped": false
+    }
+   ]
+  }
+ }
+}

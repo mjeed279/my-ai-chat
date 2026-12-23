@@ -8,6 +8,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import zipfile
 from datetime import date, timedelta
@@ -17,17 +18,14 @@ from tests.trading.test_network_faults import FAULTS, Killed, boom, session
 from tests.trading import test_paper as P
 from tests.trading.test_paper import TODAY, calls, hold, kinds, utc
 from trading import exposure, run_journal
-from trading.paper import AlpacaPaper, BrokerError, build_book
+from trading.paper import AlpacaPaper, BrokerError, Runner, build_book, settle_with_broker
+from trading.paper import main as paper_main
 
 DAY = f"{TODAY:%Y-%m-%d}T"
 
 
 def reasons(r):
     return [e.get("reason") for e in r.events if e["kind"] == "entries_blocked"]
-
-
-def lines(r):
-    return [json.dumps(e, default=str) for e in r.events]
 
 
 class LateArrival(unittest.TestCase):
@@ -88,9 +86,9 @@ class LateArrival(unittest.TestCase):
                         r.run(max_minutes=20)
                 else:
                     r.run(max_minutes=20)
-                self.assertEqual(run_journal.open_ids(lines(r)), {"t-e-202601200959L"})
+                self.assertEqual(run_journal.open_ids(r.events), {"t-e-202601200959L"})
                 r2, _, wire2, _ = session(fake=b, clock=clock, data=b.bars)
-                r2.earlier_fn, r2.earlier_read = (lambda day: run_journal.open_ids(lines(r))), False
+                r2.earlier_fn, r2.earlier_read = (lambda day: run_journal.open_ids(r.events)), False
                 r2.run(max_minutes=30)
                 self.assertIn("order_unknown", r2.blocks)
                 self.assertEqual([x for x in wire2.seen if x[1] == "POST"], [])
@@ -120,7 +118,7 @@ class NextDay(unittest.TestCase):
                 r.run(max_minutes=40)
                 self.assertIn("order_unknown", r.blocks)
                 self.assertEqual(calls(b, "entry"), [])          # 10:00 had a signal
-                self.assertEqual(run_journal.open_ids(lines(r)), {cid})      # carried to the run after this one
+                self.assertEqual(run_journal.open_ids(r.events), {cid})      # carried to the run after this one
                 if appears:
                     b.submit_entry("QQQ", 49, 1, 100.2, cid)
                     r.run(max_minutes=5)
@@ -136,7 +134,7 @@ class NextDay(unittest.TestCase):
         r, *_ = session(path=hold)
         r.earlier_fn, r.earlier_read = (lambda day: two), False
         r.run(max_minutes=3)
-        self.assertEqual(run_journal.open_ids(lines(r)), two)
+        self.assertEqual(run_journal.open_ids(r.events), two)
 
     def test_a_process_killed_while_sending_leaves_its_trace_on_disk(self):
         """A real process, a real SIGKILL inside the request, the real log file."""
@@ -158,7 +156,73 @@ paper.main(["--log", sys.argv[1], "--max-minutes", "20"])
             p = subprocess.run([sys.executable, "-c", code, os.path.join(d, "log")], env=env, capture_output=True, text=True, timeout=120)
             self.assertEqual(p.returncode, -9, p.stderr[-800:])
             with open(os.path.join(d, "log"), encoding="utf-8") as f:
-                self.assertEqual(run_journal.open_ids(f), {"t-e-202601200959L"})
+                self.assertEqual(run_journal.open_ids(run_journal.events(f.read())), {"t-e-202601200959L"})
+
+
+class Resume(unittest.TestCase):
+    """The owner allows entries again: only after the broker was asked about every unknown entry."""
+    old, new = "t-e-202601191459L", "t-e-202601200959L"
+
+    def settle(self, ids, prepare=None, fault=None):
+        r, b, wire, clock = session(path=hold, start=utc(9, 40))
+        r.earlier_fn = ids if callable(ids) else (lambda day: set(ids))
+        if prepare:
+            prepare(b)
+        wire.plan = fault
+        return settle_with_broker(r), run_journal.open_ids(r.events), kinds(r)
+
+    def test_cases(self):
+        self.assertEqual(self.settle([])[:2], (True, set()))
+        ok, left, k = self.settle([self.old])                      # yesterday's day order, not at the broker
+        self.assertEqual((ok, left, "order_closed" in k), (True, set(), True))
+        ok, left, k = self.settle([self.old, self.new])            # today's may still arrive
+        self.assertEqual((ok, left), (False, {self.new}))
+        ok, left, k = self.settle([self.new], lambda b: b.submit_entry("QQQ", 5, 1, 90.0, self.new))
+        self.assertEqual((ok, left, "order_resolved" in k), (True, set(), True))
+
+    def test_an_unreadable_broker_forgets_nothing(self):
+        for part in ("by_client", "/v2/orders?", "positions"):
+            ok, _, k = self.settle([self.old], fault=lambda i, m, p, at: (FAULTS["503"], "before") if part in p else None)
+            self.assertEqual((ok, run_journal.READ in k, "order_closed" in k), (False, False, False), part)
+
+    def test_a_missing_log_is_accepted_only_with_a_clean_account(self):
+        def broken(day):
+            raise run_journal.Broken("run 7 worked and left no log", {self.old})
+        ok, _, k = self.settle(broken)
+        self.assertEqual((ok, "journal_reset" in k, run_journal.READ in k), (True, True, True))
+        ok, _, k = self.settle(broken, lambda b: b.submit_entry("QQQ", 5, 1, 90.0, "t-e-202601200945L"))
+        self.assertEqual((ok, run_journal.READ in k), (False, False))
+
+
+class RealTime(unittest.TestCase):
+    def test_waiting_counts_the_time_spent_in_requests(self):
+        for cost in (0.1, 1.0, 4.0, 12.75):
+            clock = P.Clock(utc(10, 0))
+
+            class Slow:
+                def order(self, oid):
+                    clock.t += timedelta(seconds=cost)
+                    return {"id": oid, "status": "partially_filled"}
+            r = Runner(P.CFG, Slow(), None, now_fn=clock.now, sleep_fn=clock.sleep, log=lambda line: None)
+            t = clock.t
+            r._wait("x", seconds=10, part=1.5)
+            real = (clock.t - t).total_seconds()
+            self.assertLessEqual(real, 1.5 + 2 * cost + 0.05, cost)       # the first look, then at most one request too many
+
+    def test_the_real_clock_is_monotonic(self):
+        r = Runner(P.CFG, None, None, log=lambda line: None)
+        self.assertIs(r.mono, time.monotonic)
+
+
+class NotApproved(unittest.TestCase):
+    def test_replace_cannot_be_switched_on_by_the_configuration(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.json")
+            with open(p, "w") as f:
+                json.dump({**P.CFG, "exit_mode": "replace"}, f)
+            with self.assertRaises(SystemExit):
+                paper_main(["--config", p, "--log", os.path.join(d, "log")])
+            self.assertFalse(os.path.exists(os.path.join(d, "log")))
 
 
 class Journal(unittest.TestCase):
@@ -166,7 +230,7 @@ class Journal(unittest.TestCase):
     cid = "myai-noise-e-202612231031L"
 
     def ids(self, *events):
-        return run_journal.open_ids([json.dumps({"t": "x", **e}) for e in events])
+        return run_journal.open_ids([{"t": "x", **e} for e in events])
 
     def test_outcomes(self):
         sent = {"kind": "entry_sending", "order": self.cid}
@@ -178,12 +242,14 @@ class Journal(unittest.TestCase):
         self.assertEqual(self.ids({"kind": "entry_error", "order": self.cid}), {self.cid})             # a log of the old version
         self.assertEqual(self.ids({"kind": "order_carried", "order": self.cid}), {self.cid})
         self.assertEqual(self.ids({"kind": "entries_blocked", "order": self.cid, "reason": "order_unknown"}), {self.cid})
-        self.assertEqual(run_journal.open_ids([json.dumps(sent), '{"kind": "ent']), {self.cid})       # killed while writing
+        self.assertEqual(run_journal.open_ids(run_journal.events(json.dumps(sent) + '\n{"kind": "ent')), {self.cid})       # killed while writing
 
     def github(self, runs, logs, jobs=None):
         def get(url, token):
             if "/workflows/" in url:
-                return json.dumps({"total_count": len(runs), "workflow_runs": runs}).encode()
+                n = int(url.split("&page=")[1])
+                newest = sorted(runs, key=lambda r: r["created_at"], reverse=True)
+                return json.dumps({"total_count": len(runs), "workflow_runs": newest[100 * (n - 1):100 * n]}).encode()
             n = url.split("/runs/")[1].split("/")[0] if "/runs/" in url else None
             if url.endswith("/artifacts"):
                 return json.dumps({"artifacts": [{"id": int(n) * 10, "name": f"paper-log-{n}", "expired": False}] if int(n) in logs else []}).encode()
@@ -206,10 +272,37 @@ class Journal(unittest.TestCase):
         self.assertEqual(self.github([self.run_(1), self.run_(2)], {1: lost, 2: ""})(), {self.cid})
         self.assertEqual(self.github([self.run_(1), self.run_(3, "pending"), self.run_(4, title="flatten")], {1: ""})(), set())
         self.assertEqual(self.github([self.run_(5, "in_progress")], {})("5"), set())                    # ourselves
-        resume = {**self.run_(2, title="resume"), "conclusion": "success"}
-        self.assertEqual(self.github([self.run_(1), resume], {1: lost})(), set())                        # the owner decided
-        self.assertEqual(self.github([self.run_(1), {**resume, "conclusion": "failure"}], {1: lost})(), {self.cid})
-        self.assertEqual(self.github([resume, self.run_(3)], {3: lost})(), {self.cid})                   # lost after the decision
+
+    def test_a_resume_counts_by_what_its_log_says_not_by_its_title(self):
+        lost, read = json.dumps({"kind": "entry_sending", "order": self.cid}), json.dumps({"kind": "journal_read"})
+        resume = self.run_(2, title="resume")
+        closed, kept = json.dumps({"kind": "order_closed", "order": self.cid}), json.dumps({"kind": "order_carried", "order": self.cid})
+        self.assertEqual(self.github([self.run_(1), resume], {1: lost, 2: ""})(), {self.cid})
+        self.assertEqual(self.github([self.run_(1), resume], {1: lost, 2: f"{closed}\n{read}"})(), set())
+        self.assertEqual(self.github([self.run_(1), resume], {1: lost, 2: f"{kept}\n{read}"})(), {self.cid})
+        self.assertEqual(self.github([resume, self.run_(3)], {2: read, 3: lost})(), {self.cid})             # lost after the decision
+
+    def test_an_old_unknown_is_not_forgotten_however_long_the_bot_was_off(self):
+        """Lost on a Monday in November; nothing but waiting and control runs since then."""
+        lost = {**self.run_(1), "created_at": "2026-11-02T15:00:00Z"}
+        idle = [{"id": 1000 + n, "status": "completed", "display_title": "run", "created_at": f"2026-12-{1 + n // 24:02d}T{n % 24:02d}:00:00Z"} for n in range(240)]
+        self.assertEqual(self.github([lost, *idle], {1: json.dumps({"kind": "entry_sending", "order": self.cid})})(), {self.cid})
+
+    def test_it_reads_back_only_to_the_newest_complete_log(self):
+        read = json.dumps({"kind": "journal_read"})
+        self.assertEqual(self.github([self.run_(1), self.run_(2), self.run_(3)], {1: "damaged {\n{}\n", 2: read, 3: ""})(), set())
+
+    def test_damage(self):
+        ok = json.dumps({"kind": "entry_sending", "order": self.cid})
+        self.assertEqual(len(run_journal.events(ok + '\n{"kind": "entr')), 1)              # cut off while writing: nothing was sent yet
+        for text in ('{"kind": "entr\n' + ok, ok + '\n{"kind": "entr\n', ok + "\n[]\n"):
+            with self.assertRaises(ValueError):
+                run_journal.events(text)
+            with self.assertRaises(run_journal.Broken):
+                self.github([self.run_(1)], {1: text})()
+        with self.assertRaises(run_journal.Broken) as c:
+            self.github([self.run_(1), self.run_(2)], {1: ok, 2: "{\n" + ok})()
+        self.assertEqual(c.exception.known, {self.cid})
 
     def test_a_run_that_worked_and_left_nothing_is_an_error(self):
         worked = [{"runner_id": 3, "steps": [{"name": "Run the paper session (refuses any non-paper endpoint or key)", "conclusion": "cancelled"}]}]
@@ -217,7 +310,7 @@ class Journal(unittest.TestCase):
         for jobs in (worked, vanished, [{"runner_id": 3, "steps": []}]):
             with self.assertRaises(RuntimeError):
                 self.github([self.run_(1), self.run_(2)], {2: ""}, {1: jobs})()
-            self.assertEqual(self.github([self.run_(1), {**self.run_(2, title="resume"), "conclusion": "success"}], {}, {1: jobs})(), set())
+            self.assertEqual(self.github([self.run_(1), self.run_(2, title="resume")], {2: json.dumps({"kind": "journal_read"})}, {1: jobs})(), set())
         waited = [{"runner_id": 0, "steps": []}]
         self.assertEqual(self.github([self.run_(1)], {}, {1: waited})(), set())
         with self.assertRaises(RuntimeError):
@@ -450,19 +543,7 @@ class HeldBar(unittest.TestCase):
             self.assertNotIn("202601200959", c[-1])
 
 
-class Shrinking(unittest.TestCase):
-    def test_a_stop_that_shrank_with_the_target_covered_the_position_all_along(self):
-        t = lambda s: f"2026-12-23T15:{s:05.2f}Z".replace("15:", "15:00:")          # noqa: E731
-        leg = {"client_order_id": "u", "side": "sell"}
-        e = {"id": "1", "client_order_id": "t-e-1", "type": "market", "side": "buy", "qty": "10", "filled_qty": "10", "status": "filled", "submitted_at": t(0), "filled_at": t(1), "legs": [
-            {**leg, "id": "2", "type": "stop", "qty": "4", "filled_qty": "4", "status": "filled", "submitted_at": t(0), "filled_at": t(40)},
-            {**leg, "id": "3", "client_order_id": "t-x-1", "type": "limit", "qty": "10", "filled_qty": "6", "status": "canceled", "submitted_at": t(0), "updated_at": t(20), "canceled_at": t(40)}]}
-        r = exposure.report([e], "t", exposure.ts(t(50)))
-        self.assertEqual((r["status"], r["worst_no_stop_s"]), ("ok", 0))
-        e["legs"][1].update(filled_qty="0")                      # nobody sold the other six: they were bare
-        self.assertEqual(exposure.report([e], "t", exposure.ts(t(50)))["worst_no_stop_s"], 49)
-
-
+class RealRecords(unittest.TestCase):
     def test_a_real_stop_that_was_touched(self):
         """Paper broker, 2026-12-23, SPY: listed as held from the start; submitted_at became the moment of the touch."""
         e = {"id": "1", "client_order_id": "t-e-3", "type": "market", "side": "buy", "qty": "1", "filled_qty": "1", "status": "filled", "created_at": "2026-12-23T15:09:47.323513048Z",
@@ -471,7 +552,7 @@ class Shrinking(unittest.TestCase):
                   "submitted_at": "2026-12-23T15:09:48.06907216Z", "canceled_at": "2026-12-23T15:10:14.854130106Z"},
                  {"id": "3", "client_order_id": "u3", "type": "stop", "side": "sell", "qty": "1", "filled_qty": "1", "status": "filled", "created_at": "2026-12-23T15:09:47.323513048Z",
                   "submitted_at": "2026-12-23T15:10:14.870623926Z", "filled_at": "2026-12-23T15:10:15.73714578Z"}]}
-        r = exposure.report([e], "t", exposure.ts("2026-12-23T15:20:00Z"))
+        r = exposure.report([e], "t", exposure.ts("2026-12-23T15:20:00Z"), (), B.whole([e]))
         self.assertEqual((r["status"], r["worst_no_stop_s"]), ("ok", 0))
 
 

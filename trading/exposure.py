@@ -20,7 +20,7 @@ from .alpaca_data import NY
 
 LIMIT_S = 5.0
 END = ("canceled_at", "expired_at", "failed_at", "replaced_at")
-OPEN = ("new", "accepted", "held", "pending_new", "partially_filled", "pending_replace", "pending_cancel", "calculated")
+OPEN = ("new", "accepted", "held", "pending_new", "partially_filled", "pending_replace")
 EPS = 1e-6
 
 
@@ -51,7 +51,7 @@ def fills_of(x: dict, filled: float, executions: dict | None) -> list[tuple]:
     if filled <= EPS:
         return []
     if executions is None:
-        return [(ts(x.get("filled_at") or x.get("updated_at")), filled)]
+        raise Unknown("no single executions: the time of the first fill cannot be known")
     got = [(t, abs(q)) for t, q, *_ in executions.get(x["id"], [])]
     if abs(sum(q for _, q in got) - filled) > EPS:
         raise Unknown(f"order {x['id']}: executions do not add up to {filled:g}")
@@ -76,13 +76,15 @@ def ours(orders: list[dict], prefix: str, executions: dict | None = None) -> lis
                 live = max(live, ts(o["filled_at"])) if o.get("filled_at") else None
             if filled > EPS and filled >= num(x.get("qty")) - EPS:
                 end = ts(x["filled_at"])
+            elif x.get("status") == "pending_cancel":            # nobody can tell whether it still works
+                end = ts(x.get("updated_at"))
             elif x.get("status") in OPEN:
                 end = None
             else:
                 end = next((ts(x[k]) for k in END if x.get(k)), None) or ts(x.get("updated_at"))
             is_exit = x.get("type") == "market" or str(x.get("client_order_id", "")).startswith(prefix + "-x-")
             out.append({"id": x["id"], "entry": leg is None and str(x["client_order_id"]).startswith(prefix + "-e-"), "exit": is_exit, "type": x.get("type"), "side": 1 if x.get("side") == "buy" else -1, "qty": num(x.get("qty")),
-                        "filled": filled, "group": None if leg is None else o["id"], "whole": num(o.get("filled_qty")), "fills": fills_of(x, filled, executions),
+                        "filled": filled, "fills": fills_of(x, filled, executions),
                         "live": live, "end": end})
     return out
 
@@ -105,11 +107,10 @@ def positions(orders: list[dict], prefix: str, now: datetime, cuts=(), execution
     return out
 
 
-def size(x: dict, rows: list[dict], at: datetime) -> float:
-    """A bracket's stop shrinks as its target fills, and the broker shows only the last size. At
-    ``at`` it still covered what the target sold later, never more than the entry had bought."""
-    later = sum(n for y in rows if x["group"] and y["group"] == x["group"] and y["type"] == "limit" for t, n in y["fills"] if t > at)
-    return max(x["qty"], min(x["whole"], x["qty"] + later))
+def left(x: dict, at: datetime) -> float:
+    """What the order could still sell at ``at``: its size less its own executions until then. The size
+    is the last one the broker shows; if it was larger before, that is not known and not assumed."""
+    return x["qty"] - sum(n for t, n in x["fills"] if t <= at)
 
 
 def measure(rows: list[dict], fills: list, start: datetime, end: datetime, meant: bool) -> dict:
@@ -126,8 +127,8 @@ def measure(rows: list[dict], fills: list, start: datetime, end: datetime, meant
         side0 = side0 or (1 if q > 0 else -1)
         flipped |= q * side0 < 0
         work = [x for x in rows if x["side"] * q < 0 and x["live"] and x["live"] <= a and (x["end"] is None or x["end"] > a)]
-        stop = sum(size(x, rows, a) for x in work if x["type"] == "stop") >= abs(q) - EPS
-        out = sum(x["qty"] for x in work if x["exit"]) >= abs(q) - EPS
+        stop = sum(left(x, a) for x in work if x["type"] == "stop") >= abs(q) - EPS
+        out = sum(left(x, a) for x in work if x["exit"]) >= abs(q) - EPS
         sec = (b - a).total_seconds()
         for k, safe in (("no_stop", stop), ("bare", stop or out)):
             run[k] = 0.0 if safe else run[k] + sec
@@ -135,7 +136,7 @@ def measure(rows: list[dict], fills: list, start: datetime, end: datetime, meant
         t0, t1 = a.astimezone(NY), b.astimezone(NY)
         if t0.date() != t1.date() or t1.time() > time(16, 0) or t0.time() < time(9, 30):
             overnight += sec
-    return {"start": start.isoformat(), "end": end.isoformat(), "seconds": (end - start).total_seconds(), "no_stop_s": round(best["no_stop"], 3), "bare_s": round(best["bare"], 3),
+    return {"start": start.isoformat(), "end": end.isoformat(), "seconds": (end - start).total_seconds(), "over": best["no_stop"] > LIMIT_S, "no_stop_s": round(best["no_stop"], 3), "bare_s": round(best["bare"], 3),
             "outside_session_s": round(overnight, 3), "flipped": flipped}
 
 
@@ -145,5 +146,5 @@ def report(orders: list[dict], prefix: str, now: datetime, cuts=(), executions: 
     except (Unknown, KeyError, TypeError) as e:
         return {"status": "unknown", "error": f"{type(e).__name__}: {e}"[:200], "positions": []}
     worst = max((x["no_stop_s"] for x in p), default=0.0)
-    bad = [x["start"] for x in p if x["no_stop_s"] > LIMIT_S or x["outside_session_s"] > 0 or x["flipped"]]
+    bad = [x["start"] for x in p if x["over"] or x["outside_session_s"] > 0 or x["flipped"]]
     return {"status": "breach" if bad else "ok", "limit_s": LIMIT_S, "worst_no_stop_s": worst, "breaches": bad, "positions": p}

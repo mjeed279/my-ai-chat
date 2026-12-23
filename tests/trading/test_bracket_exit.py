@@ -10,7 +10,7 @@ import unittest
 from datetime import timedelta
 
 from tests.trading.test_network_faults import FAULTS, Killed, Wire, boom, session
-from tests.trading.test_paper import CFG, Clock, FakeAlpaca, calls, hold, iso, kinds, utc
+from tests.trading.test_paper import ET, CFG, Clock, FakeAlpaca, calls, hold, iso, kinds, utc
 from tests.trading import test_network_faults as N
 from trading import bracket_probe, exposure, race_probe
 from trading.paper import Book
@@ -143,6 +143,25 @@ def run(plan=None, fake=None, clock=None, path=None, minutes=80, start=utc(9, 55
         N.Wire, N.CFG = was, cfg
 
 
+def measured(b, clock):
+    """The exposure report of the fake broker's whole history, with its single executions."""
+    ex = {k: [(t.replace(tzinfo=ET), q) for t, q, _ in v] for k, v in b.executions("QQQ", "").items()}
+    return exposure.report(b.orders_, PREFIX, clock.now(), (), ex)
+
+
+def whole(orders):
+    """Executions for hand-written orders that filled at once, at the time their record shows."""
+    out = {}
+    for o in orders:
+        for x in (o, *(o.get("legs") or [])):
+            try:
+                if float(x.get("filled_qty") or 0):
+                    out[x["id"]] = [(exposure.ts(x.get("filled_at") or x.get("updated_at")), float(x["filled_qty"]))]
+            except (ValueError, KeyError):
+                pass
+    return out
+
+
 def working(b):
     """(stop shares, exit shares) working at the broker right now."""
     b.tick()
@@ -164,7 +183,7 @@ class Normal(unittest.TestCase):
                 self.assertEqual((held(b), len(calls(b, "replace")), len(calls(b, "exit")), len(calls(b, "cancel"))), (0, 1, 0, 0), kinds(r))
                 self.assertEqual(working(b), (0, 0))
                 self.assertFalse(r.failed)
-                e = exposure.report(b.orders_, PREFIX, clock.now())
+                e = measured(b, clock)
                 self.assertEqual((e["status"], e["worst_no_stop_s"]), ("ok", 0.0), e)
 
     def test_same_trades_as_the_old_exit(self):
@@ -208,7 +227,7 @@ class BadAnswers(unittest.TestCase):
                 self.assertLess(calls(b, "exit")[0][1], utc(16, 0))
                 self.assertIn("unsafe_exit", kinds(r))
                 self.assertTrue(r.failed)
-                self.assertLessEqual(exposure.report(b.orders_, PREFIX, clock.now())["worst_no_stop_s"], 5)
+                self.assertLessEqual(measured(b, clock)["worst_no_stop_s"], 5)
 
     def test_the_moved_target_never_crosses_the_stop(self):
         """Alpaca refuses that (paper, 2026-12-23). Long and short, one cent on the right side of the stop."""
@@ -241,7 +260,7 @@ class BadAnswers(unittest.TestCase):
                 self.assertGreaterEqual(min(q for _, q in wire.signs), 0)
                 if not shrink:                                                    # the stop went with the first part
                     self.assertLess(calls(b, "exit")[0][1], utc(11, 0, 8))
-                    e = exposure.report(b.orders_, PREFIX, clock.now())
+                    e = measured(b, clock)
                     self.assertEqual(e["status"], "ok", e)
                     self.assertLess(e["worst_no_stop_s"], 4)
 
@@ -291,7 +310,7 @@ class BadAnswers(unittest.TestCase):
         self.assertEqual(held(b), 0, kinds(r))
         self.assertIn("position_flipped", r.blocks)
         self.assertTrue(r.failed)
-        e = exposure.report(b.orders_, PREFIX, clock.now())
+        e = measured(b, clock)
         self.assertEqual((e["status"], [x["flipped"] for x in e["positions"]]), ("breach", [False, True]))
 
     def test_partly_filled_entry_gets_its_own_stop(self):
@@ -299,7 +318,7 @@ class BadAnswers(unittest.TestCase):
         r, b, _, clock = run(path=hold, partial=3)
         r.run(max_minutes=10)
         self.assertEqual((held(b), working(b)[0]), (3, 3), kinds(r))
-        self.assertLessEqual(exposure.report(b.orders_, PREFIX, clock.now())["worst_no_stop_s"], 25)
+        self.assertLessEqual(measured(b, clock)["worst_no_stop_s"], 25)
 
 
 class Killing(unittest.TestCase):
@@ -351,7 +370,7 @@ class Killing(unittest.TestCase):
         self.assertGreater(len(seen), 20)
         self.assertTrue(all(w[0] == q for w, q in seen), "the stop covered the position for the whole outage")
         self.assertEqual(held(b), 0)
-        self.assertEqual(exposure.report(b.orders_, PREFIX, clock.now())["worst_no_stop_s"], 0)
+        self.assertEqual(measured(b, clock)["worst_no_stop_s"], 0)
 
 
 class Exposure(unittest.TestCase):
@@ -372,11 +391,11 @@ class Exposure(unittest.TestCase):
         stop = o("leg", "stop", "buy", "2026-12-22T17:30:12.875285Z", "2026-12-22T18:00:11.0198Z", "canceled")
         rows = [o("t-e-1S", "market", "sell", "2026-12-22T17:30:09.412512Z", "2026-12-22T17:30:12.869482Z", legs=[stop]),
                 o("t-x-1S-0", "market", "buy", "2026-12-22T18:00:14.196956Z", "2026-12-22T18:00:17.589552Z")]
-        r = exposure.report(rows, PREFIX, utc(13, 0))
+        r = exposure.report(rows, PREFIX, utc(13, 0), (), whole(rows))
         self.assertEqual((r["status"], r["worst_no_stop_s"], r["positions"][0]["bare_s"]), ("breach", 6.57, 3.177))
 
     def case(self, *orders, now=59):
-        return exposure.report(list(orders), PREFIX, exposure.ts(self.T % now))
+        return exposure.report(list(orders), PREFIX, exposure.ts(self.T % now), (), whole(orders))
 
     def test_edges(self):
         leg = lambda end, qty=7: self.order("s", "stop", "sell", 1, end, "canceled", qty=qty)  # noqa: E731
@@ -394,10 +413,31 @@ class Exposure(unittest.TestCase):
         good = self.order("t-e-1", "market", "buy", 0, 1)
         for bad in ({**good, "filled_at": "soon"}, {**good, "filled_qty": "many"}, {**good, "submitted_at": None}, {k: v for k, v in good.items() if k != "id"}):
             self.assertEqual(self.case(bad)["status"], "unknown")
+        self.assertEqual(self.case(good)["status"], "breach")
+        self.assertEqual(exposure.report([good], PREFIX, exposure.ts(self.T % 59))["status"], "unknown")      # no single executions
+
+    def test_a_stop_can_only_sell_what_it_has_not_sold_yet(self):
+        """Three for five, two sold: one share of stop is left for three."""
+        e = self.order("t-e-1", "market", "buy", 0, 1, qty=5)
+        s = self.order("t-s-1-0", "stop", "sell", 1, qty=3, status="partially_filled", filled=2, updated_at=self.T % 2)
+        ex = {**whole([e]), "t-s-1-0": [(exposure.ts(self.T % 2), 2.0)]}
+        r = exposure.report([e, s], PREFIX, exposure.ts(self.T % 50), (), ex)
+        self.assertEqual((r["status"], r["worst_no_stop_s"]), ("breach", 49))
+
+    def test_no_rounding_before_the_limit(self):
+        e, s = self.order("t-e-1", "market", "buy", 0, 1), self.order("t-s-1-0", "stop", "sell", 6, status="new")
+        for t, bad in (("2026-12-22T17:30:06.000000Z", "ok"), ("2026-12-22T17:30:06.000400Z", "breach")):
+            r = exposure.report([e, {**s, "submitted_at": t}], PREFIX, exposure.ts(self.T % 50), (), whole([e]))
+            self.assertEqual(r["status"], bad)
+
+    def test_a_cancel_under_way_is_not_protection(self):
+        e, s = self.order("t-e-1", "market", "buy", 0, 1), self.order("t-s-1-0", "stop", "sell", 1, status="pending_cancel", updated_at=self.T % 10)
+        self.assertEqual(self.case(e, s, now=14)["worst_no_stop_s"], 4)
+        self.assertEqual(self.case(e, s, now=20)["status"], "breach")
 
     def test_night(self):
         e = {**self.order("t-e-1", "market", "buy", 0, 1), "legs": [{**self.order("s", "stop", "sell", 1), "status": "new", "filled_qty": "0", "filled_at": None}]}
-        r = exposure.report([e], PREFIX, exposure.ts("2026-12-23T14:00:00Z"))
+        r = exposure.report([e], PREFIX, exposure.ts("2026-12-23T14:00:00Z"), (), whole([e]))
         self.assertEqual((r["status"], r["worst_no_stop_s"]), ("breach", 0.0))                     # a GTC stop, but the market is shut
 
 

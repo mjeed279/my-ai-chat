@@ -1,6 +1,6 @@
 {
   "id": "stocks-in-play-2024-2026",
-  "status": "DRAFT 7 for independent review (rounds 15 and 16 applied; data facts of 2026-12-23). Not locked, not merged, not run on the judged period. No profit has been computed on market data.",
+  "status": "DRAFT 8 for independent review (rounds 15 and 16 applied; data facts of 2026-12-23). Not locked, not merged, not run on the judged period. No profit has been computed on market data.",
   "drafted": "2026-12-22; draft 4 on 2026-12-23; draft 5 the same day; draft 6 after the data probe",
   "base_document": "coordination/DESIGN-stocks-in-play.md (proposed specification of 2026-12-22). This file wins where they differ.",
   "roles": {
@@ -75,7 +75,8 @@
       "capital": "the carried value is subtracted from the next session's equity",
       "training_border": "a forced trade of the last training session is dropped from training, because its exit lies in the judged period",
       "reported": "number, value and result of forced trades"
-    }
+    },
+    "halts_limit": "no official list of halts for the judged years has been obtained; trading/prereg/halts.json is empty. That is not evidence that there were none. A halt shorter than 290 s, or one with trades printed inside it, is not seen under either reading, so some fills may be counted that were impossible. Both readings must pass; a list obtained before the lock is applied under both"
   },
   "size": {
     "rule": "smallest of 0.02% of equity at risk, 5% of equity, 1% of the stock's MEAN opening volume over the 14 previous sessions",

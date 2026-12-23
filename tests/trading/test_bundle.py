@@ -236,6 +236,25 @@ class Afterwards(unittest.TestCase):
         self.assertIn("protection_restored", kinds(r))
         self.assertNotIn("protection_unknown", [e.get("reason") for e in r.events])
 
+    def test_an_execution_without_its_order_is_noticed_whenever_it_appears(self):
+        """In the middle of a quiet session within minutes; just before the end at the end."""
+        for after, minutes, during in ((3, 15, True), (3, 5, False)):
+            with self.subTest(minutes=minutes):
+                r, b, _, clock = session(path=P.quiet)
+                real, t0 = b.executions, clock.now()
+                b.executions = lambda *a: {**real(*a), **({"ghost": [(utc(9, 40).astimezone(P.ET).replace(tzinfo=None), 10, 100.0)]} if clock.now() > t0 + timedelta(minutes=after) else {})}
+                r.run(max_minutes=minutes)
+                at = [e["t"] for e in r.events if e.get("reason") == "protection_unknown"]
+                self.assertTrue(at and r.failed)
+                self.assertEqual(at[0] < P.iso(clock.now() - timedelta(minutes=2)), during)
+
+    def test_a_stop_that_is_only_received_protects_nothing(self):
+        e = {"id": "1", "client_order_id": "t-e-1", "type": "market", "side": "buy", "qty": "5", "filled_qty": "5", "status": "filled", "submitted_at": DAY + "15:00:00Z", "filled_at": DAY + "15:00:01Z", "legs": None}
+        s = {"id": "2", "client_order_id": "t-s-1-0", "type": "stop", "side": "sell", "qty": "5", "filled_qty": "0", "submitted_at": DAY + "15:00:01Z", "created_at": DAY + "15:00:01Z", "legs": None}
+        for status, want in (("new", "ok"), ("pending_new", "breach")):
+            r = exposure.report([e, {**s, "status": status}], "t", exposure.ts(DAY + "15:00:30Z"), (), B.whole([e]))
+            self.assertEqual(r["status"], want)
+
     def test_a_stop_that_is_confirmed_late_is_then_declared_once(self):
         r, b, _, clock = session(path=hold, stop_leg=False)
         order, orders = b.order, b.orders

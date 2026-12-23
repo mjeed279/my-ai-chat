@@ -1,6 +1,6 @@
 {
-  "id": "vwap-reclaim-2018-2026",
-  "status": "DRAFT 1 for independent review. Not locked, no code yet, no outcome of this rule has been computed on market data.",
+  "id": "vwap-reclaim-2020-2026",
+  "status": "DRAFT 2 for independent review. Not locked. No outcome of this rule has been computed on market data.",
   "drafted": "2026-12-23",
   "roles": {
     "author": "Claude, from ChatGPT's hypothesis of round 14 and the terms agreed in rounds 15 and 16 (owner's order of 2026-12-23 moved the writing to Claude)",
@@ -10,11 +10,18 @@
   "market_reason": "Sellers who had to trade early may be exhausted; buyers then pay above the day's average price. This is an explanation, not evidence.",
   "variant_of": "trading/strategies/reclaim.py (ChatGPT, 2026-12-21), deferred for ties and missing minutes and never judged on market data",
   "periods": {
-    "why": "point-in-time universe coverage can be audited only from 2018-08-01, the first FINRA consolidated file",
-    "judge": ["2018-08-01", "2023-12-29"],
-    "confirm": ["2024-01-02", "2026-12-21"],
+    "why": "the free IEX history begins on 2020-07-27 (read from the source on 2026-12-23), and every decision of this rule needs IEX. Twenty earlier sessions are needed for the relative volume. Draft 1 began in August 2018: that was impossible",
+    "judge": [
+      "2020-09-01",
+      "2023-12-29"
+    ],
+    "confirm": [
+      "2024-01-02",
+      "2026-12-21"
+    ],
     "rule": "one run each, in this order. The second is run only if the first passes. Both must pass every condition. Nothing is fitted or chosen on either",
-    "development_period": "none: every number below was fixed without looking at an outcome"
+    "development_period": "none: every number below was fixed without looking at an outcome",
+    "consequence": "the first period holds about 840 sessions, all of one market era that includes the 2020-2021 surge in retail trading. A pass there alone would say little"
   },
   "independence_audit": {
     "checked": "trading/trials.json, trading/shadow.json, coordination/DEFERRED.md and the room, 2026-12-23",
@@ -26,14 +33,19 @@
       "the scanner study read opening bars of the last 100 sessions: selection and price levels only, no outcomes"
     ],
     "will_be_seen_elsewhere": "Stocks in Play trains on 2016-2023 and is judged on 2024-2026 with overlapping stocks. This file must be locked before any outcome of that study is read",
-    "judgement": "2018-2023 is unseen for this rule. 2024-2026 is NOT independent: related families were seen on funds in it. Neither period may be called fully independent"
+    "judgement": "2020-2023 is unseen for this rule. 2024-2026 is NOT independent: related families were seen on funds in it. Neither period may be called fully independent"
   },
   "versions": {
     "I": "every decision input from IEX as it arrived. The only version that is judged, because it is what the bot can see for free in real time",
     "S": "the same rule on SIP inputs. Reference only: the free plan delivers SIP 15 minutes late"
   },
   "universe": {
-    "from_previous_sessions_only": ["last close >= 5 USD", "mean daily dollar volume of the previous 20 sessions >= 20 million USD (SIP)", "ATR(14) > 0.50 USD", "common shares; no funds, warrants, rights, units, preferreds"],
+    "from_previous_sessions_only": [
+      "last close >= 5 USD",
+      "mean daily dollar volume of the previous 20 sessions >= 20 million USD (SIP)",
+      "ATR(14) > 0.50 USD",
+      "common shares; no funds, warrants, rights, units, preferreds"
+    ],
     "adjustment": "raw prices, adjusted only for splits already effective that day",
     "coverage": "same FINRA audit and limits as stocks-in-play: >= 99% of ticker-days, no day below 97%, otherwise no test is run"
   },
@@ -85,7 +97,7 @@
     "simultaneous_signals": "sent in the order of the selection rank. Twenty stocks at 5% cannot exceed 100% of equity, so none is cut",
     "with_another_strategy": "own book here. A joint limit belongs to the portfolio stage and is fixed before it"
   },
-  "costs": "as in stocks-in-play: cross the displayed quote, 1 bp a side, dated SEC and TAF fees; doubled-cost run on the same fills. Timing is inside the engine (5 s + 1 s) and is not added again; 5 and 10 s more are reported",
+  "costs": "as in stocks-in-play: cross the displayed quote, 1 bp a side, dated SEC and TAF fees; doubled-cost run on the same fills. Timing is inside the engine (5 s + 1 s) and is not added again; 5 and 10 s more are reported. SIP quote sizes are round lots through 2025-10-31 and shares from 2025-11-03; the data module converts them",
   "pass_all_in_each_period": [
     "mean daily net return: lower end of the 90% interval above 0 (stationary bootstrap of sessions, block 10, 10,000 draws, seed 20261222); sessions without trades count as 0",
     "still positive with doubled costs",
@@ -96,10 +108,17 @@
     "at least 200 trades; fewer is no evidence, not a failure of the idea, and closes the cycle all the same"
   ],
   "tests": "one per period, no search. Both periods are entered in trading/trials.json before the first run",
-  "reported_not_judged": ["version S", "by year", "without the best 5%", "share of candidates lost to each refusal", "minutes missing on IEX", "results by hour"],
+  "reported_not_judged": [
+    "version S",
+    "by year",
+    "without the best 5%",
+    "share of candidates lost to each refusal",
+    "minutes missing on IEX",
+    "results by hour"
+  ],
   "blocking_before_lock": [
     "ChatGPT's review of this text",
-    "IEX minute bars with vw available for the whole period and for delisted tickers",
+    "IEX minute bars with vw for delisted tickers and for stocks with few IEX trades (the history itself was checked: from 2020-07-27)",
     "count, without any outcome, how many signals a year the rule gives; below 40 a year it cannot reach 200 trades in the first period and is withdrawn",
     "quoted spreads of the candidates against the 6 bps assumption",
     "engine extended with target and time exit, with attack tests",

@@ -121,6 +121,7 @@ TRANSIENT = (408, 425, 429, *range(500, 600))    # no usable answer: an order ma
 EMERGENCY = ("emergency_stop", "manual_emergency")
 LAST_RESORT = timedelta(seconds=60)       # before the close: an exit now matters more than keeping the stop
 OUTAGE = timedelta(minutes=2)
+BEAT = timedelta(seconds=20)          # how often a running session marks its log
 FAR_TARGET = 0.20                         # a bracket's target, out of reach until we move it
 EXIT_PADS = (0.002, 0.01)                 # how far through the last price the moved target goes, first and second try
 EXIT_TRIES = 4                            # moves in one go; then again within the minute, the stop still working
@@ -586,6 +587,7 @@ class Runner:
                                                # every later history must show them
         self.restoring: str | None = None      # a new stop that is not confirmed yet
         self.measured: dict[str, tuple] = {}   # position start -> what was logged about its exposure
+        self.alive_at: datetime | None = None  # the last mark that this process was running its loop
         self.last_book: Book | None = None     # what the strategy is told while history is unreadable
 
     def log(self, kind, **kw):
@@ -1304,13 +1306,23 @@ class Runner:
             if protect:
                 self.guarded(self.protect)
 
+    def beat(self) -> None:
+        """The runner's heartbeat (E4): the log proves that the loop was turning. ``session.py``
+        reads the silences. Nothing else depends on it."""
+        if self.alive_at is None or self.now() - self.alive_at >= BEAT:
+            self.alive_at = self.now()
+            self.log("alive")
+
     def pause(self, seconds: float) -> None:
         """Sleep, but look every 5 s while the position may be without a stop."""
         end = self.now() + timedelta(seconds=seconds)
         while self.exposed and self.now() < end:
             self.sleep(min(5.0, max(0.1, (end - self.now()).total_seconds())))
             self.guarded(self.minute)
-        self.sleep(max(0.0, (end - self.now()).total_seconds()))
+            self.beat()
+        while (left := (end - self.now()).total_seconds()) > 0:
+            self.sleep(min(left, BEAT.total_seconds()))
+            self.beat()
 
     def run(self, max_minutes: float = 340) -> list[dict]:
         if not self.cfg.get("enabled"):
@@ -1372,6 +1384,7 @@ class Runner:
         today_open = datetime.combine(self._local(self.now()).date(), datetime.min.time()).replace(hour=9, minute=30)
         while True:
             now = self.now()
+            self.beat()
             if now >= flat_at:
                 self.close_out("end_of_day", close_utc - timedelta(seconds=15))
                 b = self.safe_book()
@@ -1568,7 +1581,7 @@ def main(argv=None) -> int:
             with open(step, "a", encoding="utf-8") as f:
                 f.write(f"### Paper {cfg['symbol']} ({cfg['strategy']}) — {a.action}\n\n")
                 for e in r.events:
-                    if e["kind"] not in ("warm_up",):
+                    if e["kind"] not in ("warm_up", "alive"):
                         f.write(f"- `{e['t']}` {e['kind']} " + ", ".join(f"{k}={v}" for k, v in e.items() if k not in ("t", "kind")) + "\n")
     return code
 

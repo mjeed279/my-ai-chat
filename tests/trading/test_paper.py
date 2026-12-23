@@ -1026,17 +1026,17 @@ class Connection(unittest.TestCase):
         self.assertEqual(len(log), 3)
 
     def test_lost_answer_is_looked_up_before_sending_again(self):
-        a, log = self.adapter([TimeoutError(), (200, {"id": "7", "status": "new"})])          # it had arrived
+        a, log = self.adapter([TimeoutError(), (200, {"id": "7", "status": "new", "client_order_id": "t-x-1"})])          # it had arrived
         self.assertEqual(a.submit_market("QQQ", 7, 1, "t-x-1")["id"], "7")
         self.assertEqual([m for m, *_ in log], ["POST", "GET"])
         a, log = self.adapter([TimeoutError(), (404, None), (200, {"id": "8", "status": "new"})])
         self.assertEqual(a.submit_market("QQQ", 7, 1, "t-x-1")["id"], "8")
         self.assertEqual([c for m, _, c in log if m == "POST"], ["t-x-1"] * 2)   # same id
         a, log = self.adapter([TimeoutError(), (404, None), (422, {"message": "client_order_id must be unique"}),
-                               (200, {"id": "9", "status": "new"})])                          # it arrived in between
+                               (200, {"id": "9", "status": "new", "client_order_id": "t-s-1"})])                          # it arrived in between
         self.assertEqual(a.submit_stop("QQQ", 7, 1, 520, "t-s-1")["id"], "9")
         for code in (408, 500, 502, 520, 599):                              # an answer that decides nothing
-            a, log = self.adapter([(code, None), (200, {"id": "7", "status": "new"})])
+            a, log = self.adapter([(code, None), (200, {"id": "7", "status": "new", "client_order_id": "t-x-1"})])
             self.assertEqual(a.submit_market("QQQ", 7, 1, "t-x-1")["id"], "7")
             self.assertEqual([m for m, *_ in log], ["POST", "GET"])
 

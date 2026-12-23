@@ -227,6 +227,27 @@ class SeenWorking(unittest.TestCase):
             self.assertTrue(r.failed)
 
 
+class Afterwards(unittest.TestCase):
+    """Side effects of the fixes for the reviewer's batch."""
+
+    def test_a_stop_restored_a_moment_ago_does_not_make_the_history_look_incomplete(self):
+        r, b, _, _ = session(path=hold, stop_leg=False)
+        r.run(max_minutes=20)
+        self.assertIn("protection_restored", kinds(r))
+        self.assertNotIn("protection_unknown", [e.get("reason") for e in r.events])
+
+    def test_a_stop_that_is_confirmed_late_is_then_declared_once(self):
+        r, b, _, clock = session(path=hold, stop_leg=False)
+        order, orders = b.order, b.orders
+        told = lambda o: {**o, "status": "pending_new"} if o["type"] == "stop" and clock.now() < utc(10, 0, 12) else o     # noqa: E731
+        b.order, b.orders = (lambda i: told(order(i))), (lambda *a: [told(o) for o in orders(*a)])
+        r.run(max_minutes=20)
+        k = [e for e in r.events if e["kind"].startswith("protection_")]
+        self.assertEqual([e["kind"] for e in k], ["protection_unconfirmed", "protection_restored"])
+        self.assertEqual(len(calls(b, "stop")), 1)                     # never a second stop beside it
+        self.assertFalse(r.exposed)
+
+
 class NotApproved(unittest.TestCase):
     def test_replace_cannot_be_switched_on_by_the_configuration(self):
         with tempfile.TemporaryDirectory() as d:

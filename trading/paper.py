@@ -581,7 +581,9 @@ class Runner:
         self.close_utc: datetime | None = None
         self.orders_seen: list[dict] | None = None     # the last order history read
         self._executions: tuple | None = None
-        self.confirmed: set[str] = set()       # orders of this run that the broker acknowledged: its history must show them
+        self.reads = 0                         # order histories read so far
+        self.confirmed: dict[str, int] = {}    # orders of this run that the broker acknowledged, and after which read:
+                                               # every later history must show them
         self.restoring: str | None = None      # a new stop that is not confirmed yet
         self.measured: dict[str, tuple] = {}   # position start -> what was logged about its exposure
         self.last_book: Book | None = None     # what the strategy is told while history is unreadable
@@ -614,6 +616,7 @@ class Runner:
         ex = self.broker.executions(self.sym, since) if strangers(orders, self.prefix) else None
         b = build_book(orders, self.prefix, self._local(self.now()).date(), ex)
         self.orders_seen = orders
+        self.reads += 1
         return b
 
     def safe_book(self) -> Book | None:
@@ -674,7 +677,7 @@ class Runner:
                 o = None
             if o is not None:
                 del self.lost[cid]
-                self.confirmed.add(cid)
+                self.confirmed[cid] = self.reads
                 self.log("order_resolved", order=cid, outcome="found", status=o.get("status"))
             else:
                 self.block("order_unknown", order=cid)
@@ -700,7 +703,8 @@ class Runner:
         try:
             b = self.last_book if self.orders_seen is not None and self.last_book is not None and "book_unreadable" not in self.blocks else None
             if b is not None:
-                gone = self.confirmed - {str(o.get("client_order_id")) for o in self.orders_seen}
+                shown = {str(o.get("client_order_id")) for o in self.orders_seen}
+                gone = {c for c, n in self.confirmed.items() if n < self.reads and c not in shown}
                 if gone:
                     raise BrokerError(f"the history lacks orders that the broker had confirmed: {', '.join(sorted(gone))[:100]}")
             cuts = [] if b is None else [(ts.replace(tzinfo=NY), q) for ts, q in b.cuts]
@@ -922,7 +926,7 @@ class Runner:
         cid = f"{self.prefix}-s-{b.key or 'none'}-{b.n_stops}"
         try:
             o = self.broker.submit_stop(self.sym, need, side, price, cid)
-            self.confirmed.add(cid)
+            self.confirmed[cid] = self.reads
             got = self._wait(o["id"], done=(*STOPPING, *FINAL, "pending_cancel"), seconds=3)
             st = got.get("status")
             if st in ("pending_new", None):    # received, not working yet: no claim before it is confirmed
@@ -1064,7 +1068,7 @@ class Runner:
             cid = f"{self.prefix}-x-{b.key or 'none'}-{b.n_exits}"
             try:
                 o = self.broker.submit_market(self.sym, abs(b.qty), -1 if b.qty > 0 else 1, cid)
-                self.confirmed.add(cid)
+                self.confirmed[cid] = self.reads
                 cur = self._wait(o["id"])
             except RuntimeError as e:
                 if is_duplicate(e):
@@ -1190,7 +1194,7 @@ class Runner:
                 self.block("order_unknown", order=cid)
             self.reconcile()
             return
-        self.confirmed.add(cid)
+        self.confirmed[cid] = self.reads
         cur = self._wait(o["id"])
         status = cur.get("status")
         if status != "filled":                # partial or still working: stop the remainder

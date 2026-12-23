@@ -4,8 +4,9 @@ A session counts only when all of this is true:
   - the runner's log has no silence over ``GAP`` from the open until it is flat, five minutes
     before the close, hand-overs between two runs included;
   - the independent closer was watching from the open to the close (``closer.coverage``);
-  - the session ended in order, every run that worked was green and left a whole log, nobody
-    pressed the emergency stop, and no position was without a stop for too long.
+  - the session ended in order, every run that touched it was green, from main, on its first
+    attempt, and left a whole log, whatever its title; nobody pressed the emergency stop;
+  - every trade of the day has its own exposure record, and all are within the limit.
 Anything unknown does not count. Nothing here trades, blocks an entry or touches an order.
 
 The verdict and the raw logs are written to the branch ``paper-sessions``, one file a day, because
@@ -44,6 +45,29 @@ def silences(logs: list[list[dict]], opened: datetime, until: datetime) -> list[
     return [{"from": a.isoformat(), "to": b.isoformat(), "seconds": (b - a).total_seconds()} for a, b in zip(points, points[1:]) if b - a > GAP]
 
 
+def exposure_gaps(day: str, every: list[dict], runner: list[dict]) -> list[str]:
+    """What the exposure records leave open. Every run reports all positions since the start, so
+    those that ended on an earlier day belong to that day's verdict. The number of trades is the
+    broker's own count at the end of the session, or the entries in the logs if they are more."""
+    why, proven = [], set()
+    for e in (e for e in every if e.get("kind") == "exposure"):
+        if e.get("status") in ("ok", "breach") and e.get("start") and e.get("end") and not e.get("still_open"):
+            if at(e["end"]).astimezone(NY).date().isoformat() != day:
+                continue
+            if e["status"] == "ok":
+                proven.add(e["start"])
+                continue
+        why.append(f"exposure {e.get('status')}: {e.get('no_stop_s', e.get('error'))}")
+    ends = [e.get("trades_today") for e in runner if e.get("kind") == "session_end"]
+    if not ends or any(type(n) is not int for n in ends):
+        why.append("the number of trades is not known")
+    logged = {e.get("order") for e in runner if e.get("kind") == "entry" and e.get("filled_qty")}
+    trades = max([n for n in ends if type(n) is int] + [len(logged)])
+    if len(proven) < trades:
+        why.append(f"{trades} trades and {len(proven)} exposure records")
+    return why
+
+
 def judge(day: str, hours: tuple[datetime, datetime] | None, runs: list[dict]) -> dict:
     """``runs``: [{workflow, id, title, conclusion, commit, events or None, problem}] of that day."""
     out = {"day": day, "commits": sorted({r["commit"] for r in runs}), "runs": [{k: r[k] for k in ("workflow", "id", "title", "conclusion")} for r in runs]}
@@ -68,45 +92,57 @@ def judge(day: str, hours: tuple[datetime, datetime] | None, runs: list[dict]) -
     if watch["eligible"] is not True:
         why += [f"closer not watching for {g['seconds']:.0f} s from {g['from']}" for g in watch["gaps"] if g["seconds"] > GAP.total_seconds()]
     every = [e for r in runs for e in r["events"] or []]
-    why += [f"exposure {e.get('status')}: {e.get('no_stop_s', e.get('error'))}" for e in every if e.get("kind") == "exposure" and e.get("status") != "ok"]
+    why += exposure_gaps(day, every, [e for r in mine for e in r["events"] or []])
     why += [f"{e['kind']} at {e['t']}" for e in every if e.get("kind") in ("internal_error", "broker_outage", "leftover_position", "closer_acting", "emergency_stop", "manual_flatten")]
     return {**out, "eligible": not why, "no_session": False, "reasons": why, "open": opened.isoformat(), "close": close.isoformat(),
             "entries_blocked": [[e["t"], e.get("reason")] for e in every if e.get("kind") == "entries_blocked"]}
 
 
-def collect(repo: str, token: str, day: str, get=run_journal._get) -> list[dict]:
-    """Every run created that day in both workflows, with its log. Raises while one still works."""
+def collect(repo: str, token: str, day: str, span: tuple[datetime, datetime], get=run_journal._get) -> list[dict]:
+    """Every run of both workflows that touched the session, with its log. No title is left out: an
+    unknown one is judged like the others. A run started again keeps its first date and number, so
+    runs of the last 31 days are looked at, the time GitHub allows for that. Raises while one works."""
     base, out = f"{run_journal.API}/repos/{repo}/actions", []
+    opened, close = span
+    since = (date.fromisoformat(day) - timedelta(days=31)).isoformat()
     for workflow, prefix in ((RUNNER, "paper-log"), (CLOSER, "closer-log")):
-        page, runs = 1, []
+        page, runs, total = 1, {}, None
         while True:
-            d = json.loads(get(f"{base}/workflows/{workflow}/runs?created={day}&per_page=100&page={page}", token))
-            runs += d["workflow_runs"]
+            d = json.loads(get(f"{base}/workflows/{workflow}/runs?created={since}..{day}&per_page=100&page={page}", token))
+            runs |= {r["id"]: r for r in d["workflow_runs"]}
+            total = d["total_count"]
             if len(d["workflow_runs"]) < 100:
                 break
             page += 1
-        if len(runs) != d["total_count"]:
-            raise RuntimeError(f"{workflow}: {len(runs)} runs of {d['total_count']}")
-        for r in runs:
-            if workflow == RUNNER and r["display_title"] not in ("run", "scheduled", "flatten"):
+        if len(runs) != total:
+            raise RuntimeError(f"{workflow}: {len(runs)} runs of {total}")
+        for r in runs.values():
+            if at(r["created_at"]) > close + timedelta(hours=1) or (r["status"] == "completed" and at(r["updated_at"]) < opened):
                 continue
             if r["status"] != "completed":
                 raise RuntimeError(f"run {r['id']} is still {r['status']}")
             x = {"workflow": workflow, "id": r["id"], "title": r["display_title"], "conclusion": r["conclusion"], "commit": r["head_sha"], "events": None, "problem": None}
+            out.append(x)
+            if r.get("run_attempt") != 1:
+                x["problem"] = f"started again (attempt {r.get('run_attempt')}): an earlier log may be hidden"
+                continue
+            if r.get("head_branch") != "main":
+                x["problem"] = f"ran the code of {r.get('head_branch')}"
+                continue
             found = [a for a in json.loads(get(f"{base}/runs/{r['id']}/artifacts", token))["artifacts"] if a["name"] == f"{prefix}-{r['id']}" and not a.get("expired")]
-            if found:
+            if len(found) == 1:
                 try:
                     with zipfile.ZipFile(io.BytesIO(get(f"{base}/artifacts/{found[0]['id']}/zip", token))) as z:
                         x["events"] = run_journal.events("".join(z.read(n).decode() for n in z.namelist() if n.endswith(".jsonl")))
                     x["problem"] = None if x["events"] else "an empty log"
                 except (ValueError, zipfile.BadZipFile) as e:
                     x["problem"] = f"a damaged log: {e}"[:120]
-            else:
-                jobs = json.loads(get(f"{base}/runs/{r['id']}/jobs", token))["jobs"]
-                if r["conclusion"] == "cancelled" and not any(j.get("steps") or j.get("runner_id") for j in jobs):
-                    continue                                    # cancelled while it waited: it never worked
-                x["problem"] = "worked and left no log"
-            out.append(x)
+                continue
+            jobs = json.loads(get(f"{base}/runs/{r['id']}/jobs", token))["jobs"]
+            if not found and r["conclusion"] == "cancelled" and not any(j.get("steps") or j.get("runner_id") for j in jobs):
+                out.pop()                                       # cancelled while it waited: it never worked
+                continue
+            x["problem"] = f"worked and left {len(found) or 'no'} log{'s' if found else ''}"
     return out
 
 
@@ -143,7 +179,7 @@ def main(argv=None) -> int:
     h = hours(AlpacaPaper(os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", "")), day)
     if h and now < h[1] + timedelta(minutes=5):
         raise SystemExit("the session is not over")
-    runs = collect(repo, token, day)
+    runs = collect(repo, token, day, h) if h else []
     v = judge(day, h, runs)
     print(json.dumps(v, indent=1))
     if a.keep and not v["no_session"]:

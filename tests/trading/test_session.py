@@ -26,14 +26,18 @@ def marks(a, b, kind="alive", step=20):
     return out
 
 
+RECORD = ev(CLOSE - timedelta(minutes=4, seconds=58), "exposure", status="ok", no_stop_s=1.0, start=(OPEN + timedelta(hours=4, minutes=9)).isoformat(), end=(CLOSE - timedelta(minutes=5)).isoformat())
+OLD = ev(CLOSE - timedelta(minutes=4, seconds=58), "exposure", status="breach", no_stop_s=6.57, start="2026-12-22T15:01:00+00:00", end="2026-12-22T16:00:00+00:00")     # reported again by every run
+
+
 def day():
     """Two runners with a hand-over of 8 s, two closers with one of 30 s."""
     cut, flat = OPEN + timedelta(hours=4), CLOSE - timedelta(minutes=5)
     run = lambda w, i, e: {"workflow": w, "id": i, "title": "run", "conclusion": "success", "commit": "c" * 40, "events": e, "problem": None}  # noqa: E731
     return [run(S.RUNNER, 1, [*marks(OPEN + timedelta(seconds=7), cut), ev(cut, "handoff")]),
-            run(S.RUNNER, 2, [*marks(cut + timedelta(seconds=8), flat), ev(flat + timedelta(seconds=2), "exposure", status="ok", no_stop_s=1.0), ev(flat + timedelta(seconds=7), "session_end")]),
-            run(S.CLOSER, 3, [ev(OPEN + timedelta(seconds=6), "closer_watching"), *marks(OPEN + timedelta(minutes=5), cut, "closer_seen", 300), ev(cut, "closer_handoff", blind=False)]),
-            run(S.CLOSER, 4, [ev(cut + timedelta(seconds=30), "closer_watching"), *marks(cut + timedelta(minutes=5), CLOSE - timedelta(minutes=1), "closer_seen", 300), ev(CLOSE - timedelta(seconds=9), "closer_done")])]
+            run(S.RUNNER, 2, [*marks(cut + timedelta(seconds=8), flat), ev(cut + timedelta(minutes=9), "entry", order="p-e-1", filled_qty=5), OLD, RECORD, ev(flat + timedelta(seconds=7), "session_end", trades_today=1)]),
+            run(S.CLOSER, 3, [ev(OPEN + timedelta(seconds=6), "closer_watching"), *marks(OPEN + timedelta(seconds=26), cut, "closer_seen"), ev(cut, "closer_handoff", blind=False)]),
+            run(S.CLOSER, 4, [ev(cut + timedelta(seconds=30), "closer_watching"), *marks(cut + timedelta(seconds=50), CLOSE - timedelta(seconds=20), "closer_seen"), ev(CLOSE - timedelta(seconds=9), "closer_done")])]
 
 
 class Verdict(unittest.TestCase):
@@ -51,14 +55,23 @@ class Verdict(unittest.TestCase):
             "second runner missing": lambda r: r.pop(1),
             "no end of session": lambda r: r[1].update(events=[e for e in r[1]["events"] if e["kind"] != "session_end"]),
             "no closer": lambda r: (r.pop(), r.pop()),
-            "closer goes blind": lambda r: r[2]["events"].insert(5, ev(OPEN + h(minutes=22), "closer_blind", since=(OPEN + h(minutes=21)).isoformat())),
+            "closer goes blind": lambda r: r[2]["events"].insert(5, ev(OPEN + h(minutes=2), "closer_blind", since=(OPEN + h(minutes=1)).isoformat())),
             "closer killed": lambda r: r[3].update(events=r[3]["events"][:-3]),
             "closer acted": lambda r: r[2]["events"].insert(3, ev(OPEN + h(minutes=12), "closer_acting", reason="bare")),
             "red job": lambda r: r[0].update(conclusion="failure"),
             "cancelled at work": lambda r: r[0].update(conclusion="cancelled"),
             "lost log": lambda r: r[2].update(problem="worked and left no log", events=None),
-            "breach": lambda r: r[1]["events"].append(ev(CLOSE, "exposure", status="breach", no_stop_s=6.57)),
+            "breach": lambda r: r[1]["events"].append(ev(CLOSE, "exposure", status="breach", no_stop_s=6.57, start=OPEN.isoformat(), end=CLOSE.isoformat())),
             "unknown exposure": lambda r: r[1]["events"].append(ev(CLOSE, "exposure", status="unknown", error="x")),
+            "R1 no exposure record for the trade": lambda r: r[1]["events"].remove(RECORD),
+            "R1 the broker counts one more": lambda r: r[1]["events"][-1].update(trades_today=2),
+            "R1 the logs name one more": lambda r: r[0]["events"].insert(9, ev(OPEN + h(minutes=3), "entry", order="p-e-0", filled_qty=1)),
+            "R1 the number of trades is unknown": lambda r: r[1]["events"][-1].update(trades_today=None),
+            "R1 a position still open": lambda r: r[1]["events"].append({**RECORD, "still_open": True}),
+            "R1 only the old record": lambda r: (r[1]["events"].remove(RECORD), r[1]["events"].append({**OLD, "status": "ok"})),
+            "R2 closer frozen ten minutes": drop(2, h(hours=1), h(hours=1, minutes=10)),
+            "R2 closer frozen 80 s": drop(2, h(hours=1), h(hours=1, seconds=60)),
+            "R2 frozen, then blind": lambda r: (drop(2, h(hours=1), h(hours=1, minutes=10))(r), r[2]["events"].insert(182, ev(OPEN + h(hours=1, minutes=10, seconds=10), "closer_blind"))),
             "emergency stop": lambda r: r.append({**r[0], "id": 9, "title": "flatten", "events": []}),
         }
         for name, change in cases.items():
@@ -116,22 +129,42 @@ class Collect(unittest.TestCase):
             z.writestr("x.jsonl", text)
         return f.getvalue()
 
-    def run_(self, i, w=S.RUNNER, title="run", status="completed", conclusion="success"):
-        return {"w": w, "id": i, "display_title": title, "status": status, "conclusion": conclusion, "head_sha": "c"}
+    def run_(self, i, w=S.RUNNER, title="run", status="completed", conclusion="success", **k):
+        return {"w": w, "id": i, "display_title": title, "status": status, "conclusion": conclusion, "head_sha": "c", "head_branch": "main", "run_attempt": 1,
+                "created_at": "2026-12-28T13:07:00Z", "updated_at": "2026-12-28T19:00:00Z", **k}
+
+    def get(self, runs, logs=None, jobs=None):
+        return {r["id"]: r for r in S.collect("o/r", "t", DAY, (OPEN, CLOSE), self.serve(runs, logs or {}, jobs))}
 
     def test_each_log_is_read_and_each_missing_one_is_named(self):
-        runs = [self.run_(1), self.run_(2), self.run_(3, conclusion="cancelled"), self.run_(4), self.run_(5, title="broker-check"), self.run_(6, S.CLOSER)]
-        logs = {"1": self.zip('{"t":"2026-12-28T14:30:00Z","kind":"alive"}\n'), "4": self.zip('{broken}\n{"kind":"x"}\n'), "6": self.zip("")}
-        got = {r["id"]: r for r in S.collect("o/r", "t", DAY, self.serve(runs, logs, {"2": [{"steps": [1]}]}))}
-        self.assertEqual(sorted(got), [1, 2, 4, 6])             # 3 never started, 5 is no session
+        ok = self.zip('{"t":"2026-12-28T14:30:00Z","kind":"alive"}\n')
+        runs = [self.run_(1), self.run_(2), self.run_(3, conclusion="cancelled"), self.run_(4), self.run_(5, title="a new title"), self.run_(6, S.CLOSER)]
+        logs = {"1": ok, "4": self.zip('{broken}\n{"kind":"x"}\n'), "6": self.zip("")}
+        got = self.get(runs, logs, {"2": [{"steps": [1]}], "5": [{"steps": [1]}]})
+        self.assertEqual(sorted(got), [1, 2, 4, 5, 6])          # only 3 never started; no title is left out
         self.assertIsNone(got[1]["problem"])
-        self.assertTrue(all(got[i]["problem"] for i in (2, 4, 6)))
+        self.assertTrue(all(got[i]["problem"] for i in (2, 4, 5, 6)))
+
+    def test_r3_a_second_attempt_or_another_branch_is_named(self):
+        """A run of two weeks ago started again today keeps its first date."""
+        ok = self.zip('{"t":"2026-12-28T14:30:00Z","kind":"alive"}\n')
+        runs = [self.run_(1, run_attempt=2, created_at="2026-12-14T13:07:00Z"), self.run_(2, head_branch="claude/x"), self.run_(3, run_attempt=None)]
+        got = self.get(runs, {str(i): ok for i in (1, 2, 3)})
+        self.assertTrue(all(got[i]["problem"] for i in (1, 2, 3)))
+        asked = []
+        S.collect("o/r", "t", DAY, (OPEN, CLOSE), lambda u, t: (asked.append(u), b'{"total_count": 0, "workflow_runs": []}')[1])
+        self.assertTrue(all("created=2026-11-27..2026-12-28" in u for u in asked) and len(asked) == 2)
+        for r in got.values():
+            self.assertIs(S.judge(DAY, (OPEN, CLOSE), [*day(), r])["eligible"], False)
+
+    def test_runs_that_did_not_touch_the_session_are_left_out(self):
+        self.assertEqual(self.get([self.run_(1, updated_at="2026-12-28T14:29:59Z"), self.run_(2, created_at="2026-12-28T22:00:01Z", updated_at="2026-12-28T22:01:00Z")]), {})
 
     def test_a_running_job_or_a_short_list_stops_it(self):
         with self.assertRaises(RuntimeError):
-            S.collect("o/r", "t", DAY, self.serve([self.run_(1, status="in_progress")], {}))
+            self.get([self.run_(1, status="in_progress", updated_at="2026-12-27T00:00:00Z")])
         with self.assertRaises(RuntimeError):
-            S.collect("o/r", "t", DAY, lambda u, t: json.dumps({"total_count": 2, "workflow_runs": [self.run_(1)]}).encode())
+            S.collect("o/r", "t", DAY, (OPEN, CLOSE), lambda u, t: json.dumps({"total_count": 2, "workflow_runs": [self.run_(1)]}).encode())
 
     def test_a_kept_day_is_never_replaced(self):
         sent = []

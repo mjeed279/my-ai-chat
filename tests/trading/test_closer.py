@@ -3,7 +3,7 @@ earlier process of the day had confirmed. Simulated broker, through the real cli
 import json
 import os
 import unittest
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from unittest import mock
 
 from tests.trading import test_paper as P
@@ -310,8 +310,37 @@ class Coverage(unittest.TestCase):
     e = staticmethod(lambda kind, h, m, s=0, **kw: {"t": iso(utc(h, m, s)), "kind": kind, **kw})
 
     def of(self, *logs):
-        got = closer.coverage(list(logs), utc(9, 30), utc(16, 0))
+        got = closer.coverage([self.marked(x) for x in logs], utc(9, 30), utc(16, 0))
         return got["eligible"], [g["seconds"] for g in got["gaps"]]
+
+    def marked(self, log):
+        """The day's log with the marks a living closer writes between the events named by the test."""
+        at, out = lambda x: datetime.fromisoformat(x.replace("Z", "+00:00")), []  # noqa: E731
+        for a, b in zip(log, [*log[1:], None]):
+            out.append(a)
+            if b and a["kind"] in ("closer_watching", "closer_sees", "closer_seen") and not (b["kind"] == "closer_handoff" and b.get("blind")):
+                t, end = at(a["t"]) + timedelta(seconds=20), at(b.get("since") or b["t"])
+                while t < end:
+                    out.append({"t": iso(t), "kind": "closer_seen"})
+                    t += timedelta(seconds=20)
+        return out
+
+    def test_two_marks_prove_nothing_about_the_time_between_them(self):
+        """E4-REV-02: the process froze and came back; it never knew."""
+        e = self.e
+        for s, ok in ((60, True), (61, False), (600, False)):
+            log = self.marked([e("closer_watching", 9, 30), e("closer_done", 16, 0)])
+            t0 = utc(12, 0)
+            log = [x for x in log if not t0 < datetime.fromisoformat(x["t"].replace("Z", "+00:00")) < t0 + timedelta(seconds=s)]
+            log.insert(next(i for i, x in enumerate(log) if x["t"] == iso(t0)) + 1, {"t": iso(t0 + timedelta(seconds=s)), "kind": "closer_seen"})
+            got = closer.coverage([log], utc(9, 30), utc(16, 0))
+            self.assertEqual((got["eligible"], [g["seconds"] for g in got["gaps"]]), (ok, [] if ok else [s]))
+
+    def test_a_healthy_closer_leaves_no_gap_in_its_own_log(self):
+        clock = Clock(utc(9, 30))
+        c, cr, _ = beside(FakeAlpaca(clock, tape(P.quiet)), clock, plan=lambda i, m, p, at: (FAULTS["503"], "before") if 40 < i < 44 else None)
+        self.assertTrue(c.run(max_minutes=400))
+        self.assertTrue(closer.coverage([cr.events], utc(9, 30), utc(16, 0))["eligible"])
 
     def test_logs(self):
         e = self.e
@@ -334,7 +363,8 @@ class Coverage(unittest.TestCase):
         clock = Clock(utc(9, 30))
         c, cr, _ = beside(FakeAlpaca(clock, tape(P.quiet)), clock, plan=lambda i, m, p, at: (FAULTS["503"], "before") if utc(11, 0) < at < utc(11, 20) else None)
         self.assertFalse(c.run(max_minutes=400))
-        ok, gaps = self.of(cr.events)
+        got = closer.coverage([cr.events], utc(9, 30), utc(16, 0))
+        ok, gaps = got["eligible"], [g["seconds"] for g in got["gaps"]]
         self.assertEqual((ok, len([g for g in gaps if g > 60])), (False, 1))
         self.assertTrue(1150 < max(gaps) < 1300, gaps)
 

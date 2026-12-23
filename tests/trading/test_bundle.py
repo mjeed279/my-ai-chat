@@ -214,6 +214,18 @@ class RealTime(unittest.TestCase):
         self.assertIs(r.mono, time.monotonic)
 
 
+class SeenWorking(unittest.TestCase):
+    def test_a_new_stop_of_the_wrong_size_or_under_cancel_is_not_protection(self):
+        for lie in ({"qty": "48"}, {"status": "pending_cancel"}, {"filled_qty": "1"}):
+            r, b, _, _ = session(path=hold, stop_leg=False)
+            real = b.order
+            b.order = lambda oid: {**o, **lie} if (o := real(oid))["type"] == "stop" else o
+            r.run(max_minutes=8)
+            self.assertIn("protection_failed", kinds(r), lie)
+            self.assertNotIn("protection_restored", kinds(r), lie)
+            self.assertTrue(r.failed)
+
+
 class NotApproved(unittest.TestCase):
     def test_replace_cannot_be_switched_on_by_the_configuration(self):
         with tempfile.TemporaryDirectory() as d:
@@ -291,6 +303,12 @@ class Journal(unittest.TestCase):
     def test_it_reads_back_only_to_the_newest_complete_log(self):
         read = json.dumps({"kind": "journal_read"})
         self.assertEqual(self.github([self.run_(1), self.run_(2), self.run_(3)], {1: "damaged {\n{}\n", 2: read, 3: ""})(), set())
+
+    def test_nor_does_it_open_older_pages(self):
+        """A complete log on the first page; the damaged one is more than a hundred runs back."""
+        old = {**self.run_(1), "created_at": "2026-01-02T15:00:00Z"}
+        idle = [{"id": 1000 + n, "status": "completed", "display_title": "run", "created_at": f"2026-12-{1 + n // 24:02d}T{n % 24:02d}:00:00Z"} for n in range(150)]
+        self.assertEqual(self.github([old, *idle], {1: "damaged {\n{}\n", 1149: json.dumps({"kind": "journal_read"})})(), set())
 
     def test_damage(self):
         ok = json.dumps({"kind": "entry_sending", "order": self.cid})

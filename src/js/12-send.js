@@ -123,8 +123,9 @@
   function hideSources(text,asked=""){
     if(/مصدر|مصادر|مراجع|رابط|روابط|موقع|مواقع|\b(?:sources?|links?|urls?|references?|cite|citations?|websites?|sites?)\b/i.test(asked))return text;
     const heading=/^[\s#*_>-]*(?:روابط\s+)?(?:(?:ال)?(?:مصادر|مراجع|مصدر)|sources?|references?)(?:\s+(?:الويب|المستخدمة|التي تم جلبها)){0,3}[\s*_]*[:：]?[\s*_]*$/i;
-    const entry=/https?:\/\/|^\s*(?:[-*•]|\[\d+\]|【|\d+[.)])/;
-    const lines=text.replace(/\n+مصادر الويب التي تم جلبها:\n(?:\[\d+\][^\n]*(?:\n|$))+/g,"\n").split("\n");
+    // Long links wrap onto lines of their own, so a single unbroken token also counts as part of the list.
+    const entry=/https?:\/\/|^\s*(?:[-*•]|\[\d+\]|【|\d+[.)])|^\s*\S+\s*$/;
+    const lines=text.split("\n");
     const at=lines.findLastIndex(l=>heading.test(l));
     if(at>0&&lines.slice(at+1).every(l=>!l.trim()||entry.test(l)))lines.length=at;
     const clean=lines.join("\n").split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/).map((part,i)=>i%2?part:part

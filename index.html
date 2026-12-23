@@ -11,7 +11,7 @@
 <link rel="icon" type="image/svg+xml" href="./icon.svg">
 <link rel="apple-touch-icon" href="./apple-touch-icon.png">
 <meta name="apple-mobile-web-app-title" content="MY AI">
-<link rel="stylesheet" href="./app.css?v=3bfc9bc7f3">
+<link rel="stylesheet" href="./app.css?v=8ed1a0cf9b">
 </head>
 <body>
 <div id="sideBackdrop"></div>
@@ -289,45 +289,45 @@
 </dialog>
 <dialog id="studioMotion" aria-labelledby="artTitle"><div class="settings-head"><h2 id="artTitle">محرر الصور والحركة</h2><button id="artClose" class="iconbtn" aria-label="إغلاق المحرر">×</button></div></dialog>
 <dialog id="designView" aria-label="معاينة التصميم"><div class="settings-head"><strong>معاينة التصميم</strong><button id="phoneWidth">عرض الجوال</button><button id="closeDesign">إغلاق</button></div><small>معاينة محلية بدون تشغيل السكربتات أو تحميل موارد خارجية. راجع الكود قبل تشغيل الملف الكامل.</small></dialog>
-<dialog id="imageStudioDialog">
-  <div class="settings-head"><h2>استوديو الصور</h2><button id="closeImageStudio" class="iconbtn" aria-label="إغلاق">×</button></div>
-  <div class="option-card">
-    <div class="studio-field">
-      <button id="launchArt">فتح محرر الصور والحركة</button><label for="imageModelSelect">اختر مولّد الصور</label>
-      <select id="imageModelSelect" disabled><option>جارٍ تحميل النماذج...</option></select>
+<dialog id="imageStudioDialog" aria-label="استوديو الصور">
+  <header class="imgchat-head">
+    <button id="closeImageStudio" class="iconbtn" aria-label="إغلاق">×</button>
+    <div class="imgchat-title"><strong>استوديو الصور</strong>
+      <select id="imageModelSelect" disabled aria-label="اختر مولّد الصور"><option>جارٍ تحميل النماذج...</option></select>
     </div>
-    <div class="studio-field">
+    <div class="imgchat-tools">
+      <button id="launchArt" type="button">المحرر</button>
+      <button id="clearThread" type="button">مسح</button>
+    </div>
+  </header>
+  <div id="imageThread" class="imgchat-thread" aria-live="polite">
+    <p class="imgchat-empty">اكتب وصف صورة، أو أضف صورًا (حتى ٤) واكتب التعديل المطلوب.</p>
+  </div>
+  <p id="imageStudioStatus" class="imgchat-status"></p>
+  <div class="imgchat-composer">
+    <div id="studioRefs" class="imgchat-refs"></div>
+    <textarea id="imagePrompt" rows="1" placeholder="اكتب وصف الصورة التي تريد إنشاءها..."></textarea>
+    <div class="imgchat-row">
       <input id="studioPicker" type="file" accept="image/*" multiple hidden>
-      <button type="button" id="studioAttach" style="width:100%">＋ أضف صورًا للتعديل أو الدمج</button>
-      <div id="studioRefs"></div>
-      <p style="font-size:13px;color:var(--muted)">حتى ٤ صور مع FLUX.2. تُصغّر الصور على جهازك وتُرسل إلى Cloudflare عند التنفيذ. تقدر تكتب وصفًا بدون إرفاق صور.</p>
-      <label for="imagePrompt">وصف الصورة أو التعديل</label>
-      <textarea id="imagePrompt" placeholder="اكتب وصف الصورة التي تريد إنشاءها..."></textarea>
+      <button type="button" id="studioAttach" class="iconbtn" aria-label="أضف صورًا">＋</button>
+      <select id="imageSizeSelect" aria-label="أبعاد الصورة">
+        <option value="square">1:1</option>
+        <option value="portrait">3:4</option>
+        <option value="landscape">4:3</option>
+        <option value="story">9:16</option>
+      </select>
+      <button type="button" id="rewritePrompt" class="chip">تحسين الوصف</button>
+      <button type="button" id="undoPrompt" class="chip" hidden>استرجاع</button>
+      <button id="generateImage" class="send" aria-label="إرسال">↑</button>
     </div>
-    <div class="studio-field">
-      <button type="button" id="rewritePrompt">تحسين الوصف عبر Groq</button> <button type="button" id="undoPrompt" hidden>استرجاع الأصل</button>
+    <details class="imgchat-more">
+      <summary>خيارات</summary>
       <small id="artNote"></small>
       <div id="lucidControls" hidden><label for="artSeed">بذرة اختيارية</label><input id="artSeed" type="number" inputmode="numeric" min="0" max="2147483647" placeholder="عشوائية"><label><input type="checkbox" id="artDetail"> تفاصيل أعلى · ٣٦ خطوة بدل ٢٤</label></div>
-      <p>تحسين الوصف يرسل النص فقط. التوليد يستهلك حصة المزوّد وقد تُحتسب رسوم حسب خطتك.</p>
-      <label for="imageSizeSelect">أبعاد الصورة</label>
-      <select id="imageSizeSelect">
-        <option value="square">مربعة · 1:1</option>
-        <option value="portrait">عمودية · 3:4</option>
-        <option value="landscape">أفقية · 4:3</option>
-        <option value="story">طولية · 9:16</option>
-      </select>
-    </div>
-    <button id="generateImage" class="primary" style="width:100%">إنشاء الصورة</button>
-    <p id="imageStudioStatus">اختر النموذج واكتب وصف الصورة.</p>
-    <img id="generatedImage" alt="الصورة التي أنشأها MY AI" hidden>
-    <div class="studio-buttons">
-      <button id="reuseGenerated" hidden>عدّل النتيجة</button>
-      <button id="downloadGeneratedImage" disabled>تنزيل الصورة</button>
-      <button id="clearGeneratedImage">مسح النتيجة</button>
-    </div>
+      <p>تحسين الوصف يرسل النص فقط. التوليد يستهلك حصة المزوّد وقد تُحتسب رسوم حسب خطتك. حتى ٤ صور مع FLUX.2، وتُصغّر على جهازك قبل الإرسال.</p>
+      <p>Lucid Origin للتصاميم الإعلانية وتنسيق المنتجات. FLUX.2 Klein 4B هو الخيار الاقتصادي الافتراضي. FLUX.2 Dev يستهلك أكثر للحصول على تفاصيل أعلى. Z-Image Turbo يعمل عبر رصيد Cloudflare AI Gateway وقد تكون له تكلفة لكل صورة. حصة Workers AI المجانية محدودة يوميًا. Qwen Image 2.1 Turbo يتطلب حساب Alibaba Cloud في سنغافورة.</p>
+    </details>
   </div>
-  <div class="option-card"><strong>حول النماذج والتكلفة</strong><p>Lucid Origin للتصاميم الإعلانية وتنسيق المنتجات. FLUX.2 Klein 4B هو الخيار الاقتصادي الافتراضي. FLUX.2 Dev يستهلك أكثر للحصول على تفاصيل أعلى. Z-Image Turbo يعمل عبر رصيد Cloudflare AI Gateway وقد تكون له تكلفة لكل صورة. حصة Workers AI المجانية محدودة يوميًا.</p></div>
-  <div class="option-card"><strong>Qwen Image 2.1 Turbo</strong><p>يتطلب حساب Alibaba Cloud في سنغافورة. عند تفعيله قد تُخصم تكلفة كل صورة من حسابك.</p></div>
 </dialog>
 <dialog id="eng" aria-labelledby="engTitle">
 <div class="settings-head"><h2 id="engTitle">استوديو البرمجة</h2><button id="engClose" aria-label="إغلاق">×</button></div>
@@ -367,6 +367,6 @@
 <button class="primary" id="engSave">حفظ والعودة للمحادثة</button><p id="engError" role="alert"></p>
 </dialog>
 <script src="./site-inspector.js?v=39108a9eb1"></script>
-<script src="./app.js?v=d22da1bbc2"></script>
+<script src="./app.js?v=3b094066a0"></script>
 </body>
 </html>

@@ -24,4 +24,5 @@ jobs:
           node tests/mobile.cjs
           node tests/chat-prompts.cjs
           node tests/offline.cjs
+          node tests/image-studio-chat.cjs
           node tests/trading-pro.cjs

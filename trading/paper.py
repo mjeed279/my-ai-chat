@@ -662,9 +662,13 @@ class Runner:
         long it takes: entries stay blocked until it is found or the owner starts a ``resume`` run."""
         if not self.earlier_read:
             try:
-                for cid in self.earlier_fn(self._local(self.now()).date()):
+                found = self.earlier_fn(self._local(self.now()).date())
+                for cid in found:
                     self.lost.setdefault(cid, self.now())
                     self.log("order_carried", order=cid)     # so that the next run finds it in this log
+                for cid in sorted(getattr(found, "confirmed", ())):      # today's, by earlier runs: the history must show them too
+                    self.confirmed.setdefault(cid, self.reads)
+                    self.log("order_confirmed", order=cid)
                 self.log(run_journal.READ)                   # everything before this log is accounted for in it
                 self.earlier_read = True
                 self.unblock("earlier_run_unknown")
@@ -927,6 +931,7 @@ class Runner:
         try:
             o = self.broker.submit_stop(self.sym, need, side, price, cid)
             self.confirmed[cid] = self.reads
+            self.log("order_confirmed", order=cid)
             got = self._wait(o["id"], done=(*STOPPING, *FINAL, "pending_cancel"), seconds=3)
             st = got.get("status")
             if st in ("pending_new", None):    # received, not working yet: no claim before it is confirmed
@@ -1069,6 +1074,7 @@ class Runner:
             try:
                 o = self.broker.submit_market(self.sym, abs(b.qty), -1 if b.qty > 0 else 1, cid)
                 self.confirmed[cid] = self.reads
+                self.log("order_confirmed", order=cid)
                 cur = self._wait(o["id"])
             except RuntimeError as e:
                 if is_duplicate(e):
@@ -1195,6 +1201,7 @@ class Runner:
             self.reconcile()
             return
         self.confirmed[cid] = self.reads
+        self.log("order_confirmed", order=cid)
         cur = self._wait(o["id"])
         status = cur.get("status")
         if status != "filled":                # partial or still working: stop the remainder
@@ -1282,7 +1289,7 @@ class Runner:
         self.log("warm_up", bars=len(done), sessions=len({b.ts.date() for b in done}),
                  last=str(self.last_ts) if self.last_ts else None)
 
-    def persist(self, fn, what: str, until: datetime):
+    def persist(self, fn, what: str, until: datetime, protect: bool = True):
         """Retry a start-up read, keeping the position protected meanwhile. None when time is up."""
         while True:
             try:
@@ -1294,7 +1301,8 @@ class Runner:
             if self.now() >= until:
                 return None
             self.sleep(10)
-            self.guarded(self.protect)
+            if protect:
+                self.guarded(self.protect)
 
     def pause(self, seconds: float) -> None:
         """Sleep, but look every 5 s while the position may be without a stop."""
@@ -1493,6 +1501,8 @@ def settle_with_broker(r: Runner) -> bool:
     except RuntimeError as e:
         r.log("journal_unreadable", error=str(e)[:160])
         return False
+    for cid in sorted(getattr(ids, "confirmed", ())):
+        r.log("order_confirmed", order=cid)
     if note:
         r.log("journal_reset", note=note)
     r.log(run_journal.READ)

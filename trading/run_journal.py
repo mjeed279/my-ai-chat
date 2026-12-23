@@ -2,7 +2,8 @@
 
 A run writes ``entry_sending`` to its log before each entry and the outcome afterwards. The log is
 uploaded whatever happens, so the next run can read it. A run that has read the earlier logs writes
-every unknown entry it found into its own (``order_carried``) and then ``journal_read``: that log
+every unknown entry (``order_carried``) and every order of today (``order_confirmed``) it found into
+its own and then ``journal_read``: that log
 stands for everything before it. So the search goes back to the newest such log, however long the
 bot was off. A run that worked and left no log, or a damaged one, is an error: the caller blocks
 entries. Only the order itself, or the owner's ``resume`` run after asking the broker, ends an unknown.
@@ -67,6 +68,16 @@ def open_ids(rows, sent=()) -> set[str]:
     return sent
 
 
+class Unknown(set):
+    """The unknown entries. ``confirmed``: the day's orders that the broker acknowledged to earlier runs."""
+    confirmed: frozenset = frozenset()
+
+
+def confirmed_ids(rows, day: date) -> set[str]:
+    """Only ``order_confirmed`` says so. Its id carries the day: older ones are the book's business."""
+    return {str(e.get("order")) for e in rows if e.get("kind") == "order_confirmed" and f"{day:%Y%m%d}" in str(e.get("order"))}
+
+
 class _NoAuthRedirect(urllib.request.HTTPRedirectHandler):
     """The download address is signed: our token must not travel to another host."""
 
@@ -82,7 +93,7 @@ def _get(url: str, token: str) -> bytes:
         return r.read()
 
 
-def unresolved(repo: str, token: str, run_id: str, day: date, get=_get) -> set[str]:
+def unresolved(repo: str, token: str, run_id: str, day: date, get=_get) -> Unknown:
     """Walk back to the newest log that accounts for everything before it, then forward again."""
     base = f"{API}/repos/{repo}/actions"
     logs, broken, seen, done = [], None, set(), False
@@ -122,9 +133,11 @@ def unresolved(repo: str, token: str, run_id: str, day: date, get=_get) -> set[s
             break
     else:
         broken = broken or f"no complete log in the last {PAGES * 100} runs"
-    lost: set[str] = set()
+    lost, sure = Unknown(), set()
     for rows in reversed(logs):
-        lost = open_ids(rows, lost)
+        lost = Unknown(open_ids(rows, lost))
+        sure |= confirmed_ids(rows, day)
+    lost.confirmed = frozenset(sure)
     if broken:
         raise Broken(broken, lost)
     return lost

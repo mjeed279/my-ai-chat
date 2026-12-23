@@ -131,6 +131,13 @@ class NextDay(unittest.TestCase):
                 self.assertIsNone(b.position("QQQ"))
                 self.assertEqual([c[-1] for c in calls(b, "entry")][:1], [cid] if appears else [])
 
+    def test_every_unknown_entry_is_carried_not_only_the_first(self):
+        two = {"t-e-202601161459L", "t-e-202601191459S"}
+        r, *_ = session(path=hold)
+        r.earlier_fn, r.earlier_read = (lambda day: two), False
+        r.run(max_minutes=3)
+        self.assertEqual(run_journal.open_ids(lines(r)), two)
+
     def test_a_process_killed_while_sending_leaves_its_trace_on_disk(self):
         """A real process, a real SIGKILL inside the request, the real log file."""
         code = """

@@ -1,0 +1,13 @@
+# Paper-trading watchdog (free plan Cron Trigger). Deploy from this folder: npx wrangler deploy
+# Then set the one secret (never commit it): npx wrangler secret put GITHUB_TOKEN
+#   fine-grained token, repository mjeed279/my-ai-chat only, permission Actions: read and write.
+name = "my-ai-paper-watchdog"
+main = "worker.mjs"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[triggers]
+crons = ["*/5 * * * 1-5"]      # UTC; the Worker decides by New York time
+
+[vars]
+REPO = "mjeed279/my-ai-chat"

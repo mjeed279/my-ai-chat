@@ -3,12 +3,13 @@ until complete), server-side stops, unique client order ids, foreign orders and
 positions in the same account, a delayed exit and a hook to interleave two processes."""
 import json
 import unittest
+import urllib.error
 from datetime import date, datetime, timedelta, timezone
 
 from trading.backtest import Backtester
 from trading.guard import LiveTradingBlocked
 from trading.models import Bar
-from trading.paper import AlpacaPaper, Runner, broker_check, build_book, github_control
+from trading.paper import AlpacaPaper, BrokerError, Runner, broker_check, build_book, github_control
 from trading.risk import RiskLimits
 from trading.strategies.noise import NoiseBoundaryMomentum
 
@@ -696,6 +697,344 @@ class Adapter(unittest.TestCase):
         r, b, _, _ = make(utc(5, 0), is_open=False)
         r.run()
         self.assertEqual(kinds(r), ["account", "closed"])
+
+
+OPEN = ("new", "accepted", "held", "partially_filled", "pending_cancel")
+
+
+class Faults(unittest.TestCase):
+    """Round 12: failures injected into the session. The simulated broker used to raise only
+    RuntimeError, so a lost connection (URLError, an OSError) was never exercised."""
+
+    def held(self, **kw):
+        """Long 49 from 10:00 with its stop, first process gone at about 10:30."""
+        r, b, clock, data = make(utc(9, 40), today_path=kw.pop("path", hold), **kw)
+        r.run(max_minutes=50)
+        self.assertEqual(int(b.position("QQQ")["qty"]), 49)
+        return b, clock, data
+
+    def again(self, b, data, **kw):
+        return make(None, broker=b, data=data, **kw)[0]
+
+    def drop_stops(self, b, status="canceled"):
+        for o in b._all():
+            if o["type"] == "stop" and o["status"] in OPEN:
+                o["status"] = status
+
+    def stops(self, b):
+        return sum(int(o["qty"]) for o in b._all() if o["type"] == "stop" and o["status"] in OPEN)
+
+    def test_lost_connection_after_the_stop_is_cancelled_still_exits(self):
+        r, b, clock, _ = make(utc(9, 40))
+        real, n = b.submit_market, []
+
+        def flaky(*a):
+            n.append(clock.now())
+            if len(n) <= 7:                       # longer than one flatten: stop back, then exit
+                raise BrokerError("POST /v2/orders: URLError: timed out")
+            return real(*a)
+        b.submit_market = flaky
+        r.run(max_minutes=400)
+        self.assertIsNone(b.position("QQQ"))
+        self.assertIn("protection_restored", kinds(r))
+        self.assertIn("session_end", kinds(r))    # the process lived to the end
+        self.assertLess(calls(b, "exit")[0][1], utc(11, 3))
+
+    def test_dead_broker_after_the_cancel_is_retried_within_seconds(self):
+        r, b, clock, _ = make(utc(9, 40))
+        dead = {}
+        for name in ("orders", "order", "position", "submit_market", "submit_stop"):
+            def wrap(*a, _f=getattr(b, name)):
+                if dead and clock.now() < dead["until"]:
+                    raise BrokerError("connection reset")
+                return _f(*a)
+            setattr(b, name, wrap)
+        cancel = b.cancel
+
+        def cancel_then_die(oid):
+            if dead:
+                return cancel(oid)
+            hold_, b.order = b.order, FakeAlpaca.order.__get__(b)
+            cancel(oid)
+            b.order = hold_
+            dead["until"] = clock.now() + timedelta(seconds=100)
+        b.cancel = cancel_then_die
+        r.run(max_minutes=400)
+        self.assertIsNone(b.position("QQQ"))
+        self.assertLess(calls(b, "exit")[0][1] - dead["until"], timedelta(seconds=15))
+        self.assertIn("session_end", kinds(r))
+
+    def test_failed_position_read_does_not_end_the_session(self):
+        r, b, clock, _ = make(utc(9, 40))
+        real = b.position
+
+        def pos(s):
+            if utc(10, 14) < clock.now() < utc(10, 17):
+                raise RuntimeError("GET position QQQ -> 500")
+            return real(s)
+        b.position = pos
+        r.run(max_minutes=400)
+        self.assertIn("broker_unreachable", [e.get("reason") for e in r.events if e["kind"] == "entries_blocked"])
+        self.assertIn("broker_unreachable", [e.get("reason") for e in r.events if e["kind"] == "entries_unblocked"])
+        self.assertIsNone(b.position("QQQ"))
+        self.assertIn("session_end", kinds(r))
+
+    def test_programming_error_blocks_entries_but_the_session_still_closes(self):
+        b, clock, data = self.held()
+        r = self.again(b, data)
+        r.enforce = lambda book: {}["bug"]
+        r.run(max_minutes=400)
+        self.assertIn("internal_error", kinds(r))
+        self.assertTrue(r.failed)
+        self.assertIsNone(b.position("QQQ"))
+
+    def test_start_up_protects_before_market_data(self):
+        b, clock, data = self.held()
+        self.drop_stops(b)
+        t0 = clock.now()
+        r = self.again(b, data)
+        real, seen = r.bars_fn, []
+
+        def bars(*a):
+            seen.append(self.stops(b))
+            if clock.now() < t0 + timedelta(minutes=5):
+                raise urllib.error.URLError("data api down")
+            return real(*a)
+        r.bars_fn = bars
+        r.run(max_minutes=400)
+        self.assertEqual(seen[0], 49)             # the stop was back before the first data request
+        self.assertIn("warm_up", kinds(r))        # and the start was retried
+        self.assertIsNone(b.position("QQQ"))
+
+    def test_no_market_data_all_day_still_closes_before_the_end(self):
+        b, clock, data = self.held()
+        r = self.again(b, data)
+        r.bars_fn = lambda *a: (_ for _ in ()).throw(urllib.error.URLError("down"))
+        r.run(max_minutes=400)
+        self.assertIsNone(b.position("QQQ"))
+        self.assertEqual(first(r, "flatten")["reason"], "end_of_day")
+
+    def test_position_left_after_the_close_is_reported_and_protected(self):
+        b, clock, data = self.held()
+        self.drop_stops(b, "expired")             # a DAY stop ends at 16:00
+        clock.t, b.is_open = utc(16, 7), False
+        r = self.again(b, data)
+        r.run()
+        self.assertIn("leftover_position", kinds(r))
+        self.assertTrue(r.failed)
+        self.assertEqual(self.stops(b), 49)
+
+    def test_overnight_position_is_closed_at_the_next_session(self):
+        r, b, clock, data = make(utc(9, 40), today_path=quiet)
+        y = TODAY - timedelta(days=1)
+        o = b._add(dict(client_order_id="t-e-202601191529L", side="buy", type="market", qty="10", filled_qty="10",
+                        filled_avg_price="100", status="filled", filled_at=iso(utc(15, 30, d=y))))
+        o["submitted_at"] = iso(utc(15, 30, d=y))
+        r.run(max_minutes=5)
+        self.assertEqual(first(r, "flatten")["reason"], "overnight_leftover")
+        self.assertIsNone(b.position("QQQ"))
+
+    def slow_cancel(self, b, clock, seconds, fills=False):
+        real, asked = b.cancel, {}
+
+        def order(oid, _f=b.order):
+            o = _f(oid)
+            if o["status"] == "pending_cancel" and clock.now() >= asked[oid] + timedelta(seconds=seconds):
+                if fills:
+                    b._fill(o, int(o["qty"]), 100.2)
+                else:
+                    o["status"] = "canceled"
+            return o
+
+        def cancel(oid):
+            o = FakeAlpaca.order(b, oid)
+            if o["type"] == "stop" and o["status"] in ("new", "pending_cancel"):
+                asked.setdefault(oid, clock.now())
+                o["status"] = "pending_cancel"
+                return
+            real(oid)
+        b.order, b.cancel = order, cancel
+        sent, submit = [], b.submit_market
+
+        def market(*a):
+            sent.append([o["status"] for o in b._all() if o["type"] == "stop"])
+            return submit(*a)
+        b.submit_market = market
+        return sent
+
+    def test_exit_waits_for_an_unresolved_stop(self):
+        r, b, clock, _ = make(utc(9, 40))
+        sent = self.slow_cancel(b, clock, 25)
+        r.run(max_minutes=120)
+        self.assertEqual(sent, [["canceled"]])
+        self.assertIn("stop_cancel_pending", kinds(r))
+        self.assertIsNone(b.position("QQQ"))
+
+    def test_stop_that_fills_while_being_cancelled_is_the_exit(self):
+        r, b, clock, _ = make(utc(9, 40))
+        sent = self.slow_cancel(b, clock, 15, fills=True)
+        r.run(max_minutes=120)
+        self.assertEqual(sent, [])                # no second sale: flat, not short 49
+        self.assertIsNone(b.position("QQQ"))
+
+    def test_reversed_position_is_closed_and_blocks(self):
+        b, clock, data = self.held()
+        self.drop_stops(b)
+        b._add(dict(client_order_id="t-x-202601200959L-0", side="sell", type="market", qty="98", filled_qty="98",
+                    filled_avg_price="100.7", status="filled", filled_at=iso(clock.now())))
+        self.assertEqual(b.position("QQQ")["qty"], "-49")
+        r = self.again(b, data)
+        r.run(max_minutes=5)
+        self.assertIn("position_flipped", kinds(r))
+        self.assertIsNone(b.position("QQQ"))
+        self.assertIn("position_flipped", r.blocks)
+        self.assertTrue(r.failed)
+
+    def other(self, b, clock, side, qty, px="100.6"):
+        b._add(dict(client_order_id=f"other-{side}-{qty}", side=side, type="market", qty=str(qty), filled_qty=str(qty),
+                    filled_avg_price=px, status="filled", filled_at=iso(clock.now())))
+
+    def test_others_buying_the_symbol_do_not_stop_our_exit(self):
+        b, clock, data = self.held()
+        self.other(b, clock, "buy", 5)
+        r = self.again(b, data)
+        r.run(max_minutes=400)
+        self.assertIn("foreign_position", kinds(r))
+        self.assertTrue(r.failed)
+        self.assertEqual([c[2] for c in calls(b, "exit")], [49])            # ours, not 54
+        self.assertEqual(b.position("QQQ")["qty"], "5")                     # theirs is untouched
+        self.assertEqual(self.stops(b), 0)
+
+    def test_owner_closing_by_hand_heals_the_book(self):
+        b, clock, data = self.held()
+        self.other(b, clock, "sell", 49)
+        r = self.again(b, data)
+        r.run(max_minutes=400)
+        self.assertEqual(self.stops(b), 0)        # a stop with nothing behind it would open a short
+        self.assertFalse(calls(b, "exit"))
+        self.assertIn("closed_by_others", r.blocks)
+        self.assertNotIn("foreign_position", r.blocks)
+        bk = r.book()
+        self.assertEqual((bk.qty, bk.fills[-1][1:]), (0, (-49.0, 100.6)))   # P&L at the owner's price
+
+    def test_owner_closing_a_part_leaves_the_rest_protected(self):
+        b, clock, data = self.held()
+        self.other(b, clock, "sell", 20)
+        r = self.again(b, data)
+        r.run(max_minutes=5)
+        self.assertEqual((r.book().qty, self.stops(b)), (29, 29))
+
+    def test_replacement_stop_waits_for_the_old_one(self):
+        b, clock, data = self.held()
+        self.other(b, clock, "sell", 20)
+        self.slow_cancel(b, clock, 25)
+        seen, real = [], b.submit_stop
+
+        def stop(*a):
+            seen.append([o["status"] for o in b._all() if o["type"] == "stop"])
+            return real(*a)
+        b.submit_stop = stop
+        r = self.again(b, data)
+        r.run(max_minutes=5)
+        self.assertEqual(seen, [["canceled"]])                # never two sell stops against one position
+        self.assertEqual((r.book().qty, self.stops(b)), (29, 29))
+
+    def test_others_round_trip_is_not_ours(self):
+        b, clock, data = self.held()
+        self.other(b, clock, "buy", 5)
+        clock.t += timedelta(seconds=5)
+        self.other(b, clock, "sell", 5)
+        self.assertEqual(self.again(b, data).book().qty, 49)
+
+    def test_unexplained_position_is_not_touched(self):
+        b, clock, data = self.held()
+        real = b.position
+        b.position = lambda s: {**real(s), "qty": "30"}
+        r = self.again(b, data)
+        r.run(max_minutes=400)
+        self.assertIn("flatten_refused", kinds(r))
+        self.assertFalse(calls(b, "exit"))
+
+    def test_end_of_day_keeps_trying_until_the_close(self):
+        b, clock, data = self.held()
+        real = b.submit_market
+
+        def market(*a):
+            if clock.now() < utc(15, 58):
+                raise RuntimeError("POST /v2/orders -> 403: simulated failure")
+            return real(*a)
+        b.submit_market = market
+        r = self.again(b, data)
+        r.run(max_minutes=400)
+        self.assertIsNone(b.position("QQQ"))
+
+    def test_bare_seconds_on_a_normal_exit(self):
+        """2026-12-22: 3.2 s from cancelling the stop to sending the exit, 2 s of them asleep."""
+        r, b, clock, _ = make(utc(9, 40))
+        sent = self.slow_cancel(b, clock, 0.3)
+        t = {}
+        cancel, market = b.cancel, b.submit_market
+        b.cancel = lambda oid: (t.setdefault("cancel", clock.now()), cancel(oid))[1]
+        b.submit_market = lambda *a: (t.setdefault("exit", clock.now()), market(*a))[1]
+        r.run(max_minutes=120)
+        self.assertEqual(len(sent), 1)
+        self.assertLessEqual((t["exit"] - t["cancel"]).total_seconds(), 0.5)
+
+
+class Connection(unittest.TestCase):
+    def adapter(self, answers):
+        log, answers = [], list(answers)
+
+        def http(method, url, headers, body):
+            log.append((method, url.split("/v2/")[1].split("?")[0], (body or {}).get("client_order_id")))
+            a = answers.pop(0)
+            if isinstance(a, Exception):
+                raise a
+            return a
+        return AlpacaPaper("PKX", "s", http=http, sleep=lambda s: None), log
+
+    def test_reads_and_cancels_are_retried(self):
+        for e in (urllib.error.URLError("reset"), TimeoutError(), ConnectionResetError(), ValueError("bad json"),
+                  (503, None), (429, None)):
+            a, log = self.adapter([e, (200, {"is_open": True})])
+            self.assertTrue(a.clock()["is_open"])
+            a, log = self.adapter([e, (204, None)])
+            a.cancel("x")
+            self.assertEqual(len(log), 2)
+
+    def test_lasting_failure_is_a_broker_error(self):
+        a, log = self.adapter([urllib.error.URLError("down")] * 3)
+        with self.assertRaises(BrokerError):
+            a.position("QQQ")
+        self.assertEqual(len(log), 3)
+
+    def test_lost_answer_is_looked_up_before_sending_again(self):
+        a, log = self.adapter([TimeoutError(), (200, {"id": "7"})])          # it had arrived
+        self.assertEqual(a.submit_market("QQQ", 7, 1, "t-x-1")["id"], "7")
+        self.assertEqual([m for m, *_ in log], ["POST", "GET"])
+        a, log = self.adapter([TimeoutError(), (404, None), (200, {"id": "8"})])
+        self.assertEqual(a.submit_market("QQQ", 7, 1, "t-x-1")["id"], "8")
+        self.assertEqual([c for m, _, c in log if m == "POST"], ["t-x-1"] * 2)   # same id
+        a, log = self.adapter([TimeoutError(), (404, None), (422, {"message": "client_order_id must be unique"}),
+                               (200, {"id": "9"})])                          # it arrived in between
+        self.assertEqual(a.submit_stop("QQQ", 7, 1, 520, "t-s-1")["id"], "9")
+        for code in (408, 500, 502, 520, 599):                              # an answer that decides nothing
+            a, log = self.adapter([(code, None), (200, {"id": "7"})])
+            self.assertEqual(a.submit_market("QQQ", 7, 1, "t-x-1")["id"], "7")
+            self.assertEqual([m for m, *_ in log], ["POST", "GET"])
+
+    def test_entry_is_not_sent_twice(self):
+        a, log = self.adapter([TimeoutError(), (404, None)])
+        with self.assertRaises(BrokerError):
+            a.submit_entry("QQQ", 7, 1, 500, "t-e-1")
+        self.assertEqual([m for m, *_ in log], ["POST", "GET"])
+
+    def test_refusals_are_not_repeated(self):
+        for msg in ("client_order_id must be unique", "insufficient qty available"):
+            a, log = self.adapter([(422, {"message": msg})])
+            with self.assertRaises(RuntimeError):
+                a.submit_market("QQQ", 7, 1, "t-x-1")
+            self.assertEqual(len(log), 1)
 
 
 if __name__ == "__main__":

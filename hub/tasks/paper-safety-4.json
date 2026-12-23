@@ -1,0 +1,12 @@
+{
+  "id": "paper-safety-4",
+  "title": "Paper runner: survive lost connections, protection before market data, no exit while a stop is unresolved, manage only our own quantity in a shared account (final plan, E1)",
+  "kind": "code",
+  "tier": "strong",
+  "prefer": "claude",
+  "files": [
+    "trading/paper.py",
+    "tests/trading/test_paper.py"
+  ],
+  "max_attempts": 3
+}

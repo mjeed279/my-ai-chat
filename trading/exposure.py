@@ -1,0 +1,128 @@
+"""How long was a position without protection? From the broker's own timestamps, nothing else.
+
+For each position of the bot, from its FIRST partial fill until it is flat:
+- ``no_stop_s``: longest stretch in which no working stop covered the whole position. This is the
+  number the acceptance criterion uses (at most 5 seconds, room thread plan-16, round 16).
+- ``bare_s``: longest stretch with neither such a stop nor a working exit for the whole position
+  (a bracket's far target is not an exit).
+- ``outside_session_s``: regular stops do not trigger outside 09:30-16:00 New York, whatever their status.
+
+A leg of a bracket or OTO works only from the moment its parent is completely filled. An order
+whose times cannot be read makes the result ``unknown``: that is not protection.
+"""
+
+from __future__ import annotations
+
+import math
+from datetime import datetime, time
+
+from .alpaca_data import NY
+
+LIMIT_S = 5.0
+END = ("canceled_at", "expired_at", "failed_at", "replaced_at")
+OPEN = ("new", "accepted", "held", "pending_new", "partially_filled", "pending_replace", "pending_cancel", "calculated")
+EPS = 1e-6
+
+
+class Unknown(ValueError):
+    pass
+
+
+def ts(s) -> datetime:
+    try:
+        return datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+    except ValueError as e:
+        raise Unknown(f"unreadable time {s!r}") from e
+
+
+def num(x) -> float:
+    try:
+        v = float(x or 0)
+    except (TypeError, ValueError):
+        v = math.nan
+    if not math.isfinite(v):
+        raise Unknown(f"unreadable number {x!r}")
+    return v
+
+
+def ours(orders: list[dict], prefix: str) -> list[dict]:
+    """The bot's orders and their legs once each, with ``live`` and ``end`` (None = still working)."""
+    out, seen = [], set()
+    for o in orders:
+        if not str(o.get("client_order_id", "")).startswith(prefix + "-"):
+            continue
+        for leg in (None, *(o.get("legs") or [])):
+            x = o if leg is None else leg
+            if x["id"] in seen:
+                continue
+            seen.add(x["id"])
+            live, filled = ts(x["submitted_at"]), num(x.get("filled_qty"))
+            if leg is not None:                               # inactive until the parent is complete
+                live = max(live, ts(o["filled_at"])) if o.get("filled_at") else None
+            if filled > EPS and filled >= num(x.get("qty")) - EPS:
+                end = ts(x["filled_at"])
+            elif x.get("status") in OPEN:
+                end = None
+            else:
+                end = next((ts(x[k]) for k in END if x.get(k)), None) or ts(x.get("updated_at"))
+            is_exit = x.get("type") == "market" or str(x.get("client_order_id", "")).startswith(prefix + "-x-")
+            out.append({"id": x["id"], "entry": leg is None and str(x["client_order_id"]).startswith(prefix + "-e-"), "exit": is_exit, "type": x.get("type"), "side": 1 if x.get("side") == "buy" else -1, "qty": num(x.get("qty")),
+                        "filled": filled, "fill_at": ts(x.get("filled_at") or x.get("updated_at")) if filled > EPS else None,
+                        "live": live, "end": end})
+    return out
+
+
+def positions(orders: list[dict], prefix: str, now: datetime) -> list[dict]:
+    """One row per position. The broker reports one time per order, so a partial fill is dated by the
+    order's completion or last update; the first fill can only have been earlier. ``submitted`` of the
+    entry is therefore the start whenever the entry was filled in parts and the time is unknown."""
+    rows = ours(orders, prefix)
+    fills = sorted(((x["fill_at"], x["side"] * x["filled"], x) for x in rows if x["fill_at"]), key=lambda f: f[0])
+    out, qty, start, inside, meant = [], 0.0, None, [], True
+    for t, q, x in fills:
+        if qty == 0:
+            start, inside, meant = t, [], x["entry"]
+        inside.append((t, q))
+        qty = 0.0 if abs(qty + q) < EPS else qty + q
+        if qty == 0:
+            out.append(measure(rows, inside, start, t, meant))
+    if qty:
+        out.append({**measure(rows, inside, start, now, meant), "still_open": True})
+    return out
+
+
+def measure(rows: list[dict], fills: list, start: datetime, end: datetime, meant: bool) -> dict:
+    """``flipped``: the position changed sides, or was opened by something other than an entry."""
+    cuts = {start, end, *(t for t, _ in fills)}
+    for x in rows:
+        for t in (x["live"], x["end"]):
+            if t and start < t < end:
+                cuts.add(t)
+    cuts, best, run, overnight, side0 = sorted(cuts), {"no_stop": 0.0, "bare": 0.0}, {"no_stop": 0.0, "bare": 0.0}, 0.0, None
+    flipped = not meant
+    for a, b in zip(cuts, cuts[1:]):
+        q = sum(n for t, n in fills if t <= a)
+        side0 = side0 or (1 if q > 0 else -1)
+        flipped |= q * side0 < 0
+        work = [x for x in rows if x["side"] * q < 0 and x["live"] and x["live"] <= a and (x["end"] is None or x["end"] > a)]
+        stop = sum(x["qty"] for x in work if x["type"] == "stop") >= abs(q) - EPS
+        out = sum(x["qty"] for x in work if x["exit"]) >= abs(q) - EPS
+        sec = (b - a).total_seconds()
+        for k, safe in (("no_stop", stop), ("bare", stop or out)):
+            run[k] = 0.0 if safe else run[k] + sec
+            best[k] = max(best[k], run[k])
+        t0, t1 = a.astimezone(NY), b.astimezone(NY)
+        if t0.date() != t1.date() or t1.time() > time(16, 0) or t0.time() < time(9, 30):
+            overnight += sec
+    return {"start": start.isoformat(), "seconds": (end - start).total_seconds(), "no_stop_s": round(best["no_stop"], 3), "bare_s": round(best["bare"], 3),
+            "outside_session_s": round(overnight, 3), "flipped": flipped}
+
+
+def report(orders: list[dict], prefix: str, now: datetime) -> dict:
+    try:
+        p = positions(orders, prefix, now)
+    except (Unknown, KeyError, TypeError) as e:
+        return {"status": "unknown", "error": f"{type(e).__name__}: {e}"[:200], "positions": []}
+    worst = max((x["no_stop_s"] for x in p), default=0.0)
+    bad = [x["start"] for x in p if x["no_stop_s"] > LIMIT_S or x["outside_session_s"] > 0 or x["flipped"]]
+    return {"status": "breach" if bad else "ok", "limit_s": LIMIT_S, "worst_no_stop_s": worst, "breaches": bad, "positions": p}

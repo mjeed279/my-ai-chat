@@ -1,9 +1,10 @@
 """Two things code can enforce about a registered judgement, and what it cannot.
 
-``reviewed``: a lock needs a secret only the reviewer had. Before the review he publishes the
-SHA-256 of a phrase of his own (trading/prereg/reviewer.json, one per registration). When he
-approves he gives the phrase together with the digest of the exact files. The developer cannot
-invent the phrase, and an approval names the files it is for.
+``reviewed``: a lock needs a public comment with the line ``APPROVE <registration> <digest>``,
+the digest being that of the exact files. GitHub itself records which application wrote a
+comment, and that cannot be chosen by the writer: what Claude posts is marked ``claude``. Only a comment
+posted by ChatGPT's own connector, or by the owner by hand (no application), is accepted, and
+only if it was never edited. Nothing secret is needed, and the file only names the comment.
 
 ``claim``: before a judgement is computed it takes the tag ``judged-<registration>`` in the
 repository. GitHub creates a tag once, so a second judgement is refused on any machine, whatever
@@ -11,19 +12,18 @@ happened to local files. Every unclear answer is a refusal. Judging again needs 
 delete the tag, which leaves a trace.
 
 What no code here can do: stop somebody with the data from computing profits with his own copy
-of these files. So a result counts only from a public run that shows the lock and the tag.
+of these files, or tell what the owner read before he approved. So a result counts only from a public run that shows the lock and the tag.
 """
 
 from __future__ import annotations
 
 import hashlib
-import hmac
 import json
 import os
 import urllib.error
 import urllib.request
 
-REVIEWER_FILE = "trading/prereg/reviewer.json"
+REPO, OWNER, REVIEWER_APPS = "mjeed279/my-ai-chat", "mjeed279", ("chatgpt-codex-connector",)
 
 
 class NotLocked(SystemExit):
@@ -35,21 +35,30 @@ def digest_of(files: dict[str, str]) -> str:
     return hashlib.sha256("".join(f"{p} {h}\n" for p, h in sorted(files.items())).encode()).hexdigest()
 
 
-def reviewed(lock: dict, registration: str, root: str) -> None:
-    r = lock.get("review") or {}
+def read_comment(number: int) -> dict:
+    h = {"Accept": "application/vnd.github+json"}
+    if os.environ.get("GITHUB_TOKEN"):
+        h["Authorization"] = f"Bearer {os.environ['GITHUB_TOKEN']}"
+    with urllib.request.urlopen(urllib.request.Request(f"https://api.github.com/repos/{REPO}/issues/comments/{number}", headers=h), timeout=30) as r:
+        return json.load(r)
+
+
+def reviewed(lock: dict, registration: str) -> None:
+    number = (lock.get("review") or {}).get("comment")
+    if type(number) is not int:
+        raise NotLocked("not locked: no approval comment is named")
     try:
-        with open(os.path.join(root, REVIEWER_FILE), encoding="utf-8") as f:
-            d = json.load(f)
-        agent, want = d["agent"], d["commitments"][registration]
-    except (OSError, ValueError, KeyError, TypeError):
-        raise NotLocked("not locked: the reviewer has not published his fingerprint for this registration") from None
-    if not (isinstance(want, str) and len(want) == 64 and isinstance(r.get("phrase"), str) and len(r["phrase"]) >= 16
-            and hmac.compare_digest(hashlib.sha256(r["phrase"].encode()).hexdigest(), want.lower())):
-        raise NotLocked("not locked: the reviewer's phrase is missing or wrong")
-    if r.get("by") != agent or agent == lock.get("developer") or r.get("agrees") is not True or not str(r.get("evidence", "")).startswith("https://github.com/mjeed279/"):
-        raise NotLocked("not locked: no independent review with evidence")
-    if r.get("digest") != digest_of(lock.get("sha256", {})):
-        raise NotLocked("not locked: the approval is for other files")
+        c = read_comment(number)
+        app, who = c["performed_via_github_app"], c["user"]["login"]    # a missing field is not "no application"
+        body, same = str(c["body"]), c["created_at"] == c["updated_at"]
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise NotLocked(f"not locked: the approval could not be read ({type(e).__name__})") from None
+    if who != OWNER or not (app is None or app.get("slug") in REVIEWER_APPS):
+        raise NotLocked("not locked: the approval was not written by the reviewer or the owner")
+    if not same:
+        raise NotLocked("not locked: the approval was edited after it was written")
+    if f"APPROVE {registration} {digest_of(lock.get('sha256', {}))}" not in [x.strip(" `\t") for x in body.splitlines()]:
+        raise NotLocked("not locked: the approval is not for these files")
 
 
 def create_ref(repo: str, token: str, ref: str, sha: str) -> int:

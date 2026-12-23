@@ -122,6 +122,8 @@ class Runner(unittest.TestCase):
             w = I.simulate(o, k, FEES.on(x["day"]))
             self.assertEqual((x["status"], x["qty"], x["reason"]), (w.status, w.qty, w.reason))
             self.assertAlmostEqual(x["pnl"], w.pnl, places=6)
+            w = I.simulate(o, k, FEES.on(x["day"]), infer=False)
+            self.assertEqual((x["quiet"]["status"], x["quiet"]["qty"], x["quiet"]["entry"]), (w.status, w.qty, [[round(t, 6), n, round(p, 6), round(h, 6)] for t, n, p, h in w.entry]))
             filled += w.qty > 0
         self.assertGreater(filled, 5)
 
@@ -150,11 +152,13 @@ class Lock(unittest.TestCase):
             os.makedirs(os.path.dirname(os.path.join(self.t.name, p)), exist_ok=True)
             with open(os.path.join(self.t.name, p), "w") as f:
                 f.write(p)
-        with open(os.path.join(self.t.name, G.REVIEWER_FILE), "w") as f:
-            json.dump({"agent": "chatgpt", "commitments": {"stocks-in-play": hashlib.sha256(b"a phrase only he knows").hexdigest()}}, f)
         files = {p: R.digest(os.path.join(self.t.name, p)) for p in R.FROZEN}
-        self.lock = {"developer": "claude", "review": {"by": "chatgpt", "agrees": True, "evidence": "https://github.com/mjeed279/my-ai-chat/pull/119", "phrase": "a phrase only he knows",
-                                                       "digest": G.digest_of(files)}, "sha256": files}
+        self.lock = {"developer": "claude", "review": {"comment": 7}, "sha256": files}
+        self.comment = {"user": {"login": "mjeed279"}, "performed_via_github_app": {"slug": "chatgpt-codex-connector"}, "created_at": "2026-12-24T10:00:00Z", "updated_at": "2026-12-24T10:00:00Z",
+                        "body": f"I checked the files.\nAPPROVE stocks-in-play {G.digest_of(files)}\n"}
+        p = mock.patch.object(G, "read_comment", lambda n: copy.deepcopy(self.comment))
+        p.start()
+        self.addCleanup(p.stop)
 
     def write(self, k):
         with open(os.path.join(self.t.name, "trading", "prereg", "stocks-in-play.lock.json"), "w") as f:
@@ -170,8 +174,7 @@ class Lock(unittest.TestCase):
     def test_a_complete_lock_opens_and_any_flaw_closes_it(self):
         self.write(self.lock)
         self.assertEqual(R.locked(self.t.name)["developer"], "claude")
-        for change in (lambda k: k.pop("review"), lambda k: k["review"].update(by="claude"), lambda k: k["review"].update(agrees="yes"), lambda k: k["review"].update(evidence="https://example.com"),
-                       lambda k: k["review"].update(phrase="a phrase somebody made up"), lambda k: k["review"].pop("phrase"), lambda k: k["review"].update(digest="0" * 64),
+        for change in (lambda k: k.pop("review"), lambda k: k["review"].pop("comment"), lambda k: k["review"].update(comment="7"),
                        lambda k: k["sha256"].pop(R.FROZEN[0]), lambda k: k["sha256"].update({R.FROZEN[1]: "0" * 64})):
             k = copy.deepcopy(self.lock)
             change(k)
@@ -182,6 +185,24 @@ class Lock(unittest.TestCase):
         with open(os.path.join(self.t.name, R.FROZEN[2]), "a") as f:
             f.write(" ")
         with self.assertRaises(R.NotLocked):
+            R.locked(self.t.name)
+
+    def test_only_the_reviewer_or_the_owner_can_write_the_approval(self):
+        self.write(self.lock)
+        good = copy.deepcopy(self.comment)
+        self.comment["performed_via_github_app"] = None          # the owner, by hand
+        R.locked(self.t.name)
+        other = good["body"].replace(" stocks-in-play ", " vwap-reclaim ")
+        for change in ({"performed_via_github_app": {"slug": "claude"}}, {"performed_via_github_app": {}}, {"user": {"login": "somebody"}}, {"updated_at": "2026-12-24T10:00:01Z"},
+                       {"body": "APPROVE stocks-in-play " + "0" * 64}, {"body": other}, {"body": "not yet: " + good["body"].split("\n")[1]}, {"body": ""}):
+            self.comment = {**good, **change}
+            with self.subTest(change), self.assertRaises(R.NotLocked):
+                R.locked(self.t.name)
+        for k in good:
+            self.comment = {a: b for a, b in good.items() if a != k}
+            with self.subTest(missing=k), self.assertRaises(R.NotLocked):
+                R.locked(self.t.name)
+        with mock.patch.object(G, "read_comment", side_effect=TimeoutError), self.assertRaises(R.NotLocked):
             R.locked(self.t.name)
 
     def test_fees_and_delays_must_be_proven_first(self):
@@ -230,6 +251,8 @@ class Judge(unittest.TestCase):
                     stress = 100 * (.02 + (50 + out) * I.SLIP) + E.sale_fee(table, day, [(0, 100, out, 0)])
                     rows.append({"day": day, "symbol": f"S{i}", "sent": 305.0, "x": list(x), "status": "filled", "qty": 100, "bps": bps, "pnl": pnl, "stress": stress, "entry_from": 399.0, "exit_from": 23199.0, "planned_risk": 20.0,
                                  "reason": "close", "carried": 0.0, "entry": [[400, 100, 50.0, .01]], "exit": [[23200, 100, out, .01]]})
+            for r in rows:
+                r["quiet"] = {k: r[k] for k in ("status", "qty", "bps", "pnl", "stress", "entry_from", "exit_from", "planned_risk", "reason", "carried", "entry", "exit")}
             data[v] = rows
         return data, cal
 
@@ -245,6 +268,18 @@ class Judge(unittest.TestCase):
             self.assertEqual(e["profitability"]["gates"]["timing_cost"]["value"], "inside the fills")
             self.assertEqual(e["profitability"]["gates"]["every_registered_session"]["result"], "fail")     # one session in four
             self.assertNotEqual(e["profitability"]["verdict"], "met")                                 # no independent recomputation yet
+
+    def test_the_worse_reading_of_a_silence_decides(self):
+        """An edge that exists only when silences are halts, or only when they are not, is no edge."""
+        for worse in ("halt", "quiet"):
+            data, cal = self.study(12)
+            for r in data["B"]:
+                x = r if worse == "halt" else r["quiet"]
+                x["pnl"], x["bps"] = -abs(x["pnl"]), -abs(x["bps"])
+            r = R.judge(data, cal, draws=400)
+            self.assertEqual((r["tests"]["B"]["reject"], r["tests"]["C"]["reject"]), (False, True))
+            self.assertEqual(set(r["records"]["B"]["variants"]), {"quiet"})
+            self.assertIn("also_quiet", E.evaluate(r["records"]["B"], R.EQUITY, n_trials=10)["profitability"]["gates"])
 
     def test_every_session_exactly_once(self):
         cal = [d for d in ("2020-08-17", "2023-01-03", "2024-01-02", "2026-12-21")]

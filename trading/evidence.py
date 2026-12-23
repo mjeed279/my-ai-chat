@@ -49,7 +49,7 @@ REVIEWERS = ("chatgpt",)
 PREREG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prereg")
 # The judged sessions of each registration, and those its own data rule excluded before the result.
 PERIODS = {"qqq-2016-2023": {"first": "2016-02-02", "last": "2023-12-29", "excluded": ("2016-02-22",)},
-           **{f"stocks-in-play:{v}": {"first": "2024-01-02", "last": "2026-12-21"} for v in "BC"}}
+           **{f"stocks-in-play:{v}": {"first": "2024-01-02", "last": "2026-12-21", "variants": ("quiet",)} for v in "BC"}}
 BOOT = {"block": 10, "draws": 10_000, "seed": 20261222}
 
 

@@ -1,1 +1,0 @@
-{"agent": "chatgpt", "commitments": {}, "how": "the reviewer sends the SHA-256 of a phrase only he knows, one per registration, before the review. The phrase itself comes with his approval. See trading/gate.py"}

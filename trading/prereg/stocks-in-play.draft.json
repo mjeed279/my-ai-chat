@@ -1,6 +1,6 @@
 {
   "id": "stocks-in-play-2024-2026",
-  "status": "DRAFT 6 for independent review (rounds 15 and 16 applied; data facts of 2026-12-23). Not locked, not merged, not run on the judged period. No profit has been computed on market data.",
+  "status": "DRAFT 7 for independent review (rounds 15 and 16 applied; data facts of 2026-12-23). Not locked, not merged, not run on the judged period. No profit has been computed on market data.",
   "drafted": "2026-12-22; draft 4 on 2026-12-23; draft 5 the same day; draft 6 after the data probe",
   "base_document": "coordination/DESIGN-stocks-in-play.md (proposed specification of 2026-12-22). This file wins where they differ.",
   "roles": {
@@ -67,7 +67,7 @@
     "stop": "first fill price - 10% of ATR. Each partial fill has its own stop, working 2 s after that fill; the sale starts 1 s after the trigger for the shares whose stop exists, at the displayed bid with the same 10% rule and no price limit",
     "end": "otherwise from 5 minutes before the close",
     "first_two_seconds": "no stop exists; the worst paper loss of all unprotected shares together is recorded per trade and reported as p95, p99 and maximum in multiples of planned risk; a halt inside the window prolongs it to the first quote after it",
-    "halts": "a silence of 290 s or more in valid trades counts as a halt. simulate() infers it from the tape every time; an official list is added, never used instead. No fill inside it, quotes from before it are dead, the first quote after it is used",
+    "halts": "a silence of 290 s or more in valid trades counts as a halt. simulate() infers it from the tape every time; an official list is added, never used instead. No fill inside it, quotes from before it are dead, the first quote after it is used. The tape cannot tell a halt from a quiet open market, so every order is computed twice, once with each reading. Every test uses the larger p-value of the two and every gate of trading/evidence.py must pass under both. Neither may be chosen later",
     "losses": "never clipped at the planned risk",
     "forced_overnight": {
       "rule": "no position is meant to cross sessions. Only a halt or an empty book up to the close can force it",

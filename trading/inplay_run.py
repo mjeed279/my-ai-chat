@@ -7,7 +7,7 @@
              trading/evidence.py reads. Refused until locked, and refused a second time.
 
 The lock (trading/prereg/stocks-in-play.lock.json) holds the hash of every file the result
-depends on and the reviewer's phrase for exactly those files (trading/gate.py). Every way to an
+depends on and names the public comment that approves exactly those files (trading/gate.py). Every way to an
 outcome asks for it, and a judgement first takes its tag in the repository, once.
 
 Every session starts with the same equity, less what a forced overnight position still holds,
@@ -38,7 +38,7 @@ PREREG = os.path.join(ROOT, "trading", "prereg")
 FROZEN = ("trading/inplay.py", "trading/inplay_data.py", "trading/inplay_run.py", "trading/scanner_data.py", "trading/flow.py", "trading/opportunity.py", "trading/alpaca_data.py",
           "trading/guard.py", "trading/requirements-ml.txt", "trading/prereg/stocks-in-play.json", "trading/prereg/fees.json", "trading/prereg/stocks-in-play.delay.json",
           "trading/prereg/unnamed.json", "trading/gate.py", "trading/evidence.py", "trading/confirm.py", "trading/metrics.py", "trading/research.py",
-          "trading/sizing.py", "trading/prereg/reviewer.json", "trading/prereg/nyse-2016-2026.json")
+          "trading/sizing.py", "trading/prereg/nyse-2016-2026.json")
 EQUITY = 100_000.0
 SENT_B = I.WINDOW + 5.0            # IEX bars of 21 stocks had arrived 3.0 s after the window on 2026-12-22
 BAR_B = 3.0
@@ -67,7 +67,7 @@ def locked(root: str = ROOT) -> dict:
     bad = [p for p, h in k["sha256"].items() if not os.path.exists(os.path.join(root, p)) or digest(os.path.join(root, p)) != h]
     if bad:
         raise NotLocked(f"changed after the lock: {bad}")
-    reviewed(k, "stocks-in-play", root)
+    reviewed(k, "stocks-in-play")
     return k
 
 
@@ -186,26 +186,37 @@ def orders(src: Source, day: str, version: str, delay: float | None, equity: flo
     return out, no, {"eligible": len(names), "with_volume": sum(now[s] > 0 for s in names), "unnamed": sorted(set(names) & src.unnamed), "no": dict(Counter(r["reason"] for r in no))}
 
 
-def play(src: Source, day: str, os_: list[I.Order], fee) -> list[I.Result]:
+def both(o: I.Order, k: I.Tape, fee, close: float, nxt=None) -> tuple[I.Result, I.Result]:
+    """The order twice: a long silence of the tape is a halt, and it is a quiet open market. The
+    tape cannot tell them apart, so the registration must hold under both."""
+    return tuple(I.simulate(o, k, fee, close=close, next_day=nxt, infer=halt) for halt in (True, False))
+
+
+def play(src: Source, day: str, os_: list[I.Order], fee) -> list[tuple[I.Result, I.Result]]:
     def one(o):
         k, close = src.tape(day, o.symbol, 0, src.close[day]), src.close[day]
         try:
-            return I.simulate(o, k, fee, close=close)
+            return both(o, k, fee, close)
         except I.MissingData as e:
             if "next session is unknown" not in str(e):
                 raise
         nxt = src.next_day(day, o.symbol)
         if nxt is None:
             raise I.MissingData(f"{day} {o.symbol}: held overnight and no trade the next session: decide by hand whether it was worthless, and register it")
-        return I.simulate(o, k, fee, close=close, next_day=nxt)
+        return both(o, k, fee, close, nxt)
     return src.fan(os_, one)
 
 
-def row(day: str, o: I.Order, r: I.Result) -> dict:
+def outcome(r: I.Result) -> dict:
     f = lambda xs: [[round(t, 6), n, round(p, 6), round(h, 6)] for t, n, p, h in xs]  # noqa: E731
+    return {"status": r.status, "qty": r.qty, "pnl": r.pnl, "stress": r.stress, "entry_from": r.entry_from, "exit_from": r.exit_from, "bps": r.bps, "planned_risk": r.planned_risk,
+            "unprotected": r.unprotected, "reason": r.reason, "carried": r.carried, "entry": f(r.entry), "exit": f(r.exit)}
+
+
+def row(day: str, o: I.Order, r: tuple[I.Result, I.Result]) -> dict:
+    """``quiet``: the same order when a silence is not a halt."""
     return {"day": day, "symbol": o.symbol, "sent": o.sent, "trigger": o.trigger, "limit": o.limit, "atr": round(o.atr, 6), "ordered": o.qty, "x": [None if math.isnan(v) else v for v in o.x],
-            "status": r.status, "qty": r.qty, "pnl": r.pnl, "stress": r.stress, "entry_from": r.entry_from, "exit_from": r.exit_from, "bps": r.bps, "planned_risk": r.planned_risk, "unprotected": r.unprotected, "reason": r.reason,
-            "carried": r.carried, "entry": f(r.entry), "exit": f(r.exit)}
+            **outcome(r[0]), "quiet": outcome(r[1])}
 
 
 def stretch(src: Source, days: list[str], versions: str, sample: list[float] | None, table: I.Fees | None, busy=market_busy, log=print) -> dict:
@@ -224,7 +235,7 @@ def stretch(src: Source, days: list[str], versions: str, sample: list[float] | N
             rows = [{"day": d, "symbol": o.symbol, "sent": o.sent, "ordered": o.qty} for o in os_]
             if table is not None:
                 rows = [row(d, o, r) for o, r in zip(os_, play(src, d, os_, table.on(d)))]
-                held = sum(r["carried"] for r in rows)
+                held = sum(max(r["carried"], r["quiet"]["carried"]) for r in rows)      # the same orders under both
             if d in days:
                 out["orders"][v] += rows
                 out["sessions"][v][d] = info
@@ -259,7 +270,8 @@ def judge(data: dict, calendar: list[str], draws: int = 10_000) -> dict:
     days = [d for d in calendar if JUDGE[0] <= d <= JUDGE[1]]
     num, W, p, info = {d: i for i, d in enumerate(days)}, I.draws(len(days), draws), {}, {}
     records = {}
-    for v, rows in data.items():
+    for v, name, rows in ((v, name, rows if name is None else [{**r, **r[name]} for r in rows]) for v, rows in data.items() for name in (None, "quiet")):
+        tag = f":{name}" if name else ""
         last_train = max((d for d in calendar if d <= TRAIN[v][1]), default="")
         done = [r for r in rows if r["qty"]]
         tr = [r for r in done if r["day"] <= TRAIN[v][1] and not (r["day"] == last_train and r["reason"] == "forced_overnight")]
@@ -269,16 +281,21 @@ def judge(data: dict, calendar: list[str], draws: int = 10_000) -> dict:
         usd, stress = np.array([r["pnl"] for r in te]), np.array([r["stress"] for r in te])
         daily = np.bincount(day, weights=usd, minlength=len(days)) / EQUITY
         doubled = np.bincount(day, weights=usd - stress, minlength=len(days)) / EQUITY
-        p[v] = I.daily_test(daily, W)
-        for name, (s, chosen) in I.scores(X(tr), np.array([r["bps"] for r in tr]), X(te)).items():
+        tests = {v: I.daily_test(daily, W)}
+        for k, (s, chosen) in I.scores(X(tr), np.array([r["bps"] for r in tr]), X(te)).items():
             r = I.rank_test(s, chosen, y, day, len(days), W)
-            p[f"{v}:{name}"], info[f"{v}:{name}"] = r["p"], r
+            tests[f"{v}:{k}"], info[f"{v}:{k}" + tag] = r["p"], r
+        p |= {k: max(q, p.get(k, 0.0)) for k, q in tests.items()}   # a test is as good as its worse assumption
         value = sum(n * q for r in te for _, n, q, _ in r["entry"])
-        info[v] = {"trained_on": len(tr), "trades": len(te), "net_bps_of_value": float(usd.sum() / value * 1e4), "without": I.without(np.array(days), [r["symbol"] for r in te], daily * EQUITY, usd)}
-        records[v] = {"id": f"stocks-in-play:{v}", "developer": "claude", "equity_basis": "constant", "daily_returns": {"values": {d: float(a) for d, a in zip(days, daily)}},
+        info[v + tag] = {"trained_on": len(tr), "trades": len(te), "net_bps_of_value": float(usd.sum() / value * 1e4), "without": I.without(np.array(days), [r["symbol"] for r in te], daily * EQUITY, usd)}
+        rec = {"id": f"stocks-in-play:{v}", "developer": "claude", "equity_basis": "constant", "daily_returns": {"values": {d: float(a) for d, a in zip(days, daily)}},
                       "trades": [[r["day"] + "T09:35:00", r["day"] + "T16:00:00", 1, r["qty"], r["entry"][0][2], r["exit"][0][2], r["pnl"], r["pnl"] / r["planned_risk"], r["reason"]] for r in te],
                       "fills": [{k: r[k] for k in ("entry", "exit", "entry_from", "exit_from")} for r in te],
                       "stressed_costs_x2": {"mean_daily_bps": float(doubled.mean() * 1e4)}}
+        if name is None:
+            records[v] = rec
+        else:
+            records[v]["variants"] = {name: rec}
     return {"tests": I.holm(p), "info": info, "records": records}
 
 

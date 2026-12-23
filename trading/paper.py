@@ -1321,7 +1321,7 @@ class Runner:
             self.guarded(self.minute)
             self.beat()
         while (left := (end - self.now()).total_seconds()) > 0:
-            self.sleep(min(left, BEAT.total_seconds()))
+            self.sleep(min(left, 5.0))
             self.beat()
 
     def run(self, max_minutes: float = 340) -> list[dict]:

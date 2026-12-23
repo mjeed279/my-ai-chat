@@ -4,11 +4,11 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
  const browser=await chromium.launch({args:['--no-sandbox']});
  try{
   const id='deepseek-v4.1-flash-1214-uncensored',sent=[];let login=true,fail=false,content='';
-  const p=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  const p=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block'});
   let dialogs=0;p.on('dialog',d=>{dialogs++;d.dismiss()});p.setDefaultTimeout(5000);
   await p.route('**/*',async r=>{
    const u=r.request().url(),h={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'*'};
-   if(u.endsWith('/site-inspector.js'))return r.fulfill({contentType:'text/javascript',body:fs.readFileSync('site-inspector.js')});
+   const file=/\/(app\.js|app\.css|site-inspector\.js)\?v=/.exec(u)?.[1];if(file)return r.fulfill({contentType:file.endsWith('css')?'text/css':'text/javascript',body:fs.readFileSync(file)});
    if(u.endsWith('/my-ai-chat/'))return r.fulfill({contentType:'text/html',body:fs.readFileSync('index.html')});
    if(u.endsWith('/api/access/status'))return r.fulfill({json:{configured:true,authenticated:login},headers:h});
    if(u.endsWith('/api/models'))return r.fulfill({json:{models:[{id,provider:'ou',label:'x'}]},headers:h});

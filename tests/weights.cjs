@@ -3,7 +3,7 @@ module.exports=(async()=>{
  const browser=await chromium.launch({args:["--no-sandbox"]});
  try{
   for(const width of [320,390,768]){
-   const page=await browser.newPage({viewport:{width,height:844},isMobile:true,hasTouch:true});
+   const page=await browser.newPage({viewport:{width,height:844},isMobile:true,hasTouch:true,serviceWorkers:"block"});
    let dialogs=true, requests=[], errors=[], active="original", fail=false;
    const tensor="model.language_model.layers.14.self_attn.q_proj.weight";
    const url="https://mjeed279.github.io/my-ai-chat/?weights=1";
@@ -13,7 +13,7 @@ module.exports=(async()=>{
    await page.route("**/*",async r=>{
     const u=new URL(r.request().url());
     if(u.href===url)return r.fulfill({contentType:"text/html",body:fs.readFileSync("index.html")});
-    if(u.pathname.endsWith("site-inspector.js"))return r.fulfill({contentType:"application/javascript",body:fs.readFileSync("site-inspector.js")});
+    const file=/\/(app\.js|app\.css|site-inspector\.js)$/.exec(u.pathname)?.[1];if(file)return r.fulfill({contentType:file.endsWith("css")?"text/css":"application/javascript",body:fs.readFileSync(file)});
     let json={authenticated:true,configured:true,connected:true,models:[]}, status=200;
     if(u.pathname==="/api/weights"&&r.request().method()==="POST"){
      const b=r.request().postDataJSON();

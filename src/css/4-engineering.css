@@ -1,0 +1,19 @@
+#eng{width:min(94vw,560px);max-height:86dvh;overflow:auto;padding:18px;color:inherit;background:var(--panel,#181b21);border:1px solid var(--line);border-radius:20px}
+#eng label,#eng p{display:block;margin:12px 0;font-size:14px;line-height:1.65}
+#eng input:not([type=checkbox]),#eng select,#eng textarea,#eng pre{width:100%;box-sizing:border-box;display:block;border:1px solid var(--line);padding:10px;border-radius:10px;background:transparent;color:inherit;font-size:16px;margin:6px 0;white-space:pre-wrap;overflow-wrap:anywhere;max-height:160px;overflow:auto}
+#eng input[type=checkbox]{width:18px;height:18px;vertical-align:middle}
+#eng a{color:inherit;text-decoration:underline}
+#eng button{padding:9px 12px;margin:4px 0}
+#eng summary{cursor:pointer;padding-block:12px;font-weight:600}
+#eng details{border-top:1px solid var(--line)}
+#eng :is(button,summary,select):focus-visible{outline:2px solid #38bdf8;outline-offset:2px}
+#eng #uiTools{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:6px}
+#eng #uiTools label{display:flex;align-items:center;gap:8px;min-height:44px;margin:0}
+#eng #uiTools button{font-size:14px;white-space:normal;flex:1;text-align:start;min-height:44px}
+#eng #uiCard{display:grid;gap:6px;padding:20px;background:#101926;border-radius:16px;color:#f4f8ff;direction:rtl}
+#uiCard small{letter-spacing:2px;color:var(--tone);direction:ltr;text-align:right}
+#uiCard strong{font-size:22px}
+#uiCard span{color:#c5cfdf;font-size:14px}
+#uiCard b{color:#101926;background:var(--tone);border-radius:12px;text-align:center;padding:10px;margin-top:12px}
+@media(prefers-reduced-motion:no-preference){#uiCard b{transition:background-color .18s ease-out}}
+#engOpen[aria-pressed=true]{color:#23be96;border-color:currentColor}

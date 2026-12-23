@@ -1,4 +1,4 @@
-const vm=require('vm'),assert=require('assert/strict'),fs=require('fs'),html=fs.readFileSync("index.html","utf8");
+const vm=require('vm'),assert=require('assert/strict'),fs=require('fs'),html=fs.readFileSync("app.js","utf8");
 const node=()=>({children:[],style:{},dataset:{},setAttribute(k,v){this[k]=v},addEventListener(){},append(x){this.children.push(x)},querySelector(){return null},showModal(){this.open=true}});
 const ui={},$=id=>ui[id]??=node(),chat={},modes=["","code","design"].map(task=>({...node(),dataset:{task}}));
 $("workModes").querySelectorAll=()=>modes;

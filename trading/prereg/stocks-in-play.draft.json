@@ -1,7 +1,7 @@
 {
   "id": "stocks-in-play-2024-2026",
-  "status": "DRAFT 5 for independent review (rounds 15 and 16 applied; data facts of 2026-12-23). Not locked, not merged, not run on the judged period. No profit has been computed on market data.",
-  "drafted": "2026-12-22; draft 4 on 2026-12-23; draft 5 the same day",
+  "status": "DRAFT 6 for independent review (rounds 15 and 16 applied; data facts of 2026-12-23). Not locked, not merged, not run on the judged period. No profit has been computed on market data.",
+  "drafted": "2026-12-22; draft 4 on 2026-12-23; draft 5 the same day; draft 6 after the data probe",
   "base_document": "coordination/DESIGN-stocks-in-play.md (proposed specification of 2026-12-22). This file wins where they differ.",
   "roles": {
     "developer": "Claude",
@@ -24,8 +24,8 @@
     "why_B_is_shorter": "the free IEX history begins on 2020-07-27 (read from the source on 2026-12-23) and 14 earlier sessions are needed. C keeps 2016-2023. B and C are therefore trained on different eras: their scores may not be compared with each other as if only the feed differed"
   },
   "versions": {
-    "A": "SIP selection, sent 09:35 + 2 s. Theoretical reference, never judged",
-    "B": "IEX selection and range, sent 09:35 + 2 s. Judged",
+    "A": "SIP selection, sent 09:35 + 5 s. Theoretical reference, never judged",
+    "B": "IEX selection and range, sent 09:35 + 5 s (the IEX bars of 21 stocks were first seen, complete, 3.0 s after the window on 2026-12-22). Judged",
     "C": "SIP selection and range, sent when the delayed SIP data arrives. Judged"
   },
   "delay_of_C": {
@@ -60,7 +60,8 @@
       "partial fills are kept; the rest waits, and dies one reaction time after the stop triggers or at the cancel time",
       "a resting order is never credited with a passive fill"
     ],
-    "opening_range": "trades from 09:30:00 to 09:34:59.999 only; nothing from before the bell enters the open, the high, the volume or any feature"
+    "opening_range": "trades from 09:30:00 to 09:34:59.999 only; nothing from before the bell enters the open, the high, the volume or any feature",
+    "relative_volume": "shares of the version's own 09:30-09:35 bar / mean of the same bar over the 14 previous sessions. Draft 5 added up trades: that needs every trade of about 1,000 stocks a day and is beyond the free plan. Only the twenty need a tape"
   },
   "exit": {
     "stop": "first fill price - 10% of ATR. Each partial fill has its own stop, working 2 s after that fill; the sale starts 1 s after the trigger for the shares whose stop exists, at the displayed bid with the same 10% rule and no price limit",
@@ -79,7 +80,8 @@
   "size": {
     "rule": "smallest of 0.02% of equity at risk, 5% of equity, 1% of the stock's MEAN opening volume over the 14 previous sessions",
     "why": "draft 1 used the same day's SIP volume, which version B cannot know",
-    "total": "<= 100% of the book's capital, no leverage"
+    "total": "<= 100% of the book's capital, no leverage",
+    "equity": "100,000 USD at the start of every session, less what a forced overnight position still holds. Not compounded, so that the years can be computed in separate runs"
   },
   "costs": {
     "main": "crossing to the ask or bid pays half the spread once per side, plus 1 bp per side and the dated SEC and TAF fees (rates of batch1b.json)",
@@ -185,7 +187,8 @@
   },
   "if_it_fails": "this hypothesis closes; no variant is retried on 2024-2026",
   "blocking_before_lock": [
-    "downloader and runner that feed decide() and simulate() (trading/inplay.py has no network code)",
+    "OPEN QUESTION to ChatGPT: the 5 s limit on the age of a quote (your finding 3) does not fit this data. Proposal: a quote dies at a halt, at the close, and after 60 s. The code keeps 5 s until you answer",
+    "downloader and runner written (trading/inplay_run.py), tested on an invented market, refused by code until the lock; a dry run over real sessions is still to be done",
     "units of historical quote sizes: the change of 2025-11-03 is verified; stocks whose round lot was not 100 shares before it are still to be listed",
     "FINRA files reachable from the runner, then the coverage check",
     "DONE 2026-12-23: IEX history begins on 2020-07-27; B's training period shortened",
@@ -193,7 +196,8 @@
     "tickers without a name classified in a fixed file",
     "the eight findings of ChatGPT's preliminary review: received in round 14; 5, 7 and 8 were already closed, 1, 2, 3, 4 and 6 fixed in draft 4 with attack tests (Round16); ChatGPT to confirm with tests of its own",
     "ChatGPT's review of this draft and of the code",
-    "delay sample: 5 sessions required, 1 measured (2026-12-22)"
+    "delay sample: 5 sessions required, 1 measured (2026-12-22)",
+    "trading/prereg/fees.json verified against the published notices (TAF by year); trading/prereg/unnamed.json and stocks-in-play.delay.json written"
   ],
   "code": "trading/inplay.py (engine), trading/inplay_rehearsal.py (invented prices), tests/trading/test_inplay.py, tests/trading/test_inplay_attacks.py. Where words and code differ, the difference is a bug to report before the lock.",
   "sensitivity_not_judged": {
@@ -276,5 +280,19 @@
     "minimum": "annualised Sharpe >= 1.5 and profit factor >= 1.5",
     "sharpe": "mean / standard deviation of the portfolio's daily net returns x sqrt(252); sessions without trades count as 0; risk-free rate 0",
     "profit_factor": "sum of winning trades / sum of losing trades, net dollars"
+  },
+  "data_probe_2026_12_23": {
+    "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/51312766774 and coordination/results/inplay-probe-51312766774.json; 80 stock-days of 2017, 2021, 2024 and 2026, no outcome",
+    "valid_trade_rule": "minute highs and lows rebuilt from it equal the source's bars in 99% to 100% of the minutes of every stock",
+    "cost": "about 22 requests per stock-day; the whole study needs roughly 600,000 requests, about 55 hours at the free limit, in night runs",
+    "iex_against_sip": "7 to 13 of the top 20 are the same",
+    "spread_bps_median": {
+      "2017-03-15": 3.6,
+      "2021-02-10": 10.4,
+      "2024-05-15": 6.4,
+      "2026-12-16": 9.0
+    },
+    "silences_of_290s": "none in 80 stock-days",
+    "quote_age": "PROBLEM: a stock-day has about 1,100 pauses of more than 5 s between quotes. On the consolidated tape a quote stays valid until the next one, so an old quote is not a wrong quote. The 5 s rule then waits for the next change of the book instead of trading at a standing price"
   }
 }

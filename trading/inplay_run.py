@@ -274,7 +274,7 @@ def judge(data: dict, calendar: list[str], draws: int = 10_000) -> dict:
             p[f"{v}:{name}"], info[f"{v}:{name}"] = r["p"], r
         value = sum(n * q for r in te for _, n, q, _ in r["entry"])
         info[v] = {"trained_on": len(tr), "trades": len(te), "net_bps_of_value": float(usd.sum() / value * 1e4), "without": I.without(np.array(days), [r["symbol"] for r in te], daily * EQUITY, usd)}
-        records[v] = {"id": f"stocks-in-play:{v}", "developer": "claude", "daily_returns": {"values": {d: float(a) for d, a in zip(days, daily)}},
+        records[v] = {"id": f"stocks-in-play:{v}", "developer": "claude", "equity_basis": "constant", "daily_returns": {"values": {d: float(a) for d, a in zip(days, daily)}},
                       "trades": [[r["day"] + "T09:35:00", r["day"] + "T16:00:00", 1, r["qty"], r["entry"][0][2], r["exit"][0][2], r["pnl"], r["pnl"] / r["planned_risk"], r["reason"]] for r in te],
                       "stressed_costs_x2": {"mean_daily_bps": float(doubled.mean() * 1e4)}, "timing": {"included": True, "how": "1 s reaction on displayed quotes"}}
     return {"tests": I.holm(p), "info": info, "records": records}

@@ -18,7 +18,7 @@ from trading import inplay_run as R
 
 DAYS = [d.isoformat() for d in (date(2024, 3, 1) + timedelta(days=i) for i in range(45)) if d.weekday() < 5]
 FEES = I.Fees([("2000-01-01", 27.8)], [("2000-01-01", .000166)], "2099-12-31")
-NAMES = [f"A{chr(65 + i // 26)}{chr(65 + i % 26)}" for i in range(30)]
+NAMES = [f"A{chr(65 + i // 26)}{chr(65 + i % 26)}" for i in range(80)]
 
 
 class Market:
@@ -206,7 +206,7 @@ class Judge(unittest.TestCase):
             self.assertEqual((r["tests"]["B"]["reject"], r["tests"]["C"]["reject"]), (found, found))
             self.assertEqual(r["tests"]["B:trade_imbalance"]["reject"], found)
             e = E.evaluate(r["records"]["B"], R.EQUITY, n_trials=10)
-            self.assertEqual(e["profitability"]["gates"]["record_agrees_with_its_trades"]["result"], "fail" if False else e["profitability"]["gates"]["record_agrees_with_its_trades"]["result"])
+            self.assertEqual(e["profitability"]["gates"]["record_agrees_with_its_trades"]["result"], "pass")
             self.assertNotEqual(e["profitability"]["verdict"], "met")                                 # no independent recomputation yet
 
     def test_every_session_exactly_once(self):

@@ -136,6 +136,17 @@ class Gates(unittest.TestCase):
                 self.assertEqual(r["verdict"], "not_met")
         self.assertEqual(self.result(trials=10 ** 9)["profitability"]["gates"]["deflated_sharpe"]["result"], "fail")
 
+    def test_two_assumptions_must_both_pass(self):
+        with mock.patch.dict(E.PERIODS, {"invented": {**E.PERIODS["invented"], "variants": ("b",)}}):
+            def attach(v):
+                m = E.ratios(list(v["daily_returns"]["values"].values()), [t[6] for t in v["trades"]])
+                return lambda r: (r.update(variants={"b": v}), r["recomputed_by"].update(variants={"b": m}))
+            res = lambda c=None: (lambda r: (r["profitability"]["verdict"], r["profitability"]["gates"]["also_b"]["result"]))(self.result(c))  # noqa: E731
+            self.assertEqual(res(), ("incomplete", "missing"))
+            self.assertEqual(res(attach(good(seed=3))), ("met", "pass"))
+            self.assertEqual(res(attach(good(-.0012, seed=3))), ("not_met", "fail"))
+            self.assertEqual(res(lambda r: r.update(variants={"b": good(seed=3)})), ("not_met", "fail"))     # nobody recomputed the second
+
     def test_a_few_lucky_trades_are_not_an_edge(self):
         def lucky(r):
             for t in r["trades"]:

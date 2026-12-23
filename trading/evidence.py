@@ -19,8 +19,9 @@ Rules:
 
 A record is the result file of a registered run (``daily_returns.values``, ``trades``, ``main``),
 plus ``fills``: one entry per trade {entry, exit: [[seconds, shares, price, half spread]],
-entry_from, exit_from: the moment each decision was made}. Later evidence: ``recomputed_by`` {agent, evidence,
-numbers}, ``portfolio`` {members: [{weight, record}]} (the record itself is "self"), ``paper``
+entry_from, exit_from: the moment each decision was made}, and ``variants`` {name: record} when
+the registration judges the same trades under more than one assumption. Later evidence: ``recomputed_by`` {agent, evidence,
+numbers, variants: {name: numbers}}, ``portfolio`` {members: [{weight, record}]} (the record itself is "self"), ``paper``
 {daily, trades, strategies, duplicate_orders, risk_breaches, unprotected_s} and ``match``
 {signals, unexplained, cost_gap_ok}.
 """
@@ -293,9 +294,27 @@ def verdict(gates: dict) -> str:
     return "not_met" if "fail" in r else "incomplete" if "missing" in r else "met"
 
 
+def variant_gates(rec: dict, equity: float, n_trials: int) -> dict:
+    """The same trades under each other assumption the registration names. Every gate must pass
+    under all of them, so nobody can pick the better one afterwards. One that is absent is missing."""
+    out, by = {}, rec.get("recomputed_by") or {}
+    for name in PERIODS.get(rec.get("id"), {}).get("variants", ()):
+        v = (rec.get("variants") or {}).get(name)
+        if v is None:
+            out[f"also_{name}"] = gate(None, None, "every gate again under this assumption")
+            continue
+        v = {**v, "id": rec["id"], "developer": rec.get("developer", "claude"), "portfolio": rec.get("portfolio"),
+             "recomputed_by": {**by, "numbers": (by.get("variants") or {}).get(name)} if by else None}
+        g = profitability(v, equity, n_trials)["gates"]
+        what = verdict(g)
+        out[f"also_{name}"] = gate({k: x["result"] for k, x in g.items() if x["result"] != "pass"}, None if what == "incomplete" else what == "met", "every gate again under this assumption")
+    return out
+
+
 def evaluate(rec: dict, equity: float, n_trials: int | None = None) -> dict:
     n = trials_total() if n_trials is None else n_trials
     e, p = profitability(rec, equity, n), paper(rec)
+    e["gates"] |= variant_gates(rec, equity, n)
     return {"id": rec["id"], "limits": LIMITS, "profitability": {"verdict": verdict(e["gates"]), **e},
             "paper": {"verdict": verdict(p), "gates": p},
             "engineering": {"verdict": "not_judged_here", "note": "see the safety tasks E1-E5 and S0-S1; a profit never stands in for them"},

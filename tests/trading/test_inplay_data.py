@@ -139,11 +139,32 @@ class Count(unittest.TestCase):
         r = C.run(Fake(), broker, days[0], days[-1], log=lambda *a, **k: None, busy=lambda: False)
         self.assertEqual([(x["day"], x["symbol"], x["minute"], x["kept"]) for x in r["signals"]], [(days[-2], "AAA", 45, True)])
         self.assertAlmostEqual(r["signals"][0]["spread_bps"], 20.22, places=2)
-        self.assertEqual((r["sessions"], r["unread_days"]), (len(days) - V.LOOKBACK, 0))
-        self.assertIn("1 signals", C.summary(r))
-        late = C.run(Fake(), broker, days[0], days[-1], log=lambda *a, **k: None, busy=lambda: True)
-        self.assertEqual((late["unread_days"], late["signals"]), (1, []))
-        self.assertIn("INCOMPLETE", C.summary(late))
+        self.assertEqual(r["sessions"], len(days) - V.LOOKBACK)
+        self.assertIn("1 signals", C.summary(C.joined([r], days[0], days[-1])))
+        self.assertNotIn("INCOMPLETE", C.summary(C.joined([r], days[0], days[-1])))
+        self.assertIn("INCOMPLETE: not read: 2025", C.summary(C.joined([r], days[0], "2025-02-01")))
+        quiet = {"log": lambda *a, **k: None}
+        self.assertEqual(C.run(Fake(), broker, days[0], days[-1], busy=lambda: False, first=days[-1], **quiet)["signals"], [])
+        # the market opens after any number of steps: the study stops at once, whatever the phase
+        for n in range(3):
+            left, c = [n], Fake()
+
+            def busy():
+                left[0] -= 1
+                return left[0] < 0
+            with self.assertRaises(C.MarketHours):
+                C.run(c, broker, days[0], days[-1], busy=busy, **quiet)
+        gone = Fake()
+        asked = []
+        get = gone.get
+        gone.get = lambda url: (asked.append(url), get(url))[1]
+        C.run(gone, broker, days[0], days[-1], busy=lambda: False, known="2026-12-21", **quiet)
+        self.assertTrue(any("corporate-actions" in u and "2026-12-21" in u for u in asked))
+
+    def test_years_count_every_day_once_with_room_for_the_averages(self):
+        y = C.years("2020-07-27", "2026-12-21")
+        self.assertEqual(y[0], ("2020-07-27", "2020-07-27", "2020-12-31"))
+        self.assertEqual((y[1], y[-1]), (("2020-11-15", "2021-01-01", "2021-12-31"), ("2025-11-15", "2026-01-01", "2026-12-21")))
 
     def test_it_cannot_reach_an_outcome(self):
         src = inspect.getsource(C)

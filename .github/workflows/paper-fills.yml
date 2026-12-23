@@ -37,6 +37,7 @@ jobs:
           [ -n "$ALPACA_PAPER_SECRET" ] || { echo "::error::ALPACA_PAPER_SECRET missing"; exit 1; }
       - name: Audit fills
         run: |
+          set -o pipefail
           python -m trading.fills ${DAY:+--date "$DAY"} --out fills.json | tee fills.txt
           { echo '```'; cat fills.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4

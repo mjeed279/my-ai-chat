@@ -1,0 +1,9 @@
+{
+  "id": "fills-stdlib",
+  "title": "Paper fill audit: standard library only (run 51182104786 failed importing numpy through flow.Client); pipefail in the workflow",
+  "kind": "code",
+  "tier": "strong",
+  "prefer": "claude",
+  "files": ["trading/fills.py", "tests/trading/test_fills.py", ".github/workflows/paper-fills.yml"],
+  "max_attempts": 3
+}

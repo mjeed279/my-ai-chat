@@ -1,0 +1,15 @@
+{
+  "task": "fills-stdlib",
+  "agent": "claude",
+  "status": "done",
+  "expires": "2026-12-23T00:08:04Z",
+  "generation": 1,
+  "attempt": 1,
+  "checkpoint": {
+    "sha": "b316d17bc0076335f8da1756d958a894e2fcfdcc",
+    "tests": [
+      "test_fills OK"
+    ],
+    "remaining": "bars end inside SIP delay"
+  }
+}

@@ -22,6 +22,8 @@ jobs:
         run: pip install -q -r trading/requirements-ml.txt
       - name: Unit tests (synthetic data only, no network)
         run: python -m unittest discover -s tests/trading -t . -v
+      - name: Paper watchdog Worker (decision logic, no network)
+        run: node --test tests/trading/watchdog.test.mjs
       - name: Forecast study tests (MLForecast and tsfresh; own environment, pandas < 3)
         run: |
           python -m venv /tmp/fc

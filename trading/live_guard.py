@@ -1,0 +1,119 @@
+"""Checks between the live world and the engine (E3).
+
+``trading/risk.py`` and ``trading/data.py`` are frozen by the hashes of registered results, so
+the live runner wraps them instead of changing them: with valid numbers ``LiveRiskManager``
+decides exactly as ``RiskManager`` does; with an invalid one it refuses and says why.
+
+- ``LiveRiskManager``: a NaN or infinite price, stop, target, equity, position or mark, and a
+  signal from the future, are refused by name. Equity that is not a number stops the day:
+  ``RiskManager.update(nan)`` compares false with every limit and would let trading go on.
+- ``BarFilter``: a live bar that cannot be true never reaches the strategy. A bar that is
+  possible but extreme waits for the next one: confirmed, both are passed on; alone, it is dropped.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field
+from datetime import datetime, time, timedelta
+
+from .models import Bar
+from .risk import RiskManager
+
+
+def finite(*xs) -> bool:
+    return all(isinstance(x, (int, float)) and not isinstance(x, bool) and math.isfinite(x) for x in xs)
+
+
+def price(x) -> bool:
+    return finite(x) and x > 0
+
+
+class LiveRiskManager(RiskManager):
+    invalid = False                       # the day was stopped by a number that is not one
+
+    def on_new_day(self, day, equity: float) -> None:
+        ok = price(equity)
+        super().on_new_day(day, equity if ok else self.day_start)
+        self.invalid = False
+        if not ok:
+            self.day_halted = self.invalid = True
+
+    def update(self, equity: float) -> bool:
+        if not finite(equity):
+            self.day_halted = self.invalid = True
+            return True
+        return super().update(equity)
+
+    def size(self, signal, price_, equity, positions, marks, ts, signal_ts, max_age=None):
+        if not price(price_):
+            return 0, "invalid_price"
+        if not price(equity):
+            return 0, "invalid_equity"
+        if signal.stop is not None and not price(signal.stop):
+            return 0, "invalid_stop"
+        if signal.target is not None and not price(signal.target):
+            return 0, "invalid_target"
+        for s, p in positions.items():
+            if not finite(p.qty) or not price(marks.get(s, p.entry_price)):
+                return 0, "invalid_position"
+        if signal_ts > ts:
+            return 0, "future_signal"
+        return super().size(signal, price_, equity, positions, marks, ts, signal_ts, max_age)
+
+
+@dataclass
+class BarFilter:
+    max_minute_move: float = 0.05         # close to close inside a session
+    max_overnight_move: float = 0.20      # first bar of a session against the last close
+    confirm: float = 0.01                 # the next close this near to the extreme one confirms it
+    open: time = time(9, 30)
+    close: time = time(16, 0)
+    last: Bar | None = None               # newest bar passed on
+    held: Bar | None = None
+    dropped: list = field(default_factory=list)      # (bar time, reason)
+
+    def why_impossible(self, b: Bar, now: datetime) -> str | None:
+        if not price(b.open) or not price(b.high) or not price(b.low) or not price(b.close):
+            return "invalid_price"
+        if not finite(b.volume) or b.volume < 0:
+            return "invalid_volume"
+        if b.high < max(b.open, b.close) or b.low > min(b.open, b.close):
+            return "inconsistent_ohlc"
+        if b.ts.second or b.ts.microsecond or not self.open <= b.ts.time() < self.close:
+            return "outside_session"
+        if b.ts + timedelta(minutes=1) > now:
+            return "not_finished"
+        newest = self.held or self.last
+        if newest and b.ts <= newest.ts:
+            return "duplicate_or_late"
+        return None
+
+    def extreme(self, b: Bar) -> bool:
+        """The close jumped. (A spike with an ordinary close is dropped at once: no later bar
+        can tell whether that wick traded.)"""
+        return self.last is not None and abs(b.close / self.last.close - 1) > self.limit(b)
+
+    def limit(self, b: Bar) -> float:
+        return self.max_minute_move if b.ts.date() == self.last.ts.date() else self.max_overnight_move
+
+    def take(self, b: Bar, now: datetime) -> list[Bar]:
+        """The bars that may be used now, in time order: none, this one, or a held one and this one."""
+        why = self.why_impossible(b, now)
+        if why:
+            self.dropped.append((b.ts, why))
+            return []
+        if self.held is not None:
+            held, self.held = self.held, None
+            if abs(b.close / held.close - 1) <= self.confirm:
+                self.last = b
+                return [held, b]
+            self.dropped.append((held.ts, "unconfirmed_extreme"))
+        if self.extreme(b):
+            self.held = b
+            return []
+        if self.last is not None and any(abs(x / self.last.close - 1) > self.limit(b) for x in (b.high, b.low)):
+            self.dropped.append((b.ts, "extreme_wick"))
+            return []
+        self.last = b
+        return [b]

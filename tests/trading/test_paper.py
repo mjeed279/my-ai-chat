@@ -3,6 +3,7 @@ until complete), server-side stops, unique client order ids, foreign orders and
 positions in the same account, a delayed exit and a hook to interleave two processes."""
 import json
 import unittest
+from bisect import bisect_left, bisect_right
 import urllib.error
 from datetime import date, datetime, timedelta, timezone
 
@@ -76,6 +77,7 @@ class FakeAlpaca:
     def __init__(self, clock, bars, is_open=True, stop_leg=True, partial=None, exit_fail=False,
                  exit_delay=0, foreign_qty=0, fill_gap=0.0, stop_fail=False, entry_hang=False, price=True):
         self.c, self.bars, self.is_open = clock, bars, is_open
+        self.at = [b.ts for b in bars]        # in time order
         self.stop_leg, self.partial, self.exit_fail, self.exit_delay = stop_leg, partial, exit_fail, exit_delay
         self.fill_gap, self.stop_fail, self.entry_hang, self.price = fill_gap, stop_fail, entry_hang, price
         self.before_market = None
@@ -106,8 +108,7 @@ class FakeAlpaca:
         return self.c.now().astimezone(ET).replace(tzinfo=None)
 
     def _last(self):
-        past = [b for b in self.bars if b.ts + timedelta(minutes=1) <= self._local_now()]
-        return past[-1] if past else self.bars[0]
+        return self.bars[max(0, bisect_right(self.at, self._local_now() - timedelta(minutes=1)) - 1)]
 
     def _fill(self, o, qty, px):
         o["filled_qty"] = str(int(float(o.get("filled_qty") or 0)) + qty)
@@ -125,12 +126,11 @@ class FakeAlpaca:
                 continue
             if o["type"] == "stop" and o.get("_live_from"):
                 st = float(o["stop_price"])
-                for b in self.bars:
-                    if o["_live_from"] <= b.ts and b.ts + timedelta(minutes=1) <= now:
-                        if (o["side"] == "sell" and b.low <= st) or (o["side"] == "buy" and b.high >= st):
-                            self._fill(o, int(o["qty"]) - int(o.get("filled_qty") or 0), st)
-                            self.log.append(("stop_fill", b.ts))
-                            break
+                for b in self.bars[bisect_left(self.at, o["_live_from"]):bisect_right(self.at, now - timedelta(minutes=1))]:
+                    if (o["side"] == "sell" and b.low <= st) or (o["side"] == "buy" and b.high >= st):
+                        self._fill(o, int(o["qty"]) - int(o.get("filled_qty") or 0), st)
+                        self.log.append(("stop_fill", b.ts))
+                        break
             if o["type"] == "market" and o.get("_fill_at") and self.c.now() >= o["_fill_at"]:
                 self._fill(o, int(o["qty"]), self._last().close)
 
@@ -160,6 +160,10 @@ class FakeAlpaca:
     def order(self, oid):
         self.tick()
         return next(o for o in self._all() if o["id"] == oid)
+
+    def by_client_id(self, cid):
+        self.tick()
+        return next((o for o in self._all() if o["client_order_id"] == cid), None)
 
     def cancel(self, oid):
         o = self.order(oid)
@@ -596,17 +600,17 @@ class History(unittest.TestCase):
         return http
 
     def test_pages_are_read_to_the_end_without_duplicates(self):
-        orders = [{"id": f"o{i}", "submitted_at": f"2026-01-20T15:00:{i // 3:02d}.000000Z"} for i in range(11)]
+        orders = [{"id": f"o{i}", "status": "filled", "submitted_at": f"2026-01-20T15:00:{i // 3:02d}.000000Z"} for i in range(11)]
         a = AlpacaPaper("PKX", "s", http=self.page_http(orders, 4))
         got = a.orders("QQQ", "2026-01-01T00:00:00Z", limit=4)
         self.assertEqual(sorted(o["id"] for o in got), sorted(o["id"] for o in orders))
 
     def test_truncated_history_raises(self):
-        orders = [{"id": f"o{i}", "submitted_at": f"2026-01-20T15:{i // 60:02d}:{i % 60:02d}.000000Z"} for i in range(50)]
+        orders = [{"id": f"o{i}", "status": "filled", "submitted_at": f"2026-01-20T15:{i // 60:02d}:{i % 60:02d}.000000Z"} for i in range(50)]
         a = AlpacaPaper("PKX", "s", http=self.page_http(orders, 4))
         with self.assertRaises(RuntimeError):
             a.orders("QQQ", "2026-01-01T00:00:00Z", limit=4, max_pages=3)
-        same = [{"id": f"o{i}", "submitted_at": "2026-01-20T15:00:00.000000Z"} for i in range(9)]
+        same = [{"id": f"o{i}", "status": "filled", "submitted_at": "2026-01-20T15:00:00.000000Z"} for i in range(9)]
         a = AlpacaPaper("PKX", "s", http=lambda *x: (200, same[:4]))
         with self.assertRaises(RuntimeError):
             a.orders("QQQ", "2026-01-01T00:00:00Z", limit=4)
@@ -654,7 +658,7 @@ class Adapter(unittest.TestCase):
 
     def test_order_bodies(self):
         sent = []
-        a = AlpacaPaper("PKX", "s", http=lambda m, u, h, b: (sent.append((m, u, b)) or (200, {"id": "1"})))
+        a = AlpacaPaper("PKX", "s", http=lambda m, u, h, b: (sent.append((m, u, b)) or (200, {"id": "1", "status": "new"})))
         a.submit_entry("QQQ", 7, -1, 512.345, "t-e-1")
         a.submit_stop("QQQ", 7, 1, 520.0, "t-s-1")
         a.submit_market("QQQ", 7, 1, "t-x-1")
@@ -996,7 +1000,7 @@ class Connection(unittest.TestCase):
     def test_reads_and_cancels_are_retried(self):
         for e in (urllib.error.URLError("reset"), TimeoutError(), ConnectionResetError(), ValueError("bad json"),
                   (503, None), (429, None)):
-            a, log = self.adapter([e, (200, {"is_open": True})])
+            a, log = self.adapter([e, (200, {"is_open": True, "next_open": "x", "next_close": "y"})])
             self.assertTrue(a.clock()["is_open"])
             a, log = self.adapter([e, (204, None)])
             a.cancel("x")
@@ -1009,17 +1013,17 @@ class Connection(unittest.TestCase):
         self.assertEqual(len(log), 3)
 
     def test_lost_answer_is_looked_up_before_sending_again(self):
-        a, log = self.adapter([TimeoutError(), (200, {"id": "7"})])          # it had arrived
+        a, log = self.adapter([TimeoutError(), (200, {"id": "7", "status": "new"})])          # it had arrived
         self.assertEqual(a.submit_market("QQQ", 7, 1, "t-x-1")["id"], "7")
         self.assertEqual([m for m, *_ in log], ["POST", "GET"])
-        a, log = self.adapter([TimeoutError(), (404, None), (200, {"id": "8"})])
+        a, log = self.adapter([TimeoutError(), (404, None), (200, {"id": "8", "status": "new"})])
         self.assertEqual(a.submit_market("QQQ", 7, 1, "t-x-1")["id"], "8")
         self.assertEqual([c for m, _, c in log if m == "POST"], ["t-x-1"] * 2)   # same id
         a, log = self.adapter([TimeoutError(), (404, None), (422, {"message": "client_order_id must be unique"}),
-                               (200, {"id": "9"})])                          # it arrived in between
+                               (200, {"id": "9", "status": "new"})])                          # it arrived in between
         self.assertEqual(a.submit_stop("QQQ", 7, 1, 520, "t-s-1")["id"], "9")
         for code in (408, 500, 502, 520, 599):                              # an answer that decides nothing
-            a, log = self.adapter([(code, None), (200, {"id": "7"})])
+            a, log = self.adapter([(code, None), (200, {"id": "7", "status": "new"})])
             self.assertEqual(a.submit_market("QQQ", 7, 1, "t-x-1")["id"], "7")
             self.assertEqual([m for m, *_ in log], ["POST", "GET"])
 

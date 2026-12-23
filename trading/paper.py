@@ -24,6 +24,10 @@ Safety, all in code:
   position may be without a stop).
 - Protection comes first at start-up, before market data; a position left from an earlier day
   is closed when the market is open and reported as a failed job when it is closed.
+- An order whose answer was lost and that cannot be found blocks entries until it is found or has
+  been absent for ``ABSENT_AFTER``. An answer without its required fields is no answer. An outage
+  of two minutes is logged as ``broker_outage`` and turns the job red.
+- Numbers from the broker and bars from the feed are checked before use (``live_guard.py``).
 - An exit is never sent while a stop of ours is unresolved, so both cannot fill.
 - Client order ids are deterministic (entry: signal bar and side; exit and stop: the
   position's entry and an attempt number), so two processes acting on the same state
@@ -58,6 +62,7 @@ from datetime import date, datetime, timedelta, timezone
 from .alpaca_data import NY, fetch_bars, to_session_rows
 from .guard import assert_paper
 from .models import Bar, Position, Signal
+from .live_guard import BarFilter, LiveRiskManager, finite, price as is_price
 from .risk import RiskLimits, RiskManager
 from .strategies.noise import NoiseBoundaryMomentum
 
@@ -95,7 +100,28 @@ class BrokerError(RuntimeError):
     it may or may not have arrived."""
 
 
-TRANSIENT = (408, 429, *range(500, 600))    # no usable answer: an order may still have arrived
+TRANSIENT = (408, 425, 429, *range(500, 600))    # no usable answer: an order may still have arrived
+ABSENT_AFTER = timedelta(seconds=60)      # a lost order still not listed after this never arrived
+OUTAGE = timedelta(minutes=2)
+ORDER = (dict, ("id", "status"))
+
+
+def shaped(data, shape, what: str):
+    """The answer itself, if it is one: right type, required fields present."""
+    if not isinstance(data, shape[0]) or any(data.get(k) is None for k in shape[1]):
+        raise BrokerError(f"{what}: incomplete answer")
+    return data
+
+
+def _num(x, what: str) -> float:
+    """A number from the broker. One that is not a number is an unreadable answer, never a zero."""
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        v = math.nan
+    if not finite(v):
+        raise BrokerError(f"{what} is not a number: {x!r}")
+    return v
 
 
 def to_local(iso: str) -> datetime:
@@ -152,7 +178,7 @@ class AlpacaPaper:
             try:
                 status, data = self._once("POST", "/v2/orders", body)
                 if status in (200, 201):
-                    return data
+                    return shaped(data, ORDER, "POST /v2/orders")
                 e = f"POST /v2/orders -> {status}: {(data or {}).get('message', data)}"
                 if status not in TRANSIENT:
                     if lost and is_duplicate(RuntimeError(e)):
@@ -176,27 +202,28 @@ class AlpacaPaper:
             return None
         if status != 200:
             raise BrokerError(f"GET order by client id -> {status}")
-        return data
+        return shaped(data, ORDER, "GET order by client id")
 
-    def _call(self, method, path, body=None, ok=(200, 204, 207)):
+    def _call(self, method, path, body=None, ok=(200, 204, 207), shape=None):
         status, data = self._request(method, path, body)
         if status not in ok:
-            raise RuntimeError(f"{method} {path} -> {status}: {(data or {}).get('message', data)}")
-        return data
+            kind = BrokerError if status in TRANSIENT else RuntimeError
+            raise kind(f"{method} {path} -> {status}: {data.get('message', data) if isinstance(data, dict) else data}")
+        return shaped(data, shape, f"{method} {path}") if shape else data
 
     def clock(self) -> dict:
-        return self._call("GET", "/v2/clock")
+        return self._call("GET", "/v2/clock", shape=(dict, ("is_open", "next_open", "next_close")))
 
     def account(self) -> dict:
-        return self._call("GET", "/v2/account")
+        return self._call("GET", "/v2/account", shape=(dict, ("status",)))
 
     def position(self, symbol: str) -> dict | None:
         status, data = self._request("GET", f"/v2/positions/{symbol}")
         if status == 404:
             return None
         if status != 200:
-            raise RuntimeError(f"GET position {symbol} -> {status}")
-        return data
+            raise BrokerError(f"GET position {symbol} -> {status}")
+        return shaped(data, (dict, ("qty",)), "GET position")
 
     def orders(self, symbol: str, after_iso: str, limit: int = 500, max_pages: int = 50) -> list[dict]:
         """Every order for the symbol submitted after ``after_iso``, oldest first, legs nested.
@@ -208,7 +235,9 @@ class AlpacaPaper:
                                         "limit": limit, "nested": "true"})
             page = self._call("GET", f"/v2/orders?{q}")
             if not isinstance(page, list):
-                raise RuntimeError("order history: unexpected response")
+                raise BrokerError("order history: unexpected response")
+            for o in page:
+                shaped(o, (dict, ("id", "status", "submitted_at")), "order history")
             new = [o for o in page if o["id"] not in seen]
             seen.update(o["id"] for o in new)
             out += new
@@ -221,7 +250,7 @@ class AlpacaPaper:
         raise RuntimeError(f"order history truncated after {max_pages} pages")
 
     def order(self, order_id: str) -> dict:
-        return self._call("GET", f"/v2/orders/{order_id}?nested=true")
+        return self._call("GET", f"/v2/orders/{order_id}?nested=true", shape=ORDER)
 
     def cancel(self, order_id: str) -> None:
         self._call("DELETE", f"/v2/orders/{order_id}", ok=(200, 204, 404, 422))
@@ -259,7 +288,7 @@ def _side(o) -> int:
 
 
 def _filled(o) -> float:
-    return float(o.get("filled_qty") or 0)
+    return _num(o.get("filled_qty") or 0, "filled_qty")
 
 
 def fill_time(o) -> datetime:
@@ -307,7 +336,7 @@ def build_book(orders: list[dict], prefix: str, today: date) -> Book:
         for x in [o, *(o.get("legs") or [])]:
             q = _filled(x)
             if q > EPS and x.get("filled_avg_price"):
-                every.append((fill_time(x), _side(x) * q, float(x["filled_avg_price"]), ours))
+                every.append((fill_time(x), _side(x) * q, _num(x["filled_avg_price"], "fill price"), ours))
     for o in mine:
         cid = o["client_order_id"]
         for x in [o, *(o.get("legs") or [])]:
@@ -319,9 +348,9 @@ def build_book(orders: list[dict], prefix: str, today: date) -> Book:
             if fill_time(o).date() == today:
                 b.trades_today += 1
             b.key = cid[len(prefix) + 3:]
-            b.entry_price = float(o["filled_avg_price"])
+            b.entry_price = _num(o["filled_avg_price"], "entry price")
             b.entry_side, b.entry_day = _side(o), fill_time(o).date()
-            b.last_stop = next((float(l["stop_price"]) for l in o.get("legs") or []
+            b.last_stop = next((_num(l["stop_price"], "stop price") for l in o.get("legs") or []
                                 if l.get("type") == "stop" and l.get("stop_price")), None)
     if b.key:
         for o in mine:
@@ -331,7 +360,7 @@ def build_book(orders: list[dict], prefix: str, today: date) -> Book:
             if cid.startswith(f"{prefix}-s-{b.key}-"):
                 b.n_stops += 1
                 if o.get("stop_price"):
-                    b.last_stop = float(o["stop_price"])
+                    b.last_stop = _num(o["stop_price"], "stop price")
     # Fills in time order. The bot only enters when the account holds nothing else in the
     # symbol, so what others sell against our position beyond what they bought is ours: it
     # leaves our book as an exit at their price.
@@ -412,7 +441,11 @@ class Runner:
         self.events: list[dict] = []
         self.bar_delays: list[float] = []
         self.hist: list[Bar] = []              # completed bars, time order (warm-up + live)
-        self.last_ts: datetime | None = None
+        self.last_ts: datetime | None = None   # newest bar received, used or not
+        self.filter = BarFilter()
+        self.lost: dict[str, datetime] = {}    # entries sent without a usable answer -> when
+        self.down_since: datetime | None = None
+        self.down_logged = False
         self.blocks: dict[str, bool] = {}      # reasons entries are blocked right now
         self.exit_due: str | None = None       # an exit signal that could not run yet
         self.foreign_strikes = 0
@@ -455,6 +488,7 @@ class Runner:
             b = self.book()
         except Exception as e:                 # never compute risk from a partial history
             self.block("book_unreadable", error=str(e)[:160])
+            self.unreached(e)
             return None
         self.unblock("book_unreadable")
         self.last_book = b
@@ -473,6 +507,33 @@ class Runner:
             self.log("internal_error", step=getattr(fn, "__name__", "?"), error=f"{type(e).__name__}: {e}"[:200])
         return None
 
+    def unreached(self, e: Exception) -> None:
+        if not isinstance(e, BrokerError):
+            return
+        self.down_since = self.down_since or self.now()
+        if not self.down_logged and self.now() - self.down_since >= OUTAGE:
+            self.down_logged = self.failed = True
+            self.log("broker_outage", seconds=round((self.now() - self.down_since).total_seconds()), error=str(e)[:160])
+
+    def reached(self) -> None:
+        if self.down_logged:
+            self.log("broker_back", seconds=round((self.now() - self.down_since).total_seconds()))
+        self.down_since, self.down_logged = None, False
+
+    def settle_lost(self) -> None:
+        """Entries whose answer was lost: found (the book already counts them) or proven absent."""
+        for cid, sent in list(self.lost.items()):
+            try:
+                o = self.broker.by_client_id(cid)
+            except RuntimeError:
+                continue
+            if o is not None or self.now() - sent >= ABSENT_AFTER:
+                del self.lost[cid]
+                self.log("order_resolved", order=cid, outcome="absent" if o is None else "found",
+                         status=None if o is None else o.get("status"))
+        if not self.lost:
+            self.unblock("order_unknown")
+
     def cancel(self, order_id: str) -> bool:
         try:
             self.broker.cancel(order_id)
@@ -490,15 +551,19 @@ class Runner:
 
     def broker_qty(self) -> tuple[float, dict | None]:
         p = self.broker.position(self.sym)
-        q = float(p["qty"]) if p and p.get("qty") not in (None, "") else 0.0
+        q = _num(p["qty"], "position") if p and p.get("qty") not in (None, "") else 0.0
         return (0.0 if abs(q) < EPS else q), p
 
     def mark(self, p: dict | None) -> float | None:
         """Price for risk: Alpaca's current price of the position, else the last completed
         bar while it is fresh. A stale price blocks entries."""
-        if p and p.get("current_price"):
+        try:
+            px = float(p["current_price"]) if p and p.get("current_price") else None
+        except (TypeError, ValueError):
+            px = None
+        if is_price(px):
             self.unblock("stale_mark")
-            return float(p["current_price"])
+            return px
         if not self.hist:
             return None
         age = self._local(self.now()) - (self.hist[-1].ts + timedelta(minutes=1))
@@ -513,7 +578,7 @@ class Runner:
         start of today). Incremental: earlier bars are replayed once per run."""
         st = self._replay
         if st is None or b.fills[:st.nf] != st.applied:
-            st = Replay(RiskManager(self.limits, self.cap))
+            st = Replay(LiveRiskManager(self.limits, self.cap))
         fills = b.fills
         while st.ib < len(self.hist):
             bar = self.hist[st.ib]
@@ -560,8 +625,11 @@ class Runner:
             qty, p = self.broker_qty()
         except RuntimeError as e:
             self.block("broker_unreachable", error=str(e)[:160])
+            self.unreached(e)
             return None
         self.unblock("broker_unreachable")
+        self.reached()
+        self.settle_lost()
         if abs(qty - b.qty) > EPS:
             self.foreign_strikes += 1
             known = self.owns(b, qty)
@@ -631,7 +699,7 @@ class Runner:
         need = abs(b.qty)
         side = -1 if b.qty > 0 else 1
         stops = [o for o in b.stops() if _side(o) == side]
-        have = sum(float(o.get("qty") or 0) - _filled(o) for o in stops)
+        have = sum(_num(o.get("qty") or 0, "stop qty") - _filled(o) for o in stops)
         if abs(have - need) < EPS:
             self.exposed = any(o.get("status") == "pending_cancel" for o in stops)
             return True
@@ -838,6 +906,9 @@ class Runner:
             o = self.broker.submit_entry(self.sym, qty, sig.side, sig.stop, cid)
         except RuntimeError as e:
             self.log("entry_error", order=cid, error=str(e)[:160], duplicate=is_duplicate(e))
+            if isinstance(e, BrokerError):     # it may have arrived: no other entry until we know
+                self.lost[cid] = self.now()
+                self.block("order_unknown", order=cid)
             self.reconcile()
             return
         cur = self._wait(o["id"])
@@ -911,7 +982,13 @@ class Runner:
         first = datetime.combine(self.start_date, datetime.min.time()).replace(tzinfo=NY).astimezone(timezone.utc)
         bars = self.bars_fn(self.sym, min(back, first), now_utc)
         cut = self._local(now_utc)
-        done = sorted((b for b in bars if b.ts + timedelta(minutes=1) <= cut), key=lambda b: b.ts)
+        self.filter = BarFilter()
+        done = []
+        for b in sorted((b for b in bars if b.ts + timedelta(minutes=1) <= cut), key=lambda b: b.ts):
+            done += self.filter.take(b, cut)
+        if self.filter.dropped:
+            self.log("bars_dropped", count=len(self.filter.dropped),
+                     newest=[f"{t} {why}" for t, why in self.filter.dropped[-5:]])
         for b in done:
             self.on_bar(b, live=False)
         self.hist = done
@@ -1033,12 +1110,19 @@ class Runner:
                          if (self.last_ts is None or x.ts > self.last_ts) and x.ts + timedelta(minutes=1) <= cut]
                 if fresh:
                     got_any = True
+                    good, seen = [], len(self.filter.dropped)
                     for x in fresh:
                         self.bar_delays.append(round((cut - (x.ts + timedelta(minutes=1))).total_seconds(), 1))
-                        self.hist.append(x)
                         self.last_ts = x.ts
+                        good += self.filter.take(x, cut)
+                    for ts, why in self.filter.dropped[seen:]:
+                        self.log("bar_dropped", bar=str(ts), reason=why)
+                    if self.filter.held is not None:
+                        self.log("bar_held", bar=str(self.filter.held.ts), close=self.filter.held.close,
+                                 note="extreme move: used only if the next bar confirms it")
+                    self.hist += good
                     b = self.guarded(self.minute)
-                    for x in fresh:
+                    for x in good:
                         self.guarded(self.on_bar, x, live=True, b=b)
                         b = self.safe_book()
                 if any(x.ts >= want for x in fresh) or now >= boundary + timedelta(seconds=40):

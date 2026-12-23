@@ -52,6 +52,18 @@ class Reviewer(unittest.TestCase):
                     pass
             self.assertEqual(done, 1)
 
+    def test_an_unclear_answer_is_a_refusal(self):
+        from trading import gate as G
+        env = {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "GITHUB_SHA": "a" * 40}
+        with mock.patch.dict(os.environ, env):
+            for code in (200, 403, 404, 422, 500):
+                with mock.patch.object(G, "create_ref", lambda *a, c=code: c), self.assertRaises(G.NotLocked):
+                    G.claim("x")
+            with mock.patch.object(G, "create_ref", side_effect=TimeoutError), self.assertRaises(G.NotLocked):
+                G.claim("x")
+        with mock.patch.dict(os.environ, {"GITHUB_TOKEN": ""}), self.assertRaises(G.NotLocked):
+            G.claim("x")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -7,7 +7,8 @@
              trading/evidence.py reads. Refused until locked, and refused a second time.
 
 The lock (trading/prereg/stocks-in-play.lock.json) holds the hash of every file the result
-depends on and names the independent reviewer. The developer may not be that reviewer.
+depends on and the reviewer's phrase for exactly those files (trading/gate.py). Every way to an
+outcome asks for it, and a judgement first takes its tag in the repository, once.
 
 Every session starts with the same equity, less what a forced overnight position still holds,
 so stretches can be computed apart. Each one repeats the session before it for that value.
@@ -30,12 +31,14 @@ from . import inplay as I
 from . import inplay_data as D
 from . import scanner_data as SD
 from .flow import Client, market_busy
+from .gate import NotLocked, claim, reviewed
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PREREG = os.path.join(ROOT, "trading", "prereg")
 FROZEN = ("trading/inplay.py", "trading/inplay_data.py", "trading/inplay_run.py", "trading/scanner_data.py", "trading/flow.py", "trading/opportunity.py", "trading/alpaca_data.py",
           "trading/guard.py", "trading/requirements-ml.txt", "trading/prereg/stocks-in-play.json", "trading/prereg/fees.json", "trading/prereg/stocks-in-play.delay.json",
-          "trading/prereg/unnamed.json")
+          "trading/prereg/unnamed.json", "trading/gate.py", "trading/evidence.py", "trading/confirm.py", "trading/metrics.py", "trading/research.py",
+          "trading/sizing.py", "trading/prereg/reviewer.json", "trading/prereg/nyse-2016-2026.json")
 EQUITY = 100_000.0
 SENT_B = I.WINDOW + 5.0            # IEX bars of 21 stocks had arrived 3.0 s after the window on 2026-12-22
 BAR_B = 3.0
@@ -43,10 +46,6 @@ TRAIN = {"B": ("2020-08-17", "2023-12-29"), "C": ("2016-01-26", "2023-12-29")}
 JUDGE = ("2024-01-02", "2026-12-21")
 MIN_DELAY_SESSIONS = 5
 WORKERS = 8
-
-
-class NotLocked(SystemExit):
-    pass
 
 
 # ---------------------------------------------------------------- the lock
@@ -63,14 +62,12 @@ def locked(root: str = ROOT) -> dict:
         raise NotLocked("not locked: no outcome may be computed")
     with open(path, encoding="utf-8") as f:
         k = json.load(f)
-    r = k.get("review") or {}
-    if r.get("by") in (None, "", "claude", k.get("developer")) or r.get("agrees") is not True or not str(r.get("evidence", "")).startswith("https://"):
-        raise NotLocked("not locked: no independent review with evidence")
     if set(k.get("sha256", {})) != set(FROZEN):
         raise NotLocked("not locked: the list of files is not the registered one")
     bad = [p for p, h in k["sha256"].items() if not os.path.exists(os.path.join(root, p)) or digest(os.path.join(root, p)) != h]
     if bad:
         raise NotLocked(f"changed after the lock: {bad}")
+    reviewed(k, "stocks-in-play", root)
     return k
 
 
@@ -207,12 +204,14 @@ def play(src: Source, day: str, os_: list[I.Order], fee) -> list[I.Result]:
 def row(day: str, o: I.Order, r: I.Result) -> dict:
     f = lambda xs: [[round(t, 6), n, round(p, 6), round(h, 6)] for t, n, p, h in xs]  # noqa: E731
     return {"day": day, "symbol": o.symbol, "sent": o.sent, "trigger": o.trigger, "limit": o.limit, "atr": round(o.atr, 6), "ordered": o.qty, "x": [None if math.isnan(v) else v for v in o.x],
-            "status": r.status, "qty": r.qty, "pnl": r.pnl, "stress": r.stress, "bps": r.bps, "planned_risk": r.planned_risk, "unprotected": r.unprotected, "reason": r.reason,
+            "status": r.status, "qty": r.qty, "pnl": r.pnl, "stress": r.stress, "entry_from": r.entry_from, "exit_from": r.exit_from, "bps": r.bps, "planned_risk": r.planned_risk, "unprotected": r.unprotected, "reason": r.reason,
             "carried": r.carried, "entry": f(r.entry), "exit": f(r.exit)}
 
 
 def stretch(src: Source, days: list[str], versions: str, sample: list[float] | None, table: I.Fees | None, busy=market_busy, log=print) -> dict:
     """One row per order. ``table`` None = dry: nothing after the order leaves is read."""
+    if table is not None:
+        locked()                                                # also for whoever calls this without main()
     out = {"days": days, "versions": versions, "dry": table is None, "orders": {v: [] for v in versions}, "sessions": {v: {} for v in versions}}
     i = src.days.index(days[0])
     for v in versions:
@@ -255,6 +254,8 @@ def join(parts: list[dict], calendar: list[str]) -> dict:
 
 def judge(data: dict, calendar: list[str], draws: int = 10_000) -> dict:
     """The 16 registered tests, once. The verdict itself belongs to trading/evidence.py."""
+    locked()
+    claim("stocks-in-play")
     days = [d for d in calendar if JUDGE[0] <= d <= JUDGE[1]]
     num, W, p, info = {d: i for i, d in enumerate(days)}, I.draws(len(days), draws), {}, {}
     records = {}
@@ -276,7 +277,8 @@ def judge(data: dict, calendar: list[str], draws: int = 10_000) -> dict:
         info[v] = {"trained_on": len(tr), "trades": len(te), "net_bps_of_value": float(usd.sum() / value * 1e4), "without": I.without(np.array(days), [r["symbol"] for r in te], daily * EQUITY, usd)}
         records[v] = {"id": f"stocks-in-play:{v}", "developer": "claude", "equity_basis": "constant", "daily_returns": {"values": {d: float(a) for d, a in zip(days, daily)}},
                       "trades": [[r["day"] + "T09:35:00", r["day"] + "T16:00:00", 1, r["qty"], r["entry"][0][2], r["exit"][0][2], r["pnl"], r["pnl"] / r["planned_risk"], r["reason"]] for r in te],
-                      "stressed_costs_x2": {"mean_daily_bps": float(doubled.mean() * 1e4)}, "timing": {"included": True, "how": "1 s reaction on displayed quotes"}}
+                      "fills": [{k: r[k] for k in ("entry", "exit", "entry_from", "exit_from")} for r in te],
+                      "stressed_costs_x2": {"mean_daily_bps": float(doubled.mean() * 1e4)}}
     return {"tests": I.holm(p), "info": info, "records": records}
 
 

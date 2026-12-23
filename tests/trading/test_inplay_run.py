@@ -1,5 +1,6 @@
 """The stocks-in-play runner on an invented market served through the real client's URLs."""
 import copy
+import hashlib
 import json
 import math
 import os
@@ -8,10 +9,12 @@ import unittest
 import urllib.parse
 import zlib
 from datetime import date, timedelta
+from unittest import mock
 
 import numpy as np
 
 from trading import evidence as E
+from trading import gate as G
 from trading import inplay as I
 from trading import inplay_data as D
 from trading import inplay_run as R
@@ -76,7 +79,18 @@ def source(first=DAYS[16], last=DAYS[18]):
 QUIET = dict(busy=lambda: False, log=lambda *a, **k: None)
 
 
+def unlocked(case):
+    """Invented prices: these tests may compute outcomes. The lock itself is tested below."""
+    for k in ("locked", "claim"):
+        p = mock.patch.object(R, k, lambda *a: {})
+        p.start()
+        case.addCleanup(p.stop)
+
+
 class Runner(unittest.TestCase):
+    def setUp(self):
+        unlocked(self)
+
     def test_a_dry_run_reads_nothing_after_the_order(self):
         src, m = source()
         r = R.stretch(src, DAYS[16:19], "BC", None, None, **QUIET)
@@ -136,7 +150,11 @@ class Lock(unittest.TestCase):
             os.makedirs(os.path.dirname(os.path.join(self.t.name, p)), exist_ok=True)
             with open(os.path.join(self.t.name, p), "w") as f:
                 f.write(p)
-        self.lock = {"developer": "claude", "review": {"by": "chatgpt", "agrees": True, "evidence": "https://x"}, "sha256": {p: R.digest(os.path.join(self.t.name, p)) for p in R.FROZEN}}
+        with open(os.path.join(self.t.name, G.REVIEWER_FILE), "w") as f:
+            json.dump({"agent": "chatgpt", "commitments": {"stocks-in-play": hashlib.sha256(b"a phrase only he knows").hexdigest()}}, f)
+        files = {p: R.digest(os.path.join(self.t.name, p)) for p in R.FROZEN}
+        self.lock = {"developer": "claude", "review": {"by": "chatgpt", "agrees": True, "evidence": "https://github.com/mjeed279/my-ai-chat/pull/119", "phrase": "a phrase only he knows",
+                                                       "digest": G.digest_of(files)}, "sha256": files}
 
     def write(self, k):
         with open(os.path.join(self.t.name, "trading", "prereg", "stocks-in-play.lock.json"), "w") as f:
@@ -152,7 +170,8 @@ class Lock(unittest.TestCase):
     def test_a_complete_lock_opens_and_any_flaw_closes_it(self):
         self.write(self.lock)
         self.assertEqual(R.locked(self.t.name)["developer"], "claude")
-        for change in (lambda k: k.pop("review"), lambda k: k["review"].update(by="claude"), lambda k: k["review"].update(agrees="yes"), lambda k: k["review"].update(evidence=""),
+        for change in (lambda k: k.pop("review"), lambda k: k["review"].update(by="claude"), lambda k: k["review"].update(agrees="yes"), lambda k: k["review"].update(evidence="https://example.com"),
+                       lambda k: k["review"].update(phrase="a phrase somebody made up"), lambda k: k["review"].pop("phrase"), lambda k: k["review"].update(digest="0" * 64),
                        lambda k: k["sha256"].pop(R.FROZEN[0]), lambda k: k["sha256"].update({R.FROZEN[1]: "0" * 64})):
             k = copy.deepcopy(self.lock)
             change(k)
@@ -190,9 +209,12 @@ class Lock(unittest.TestCase):
 
 
 class Judge(unittest.TestCase):
+    def setUp(self):
+        unlocked(self)
+
     def study(self, edge):
         """Invented rows over the registered years, one session in four."""
-        rng, d, cal = np.random.default_rng(3), date(2016, 1, 26), []
+        rng, d, cal, table = np.random.default_rng(3), date(2016, 1, 26), [], E.fee_table()
         while d <= date(2026, 12, 21):
             cal.append(d.isoformat())
             d += timedelta(days=6 if d.weekday() == 0 else 1 if d.weekday() < 4 else 3)
@@ -203,8 +225,11 @@ class Judge(unittest.TestCase):
                 for i in range(4):
                     x = rng.normal(size=5)
                     bps = float(rng.normal(edge, 60) + (edge and 15 * x[1]))
-                    rows.append({"day": day, "symbol": f"S{i}", "sent": 305.0, "x": list(x), "status": "filled", "qty": 100, "bps": bps, "pnl": bps / 1e4 * 5000, "stress": 2.0, "planned_risk": 20.0,
-                                 "reason": "close", "carried": 0.0, "entry": [[400, 100, 50.0, .01]], "exit": [[23200, 100, 50.0, .01]]})
+                    pnl = bps / 1e4 * 5000
+                    out = (pnl + 5000 + E.sale_fee(table, day, [(0, 100, 0.0, 0)])) / (100 * (1 - E.sale_fee(table, day, [(0, 1, 1.0, 0)]) + E.sale_fee(table, day, [(0, 1, 0.0, 0)])))
+                    stress = 100 * (.02 + (50 + out) * I.SLIP) + E.sale_fee(table, day, [(0, 100, out, 0)])
+                    rows.append({"day": day, "symbol": f"S{i}", "sent": 305.0, "x": list(x), "status": "filled", "qty": 100, "bps": bps, "pnl": pnl, "stress": stress, "entry_from": 399.0, "exit_from": 23199.0, "planned_risk": 20.0,
+                                 "reason": "close", "carried": 0.0, "entry": [[400, 100, 50.0, .01]], "exit": [[23200, 100, out, .01]]})
             data[v] = rows
         return data, cal
 
@@ -217,6 +242,8 @@ class Judge(unittest.TestCase):
             self.assertEqual(r["tests"]["B:trade_imbalance"]["reject"], found)
             e = E.evaluate(r["records"]["B"], R.EQUITY, n_trials=10)
             self.assertEqual(e["profitability"]["gates"]["record_agrees_with_its_trades"]["result"], "pass")
+            self.assertEqual(e["profitability"]["gates"]["timing_cost"]["value"], "inside the fills")
+            self.assertEqual(e["profitability"]["gates"]["every_registered_session"]["result"], "fail")     # one session in four
             self.assertNotEqual(e["profitability"]["verdict"], "met")                                 # no independent recomputation yet
 
     def test_every_session_exactly_once(self):

@@ -271,6 +271,8 @@ class Result:
     carried: float = 0.0                 # value kept into the next session against our will
     entry: list = field(default_factory=list)
     exit: list = field(default_factory=list)
+    entry_from: float = math.nan         # the trade that triggered the entry
+    exit_from: float = math.nan          # the trade that hit the stop; for the timed exit, one reaction before it
 
     @property
     def value(self) -> float:
@@ -359,7 +361,7 @@ def simulate(o: Order, k: Tape, fee, halts=(), close: float = CLOSE, next_day: "
     cost = sum(n * (h + p * SLIP) for _, n, p, h in buys + sells)
     return Result(o.symbol, "filled" if qty == o.qty else "partial", qty,
                   sum(n * p for _, n, p, _ in sells) - sum(n * p for _, n, p, _ in buys) - fees,
-                  cost + fees, qty * STOP_ATR * o.atr, o.qty * o.limit, unprotected(buys, k, halts), reason, carried, buys, sells)
+                  cost + fees, qty * STOP_ATR * o.atr, o.qty * o.limit, unprotected(buys, k, halts), reason, carried, buys, sells, hit, start - react)
 
 
 # ---------------------------------------------------------------- models, fixed on the training years

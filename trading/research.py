@@ -59,21 +59,37 @@ def score(s: dict) -> float:
 
 
 def walk_forward(bars, train_days=120, test_days=20, limits=None, costs=None, grid=GRID,
-                 equity=100_000.0, n_trials: int | None = None) -> dict:
+                 equity=100_000.0, n_trials: int | None = None,
+                 strategy_factory=OpeningRangeBreakout) -> dict:
+    """Run a fresh strategy instance for every train candidate and OOS fold.
+
+    The strategy factory receives the selected configuration as keyword arguments.
+    Reusing an instance is rejected: state from the training phase (or a prior fold)
+    must never leak into an out-of-sample run.
+    """
     limits, costs = limits or RiskLimits(), costs or CostModel()
     days = by_day(bars)
     folds, oos = [], Result(equity)
     eq = equity
+    instances = []
+
+    def fresh_strategy(cfg):
+        strategy = strategy_factory(**dict(cfg))
+        if any(strategy is prior for prior in instances):
+            raise ValueError("strategy_factory must return a fresh instance for every backtest")
+        instances.append(strategy)
+        return strategy
+
     for start in range(0, len(days) - train_days - test_days + 1, test_days):
         train = [b for d in days[start:start + train_days] for b in d]
         test = [b for d in days[start + train_days:start + train_days + test_days] for b in d]
         ranked = []
         for cfg in configs(grid):
-            s = summarize(Backtester(OpeningRangeBreakout(**cfg), limits, costs, equity).run(train))
+            s = summarize(Backtester(fresh_strategy(cfg), limits, costs, equity).run(train))
             ranked.append((score(s), cfg, s))
         ranked.sort(key=lambda x: x[0], reverse=True)
         best_score, best, ins = ranked[0]
-        r = Backtester(OpeningRangeBreakout(**best), limits, costs, eq).run(test)
+        r = Backtester(fresh_strategy(best), limits, costs, eq).run(test)
         oos.trades += r.trades
         oos.equity_curve += r.equity_curve
         oos.rejections.update(r.rejections)
@@ -91,16 +107,25 @@ def walk_forward(bars, train_days=120, test_days=20, limits=None, costs=None, gr
         "out_of_sample": summary,
         "in_sample_minus_oos_avg_r": (mean(f["in_sample_avg_r"] - (f["oos_avg_r"] or 0) for f in folds)
                                       if folds else None),
-        "verdict": verdict(summary),
+        # Fixed costs remain a comparison only; promotion requires the calibrated
+        # dynamic model used by the paper-research workflow.
+        "verdict": verdict(summary, costs == DYNAMIC),
     }
 
 
-def verdict(s) -> str:
+def verdict(s, dynamic_costs: bool = True) -> str:
     if not s or s["trades"] < 100:
         return "insufficient_evidence"
     if (s["dsr"] or 0) >= 0.95 and (s["avg_r"] or 0) > 0 and (s["profit_factor"] or 0) > 1.1:
-        return "candidate_for_paper_trading"
+        return "candidate_for_paper_trading" if dynamic_costs else "fixed_costs_only"
     return "no_edge_after_costs"
+
+
+def effective_trials(requested: int | None, ledger_minimum: int | None) -> int | None:
+    """A real-data run may increase, but never understate, the trial ledger."""
+    if ledger_minimum is None:
+        return requested
+    return max(ledger_minimum, requested or 0)
 
 
 def main(argv=None) -> dict:
@@ -117,7 +142,7 @@ def main(argv=None) -> dict:
     ap.add_argument("--costs", choices=["fixed", "dynamic"], default="dynamic",
                     help="dynamic is never cheaper than fixed (see trading/costs.py)")
     a = ap.parse_args(argv)
-    n_trials = a.trials or (trials_total() if a.csv_dir else None)
+    n_trials = effective_trials(a.trials, trials_total() if a.csv_dir else None)
     report = {}
     for sym in a.symbols.split(","):
         bars = (load_csv(os.path.join(a.csv_dir, f"{sym}.csv"), sym) if a.csv_dir

@@ -87,6 +87,7 @@ STRATEGIES = {"noise_momentum": NoiseBoundaryMomentum}
 WORKING = ("new", "accepted", "held", "pending_new", "partially_filled", "accepted_for_bidding",
            "pending_replace", "pending_cancel", "calculated")
 FINAL = ("filled", "canceled", "rejected", "expired", "replaced")
+STOPPING = ("new", "accepted", "held", "partially_filled")     # a stop that the broker says is working, not only received
 EPS = 1e-6
 
 
@@ -255,7 +256,10 @@ class AlpacaPaper:
             return None
         if status != 200:
             raise BrokerError(f"GET order by client id -> {status}")
-        return shaped(data, ORDER, "GET order by client id")
+        data = shaped(data, ORDER, "GET order by client id")
+        if data.get("client_order_id") != cid:
+            raise BrokerError(f"asked for order {cid}, the answer is about {data.get('client_order_id')!r}")
+        return data
 
     def _call(self, method, path, body=None, ok=(200, 204, 207), shape=None):
         status, data = self._request(method, path, body)
@@ -577,6 +581,8 @@ class Runner:
         self.close_utc: datetime | None = None
         self.orders_seen: list[dict] | None = None     # the last order history read
         self._executions: tuple | None = None
+        self.confirmed: set[str] = set()       # orders of this run that the broker acknowledged: its history must show them
+        self.restoring: str | None = None      # a new stop that is not confirmed yet
         self.measured: dict[str, tuple] = {}   # position start -> what was logged about its exposure
         self.last_book: Book | None = None     # what the strategy is told while history is unreadable
 
@@ -668,31 +674,37 @@ class Runner:
                 o = None
             if o is not None:
                 del self.lost[cid]
+                self.confirmed.add(cid)
                 self.log("order_resolved", order=cid, outcome="found", status=o.get("status"))
             else:
                 self.block("order_unknown", order=cid)
         if not self.lost:
             self.unblock("order_unknown")
 
-    def own_executions(self) -> dict:
-        """Single executions with exact times, read again only when something of ours has filled."""
+    def own_executions(self, fresh: bool = False) -> dict:
+        """Everybody's single executions with exact times. Read again when something of ours has
+        filled, every five minutes, and at the end: one whose order the list does not show counts."""
         key = sorted((x["id"], str(x.get("filled_qty"))) for o in self.orders_seen if str(o.get("client_order_id", "")).startswith(self.prefix + "-")
                      for x in (o, *(o.get("legs") or [])) if _filled(x) > EPS)
-        if key and (self._executions is None or self._executions[0] != key):
+        if fresh or self._executions is None or self._executions[0] != key or self.now() - self._executions[2] > timedelta(minutes=5):
             got = self.broker.executions(self.sym, f"{self.start_date}T00:00:00Z")
             rows = {i: [(t.replace(tzinfo=NY), q) for t, q, _ in v] for i, v in got.items()}
-            if any(abs(sum(abs(q) for _, q in rows.get(i, [])) - _num(n, "filled qty")) > EPS for i, n in key):
+            if any(abs(sum(abs(q) for _, q in rows.get(i, [])) - _num(n, "filled qty")) > EPS for i, n in key) or exposure.strays(self.orders_seen, rows):
                 return rows                    # not complete yet: say so now, ask again next time
-            self._executions = (key, rows)
-        return self._executions[1] if key else {}
+            self._executions = (key, rows, self.now())
+        return self._executions[1]
 
     def measure(self, final: bool = False) -> None:
         """Seconds without a working stop, from the broker's records: also for what happened before
         this process started. A breach today blocks entries and fails the job; so does not knowing."""
         try:
             b = self.last_book if self.orders_seen is not None and self.last_book is not None and "book_unreadable" not in self.blocks else None
+            if b is not None:
+                gone = self.confirmed - {str(o.get("client_order_id")) for o in self.orders_seen}
+                if gone:
+                    raise BrokerError(f"the history lacks orders that the broker had confirmed: {', '.join(sorted(gone))[:100]}")
             cuts = [] if b is None else [(ts.replace(tzinfo=NY), q) for ts, q in b.cuts]
-            rep = exposure.report(self.orders_seen, self.prefix, self.now(), cuts, self.own_executions()) if b is not None else {"status": "unknown", "error": "order history unreadable", "positions": []}
+            rep = exposure.report(self.orders_seen, self.prefix, self.now(), cuts, self.own_executions(final)) if b is not None else {"status": "unknown", "error": "order history unreadable", "positions": []}
         except Exception as e:
             rep = {"status": "unknown", "error": f"{type(e).__name__}: {e}"[:160], "positions": []}
         if rep["status"] == "unknown":
@@ -889,7 +901,10 @@ class Runner:
                 self.flatten("unfinished_exit")
             return False
         if abs(have - need) < EPS:
-            self.exposed = any(o.get("status") == "pending_cancel" for o in stops)
+            self.exposed = any(o.get("status") not in STOPPING for o in stops)
+            if not self.exposed and self.restoring:
+                self.log("protection_restored", qty=need, order=self.restoring, note="confirmed later")
+                self.restoring = None
             return not self.exposed
         self.exposed = True
         price = b.last_stop if b.last_stop is not None else self.stop_hint
@@ -907,9 +922,14 @@ class Runner:
         cid = f"{self.prefix}-s-{b.key or 'none'}-{b.n_stops}"
         try:
             o = self.broker.submit_stop(self.sym, need, side, price, cid)
-            got = self.broker.order(o["id"])
+            self.confirmed.add(cid)
+            got = self._wait(o["id"], done=(*STOPPING, *FINAL, "pending_cancel"), seconds=3)
             st = got.get("status")
-            if st not in WORKING or st == "pending_cancel" or abs(_num(got.get("qty"), "stop qty") - _filled(got) - need) > EPS:
+            if st in ("pending_new", None):    # received, not working yet: no claim before it is confirmed
+                self.restoring = cid
+                self.log("protection_unconfirmed", order=cid, status=st)
+                return False
+            if st not in STOPPING or abs(_num(got.get("qty"), "stop qty") - _filled(got) - need) > EPS:
                 raise RuntimeError(f"stop order {st}, qty {got.get('qty')}, filled {got.get('filled_qty')}, needed {need:g}")
             self.log("protection_restored", qty=need, stop=round(price, 2), had=have, order=cid)
             self.exposed = False
@@ -1044,6 +1064,7 @@ class Runner:
             cid = f"{self.prefix}-x-{b.key or 'none'}-{b.n_exits}"
             try:
                 o = self.broker.submit_market(self.sym, abs(b.qty), -1 if b.qty > 0 else 1, cid)
+                self.confirmed.add(cid)
                 cur = self._wait(o["id"])
             except RuntimeError as e:
                 if is_duplicate(e):
@@ -1074,7 +1095,7 @@ class Runner:
 
     def covered(self, b: Book) -> bool:
         """Working stops of the right side for exactly the position."""
-        stops = [o for o in b.stops() if _side(o) * b.qty < 0 and o.get("status") != "pending_cancel"]
+        stops = [o for o in b.stops() if _side(o) * b.qty < 0 and o.get("status") in STOPPING]
         return b.qty != 0 and abs(sum(_num(o.get("qty") or 0, "stop qty") - _filled(o) for o in stops) - abs(b.qty)) < EPS
 
     def exit_by_replace(self, b: Book, p: dict | None, pad: float, why: str) -> dict | None:
@@ -1169,6 +1190,7 @@ class Runner:
                 self.block("order_unknown", order=cid)
             self.reconcile()
             return
+        self.confirmed.add(cid)
         cur = self._wait(o["id"])
         status = cur.get("status")
         if status != "filled":                # partial or still working: stop the remainder
@@ -1431,8 +1453,9 @@ def broker_check(broker: AlpacaPaper, symbol: str, price: float, log=print, slee
 
 def settle_with_broker(r: Runner) -> bool:
     """The owner's ``resume``: every unknown entry is looked up at the broker before it may be forgotten.
-    Found: the book counts it. Not found and its day is over: a day order can no longer arrive, so it
-    is closed. Not found today, or the broker cannot be read: nothing is forgotten."""
+    Found and finished: the book counts it. Not found and its day is over: a day order can no longer
+    arrive, so it is closed. Still working, not found today, a position that does not match our book,
+    or a broker that cannot be read: nothing is forgotten."""
     today, note = r._local(r.now()).date(), None
     try:
         ids = r.earlier_fn(today) if r.earlier_fn else set()
@@ -1448,10 +1471,15 @@ def settle_with_broker(r: Runner) -> bool:
         if note and not clean:
             r.log("journal_unreadable", error=note, note="and the broker still shows a position or an order of ours")
             return False
-        left = set()
+        left, match = set(), abs(qty - b.qty) < EPS
+        if ids and not match:
+            r.log("resume_refused", broker_qty=qty, our_qty=b.qty, note="the position does not match our book")
         for cid in sorted(ids):
             o = r.broker.by_client_id(cid)
-            if o is not None:
+            if not match or (o is not None and o.get("status") not in FINAL):
+                left.add(cid)
+                r.log("order_carried", order=cid, status=None if o is None else o.get("status"))
+            elif o is not None:
                 r.log("order_resolved", order=cid, outcome="found", status=o.get("status"))
             elif cid.split("-e-")[-1][:8] < f"{today:%Y%m%d}" and r.exit_mode == "cancel":
                 r.log("order_closed", order=cid, note="not at the broker and its day is over; closed by the owner's resume")

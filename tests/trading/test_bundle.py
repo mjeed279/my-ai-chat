@@ -21,6 +21,7 @@ from trading import exposure, run_journal
 from trading.paper import AlpacaPaper, BrokerError, Runner, build_book, settle_with_broker
 from trading.paper import main as paper_main
 
+QUIET = json.dumps({"kind": "account"})            # a run that sent nothing: a log is never empty
 DAY = f"{TODAY:%Y-%m-%d}T"
 
 
@@ -281,15 +282,15 @@ class Journal(unittest.TestCase):
         found = json.dumps({"kind": "order_resolved", "order": self.cid, "outcome": "found"})
         self.assertEqual(self.github([self.run_(1)], {1: lost})(), {self.cid})
         self.assertEqual(self.github([self.run_(2), self.run_(1)], {1: lost, 2: found})(), set())       # newest first, as GitHub lists them
-        self.assertEqual(self.github([self.run_(1), self.run_(2)], {1: lost, 2: ""})(), {self.cid})
-        self.assertEqual(self.github([self.run_(1), self.run_(3, "pending"), self.run_(4, title="flatten")], {1: ""})(), set())
+        self.assertEqual(self.github([self.run_(1), self.run_(2)], {1: lost, 2: QUIET})(), {self.cid})
+        self.assertEqual(self.github([self.run_(1), self.run_(3, "pending"), self.run_(4, title="flatten")], {1: QUIET})(), set())
         self.assertEqual(self.github([self.run_(5, "in_progress")], {})("5"), set())                    # ourselves
 
     def test_a_resume_counts_by_what_its_log_says_not_by_its_title(self):
         lost, read = json.dumps({"kind": "entry_sending", "order": self.cid}), json.dumps({"kind": "journal_read"})
         resume = self.run_(2, title="resume")
         closed, kept = json.dumps({"kind": "order_closed", "order": self.cid}), json.dumps({"kind": "order_carried", "order": self.cid})
-        self.assertEqual(self.github([self.run_(1), resume], {1: lost, 2: ""})(), {self.cid})
+        self.assertEqual(self.github([self.run_(1), resume], {1: lost, 2: QUIET})(), {self.cid})
         self.assertEqual(self.github([self.run_(1), resume], {1: lost, 2: f"{closed}\n{read}"})(), set())
         self.assertEqual(self.github([self.run_(1), resume], {1: lost, 2: f"{kept}\n{read}"})(), {self.cid})
         self.assertEqual(self.github([resume, self.run_(3)], {2: read, 3: lost})(), {self.cid})             # lost after the decision
@@ -302,7 +303,7 @@ class Journal(unittest.TestCase):
 
     def test_it_reads_back_only_to_the_newest_complete_log(self):
         read = json.dumps({"kind": "journal_read"})
-        self.assertEqual(self.github([self.run_(1), self.run_(2), self.run_(3)], {1: "damaged {\n{}\n", 2: read, 3: ""})(), set())
+        self.assertEqual(self.github([self.run_(1), self.run_(2), self.run_(3)], {1: "damaged {\n{}\n", 2: read, 3: QUIET})(), set())
 
     def test_nor_does_it_open_older_pages(self):
         """A complete log on the first page; the damaged one is more than a hundred runs back."""
@@ -327,7 +328,7 @@ class Journal(unittest.TestCase):
         vanished = [{"runner_id": 3, "steps": [{"name": worked[0]["steps"][0]["name"], "status": "in_progress", "conclusion": None}]}]       # the machine died
         for jobs in (worked, vanished, [{"runner_id": 3, "steps": []}]):
             with self.assertRaises(RuntimeError):
-                self.github([self.run_(1), self.run_(2)], {2: ""}, {1: jobs})()
+                self.github([self.run_(1), self.run_(2)], {2: QUIET}, {1: jobs})()
             self.assertEqual(self.github([self.run_(1), self.run_(2, title="resume")], {2: json.dumps({"kind": "journal_read"})}, {1: jobs})(), set())
         waited = [{"runner_id": 0, "steps": []}]
         self.assertEqual(self.github([self.run_(1)], {}, {1: waited})(), set())

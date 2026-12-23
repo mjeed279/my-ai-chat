@@ -109,6 +109,8 @@ def unresolved(repo: str, token: str, run_id: str, day: date, get=_get) -> set[s
                 text = "".join(z.read(n).decode("utf-8", "replace") for n in z.namelist() if n.endswith(".jsonl"))
             try:
                 rows = events(text)
+                if not rows:
+                    raise ValueError("no events in it")
             except ValueError as e:
                 broken = broken or f"log of run {r['id']}: {e}"
                 continue

@@ -20,7 +20,7 @@ from .alpaca_data import NY
 
 LIMIT_S = 5.0
 END = ("canceled_at", "expired_at", "failed_at", "replaced_at")
-OPEN = ("new", "accepted", "held", "pending_new", "partially_filled", "pending_replace")
+OPEN = ("new", "accepted", "held", "partially_filled", "pending_replace")
 EPS = 1e-6
 
 
@@ -58,6 +58,11 @@ def fills_of(x: dict, filled: float, executions: dict | None) -> list[tuple]:
     return sorted(got)
 
 
+def strays(orders: list[dict], executions: dict | None) -> list[str]:
+    known = {x["id"] for o in orders for x in (o, *(o.get("legs") or []))}
+    return sorted(set(executions or {}) - known)
+
+
 def ours(orders: list[dict], prefix: str, executions: dict | None = None) -> list[dict]:
     """The bot's orders and their legs once each, with ``live`` and ``end`` (None = still working)."""
     out, seen = [], set()
@@ -76,6 +81,8 @@ def ours(orders: list[dict], prefix: str, executions: dict | None = None) -> lis
                 live = max(live, ts(o["filled_at"])) if o.get("filled_at") else None
             if filled > EPS and filled >= num(x.get("qty")) - EPS:
                 end = ts(x["filled_at"])
+            elif x.get("status") == "pending_new":               # not working yet
+                live = end = None
             elif x.get("status") == "pending_cancel":            # nobody can tell whether it still works
                 end = ts(x.get("updated_at"))
             elif x.get("status") in OPEN:
@@ -90,7 +97,11 @@ def ours(orders: list[dict], prefix: str, executions: dict | None = None) -> lis
 
 
 def positions(orders: list[dict], prefix: str, now: datetime, cuts=(), executions: dict | None = None) -> list[dict]:
-    """One row per position, from its first executed share. ``executions``: {order id: [(time, qty, ...)]}."""
+    """One row per position, from its first executed share. ``executions``: {order id: [(time, qty, ...)]}.
+    ``orders`` must be everybody's: an execution whose order is not among them may have been ours."""
+    lost = strays(orders, executions)
+    if lost:
+        raise Unknown(f"executions without their order: {', '.join(lost)[:120]}")
     rows = ours(orders, prefix, executions)
     other = {"entry": False}                               # ``cuts``: (time, signed qty) of our shares that others closed
     fills = sorted([*((t, x["side"] * n, x) for x in rows for t, n in x["fills"]), *((t, q, other) for t, q in cuts)], key=lambda f: f[0])

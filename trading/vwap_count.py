@@ -1,0 +1,219 @@
+"""How often would VWAP Reclaim signal? A count, made before the registration is locked.
+
+It stops at the signal: no fill, no later price, no profit of any kind is read or computed.
+It answers three questions of trading/prereg/vwap-reclaim.draft.json: are there enough
+signals a year, how often is a minute missing on IEX, and is the assumed cost of 6 bps for
+the round trip close to the spreads quoted at the moment of sending?
+
+    python -m trading.vwap_count --start 2020-07-27 --end 2026-12-21 --out count.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from collections import Counter, defaultdict
+from datetime import date
+
+import numpy as np
+
+from . import inplay_data as D
+from . import scanner_data as SD
+from . import vwap_reclaim as V
+from .flow import Client, market_busy
+
+MIN_PRICE, MIN_DOLLARS, ATR_DAYS, MIN_ATR = 5.0, 20e6, 14, 0.50
+ARRIVAL = 2.0            # seconds from the end of a minute to its bar (assumed for history)
+
+
+def passes(b: list[dict]) -> tuple[bool, float, float]:
+    """(eligible, mean dollar volume, mean share volume) from exactly the previous 20 daily bars."""
+    if len(b) < V.LOOKBACK:
+        return False, 0.0, 0.0
+    usd = float(np.mean([x["c"] * x["v"] for x in b]))
+    last = b[-(ATR_DAYS + 1):]
+    tr = [max(x["h"] - x["l"], abs(x["h"] - p["c"]), abs(x["l"] - p["c"])) for p, x in zip(last, last[1:])]
+    return b[-1]["c"] >= MIN_PRICE and usd >= MIN_DOLLARS and float(np.mean(tr)) > MIN_ATR, usd, float(np.mean([x["v"] for x in b]))
+
+
+def eligible(daily: dict, days: list[str], who: SD.Identity) -> dict[str, dict[str, float]]:
+    """{day: {ticker: mean dollar volume}} from the 20 sessions before each day."""
+    num, out = {d: i for i, d in enumerate(days)}, {d: {} for d in days[V.LOOKBACK:]}
+    moved = set(who.ended) | set(who.before) | set(who.factors)
+    for s, rows in daily.items():
+        if s in moved:
+            for i in range(V.LOOKBACK, len(days)):
+                if rows.get(days[i - 1]):
+                    ok, usd, _ = passes(who.past(lambda t, d: daily.get(t, {}).get(d), s, days[i], days[i - V.LOOKBACK:i]))
+                    if ok:
+                        out[days[i]][s] = usd
+            continue
+        a = np.full((5, len(days)), np.nan)
+        for d, r in rows.items():
+            if d in num:
+                a[:, num[d]] = r["o"], r["h"], r["l"], r["c"], r["v"]
+        _, h, lo, c, v = a
+        n = V.LOOKBACK
+        usd = np.convolve(c * v, np.ones(n) / n, "valid")                       # NaN whenever a session is missing
+        prev = np.r_[np.nan, c[:-1]]
+        tr = np.convolve(np.maximum.reduce([h - lo, abs(h - prev), abs(lo - prev)]), np.ones(ATR_DAYS) / ATR_DAYS, "valid")
+        for i in range(n, len(days)):
+            if c[i - 1] >= MIN_PRICE and usd[i - n] >= MIN_DOLLARS and tr[i - ATR_DAYS] > MIN_ATR:
+                out[days[i]][s] = float(usd[i - n])
+    return out
+
+
+def months(start: str, end: str) -> list[tuple[str, str]]:
+    a, z, out = date.fromisoformat(start), date.fromisoformat(end), []
+    while a <= z:
+        b = date(a.year + a.month // 12, a.month % 12 + 1, 1)
+        out.append((a.isoformat(), min(z, date.fromordinal(b.toordinal() - 1)).isoformat()))
+        a = b
+    return out
+
+
+def mornings(client: Client, names: list[str], start: str, end: str, log=print) -> dict[str, dict[str, tuple]]:
+    """{day: {ticker: (volume, first price, last price)}} of 09:30-10:00 on IEX."""
+    out = defaultdict(dict)
+    for a, b in months(start, end):
+        for s, rs in SD.bars(client, names, D.rfc(a, 0), D.rfc(b, 0), "30Min", "iex").items():
+            for r in rs:
+                d = r["t"][:10]
+                if abs(D.seconds(d, [r["t"]])[0]) < 1:
+                    out[d][s] = (r["v"], r["o"], r["c"])
+        log(f"{b}: {client.requests} requests", flush=True)
+    return out
+
+
+def minute_bars(day: str, rs: list[dict]) -> V.Bars:
+    f = lambda k: np.array([r[k] for r in rs], float)  # noqa: E731
+    t = D.seconds(day, [r["t"] for r in rs])
+    return V.Bars(t, f("o"), f("h"), f("l"), f("c"), f("v"), f("vw"), t + 60 + ARRIVAL)
+
+
+def chosen(elig: dict[str, float], now: dict, past: list[dict[str, float]]) -> tuple[list[tuple[str, int, float]], Counter]:
+    """The registered selection on 30-minute bars: [(ticker, rank, relative volume)]."""
+    rows, no = [], Counter()
+    for s, usd in elig.items():
+        v = [p.get(s, 0.0) for p in past]
+        usual = float(np.median(v))
+        if sum(x > 0 for x in v) < V.MIN_DAYS or usual <= 0:
+            no["too_few_iex_sessions"] += 1
+        elif s not in now:
+            no["no_data_at_selection"] += 1
+        elif now[s][0] / usual < V.MIN_RVOL:
+            no["low_relative_volume"] += 1
+        else:
+            rows.append((-now[s][0] / usual, -usd, s))
+    rows.sort()
+    no["outside_top_20"] = max(0, len(rows) - V.TOP)
+    out = [(s, i, -rv) for i, (rv, _, s) in enumerate(rows[:V.TOP]) if now[s][2] / now[s][1] - 1 <= -V.FALL + 1e-12]
+    no["did_not_fall"] = min(len(rows), V.TOP) - len(out)
+    return out, no
+
+
+def run(client: Client, broker_get, start: str, end: str, log=print, busy=market_busy) -> dict:
+    days = [c["date"] for y in range(int(start[:4]), int(end[:4]) + 1)
+            for c in broker_get(f"/v2/calendar?start={max(start, f'{y}-01-01')}&end={min(end, f'{y}-12-31')}")]
+    early = {c["date"] for y in range(int(start[:4]), int(end[:4]) + 1)
+             for c in broker_get(f"/v2/calendar?start={max(start, f'{y}-01-01')}&end={min(end, f'{y}-12-31')}") if c.get("close") != "16:00"}
+    gone, splits = defaultdict(list), defaultdict(list)
+    for y in range(int(start[:4]), int(end[:4]) + 1):
+        for types, into in ((SD.GONE, gone), (SD.SPLITS, splits)):
+            for k, v in SD.actions(client, types, max(start, f"{y}-01-01"), min(end, f"{y}-12-31")).items():
+                into[k] += v
+    who = SD.Identity(gone, splits)
+    names, unnamed = SD.candidates(broker_get("/v2/assets?asset_class=us_equity"), who.departed)
+    daily = defaultdict(dict)
+    for y in range(int(start[:4]), int(end[:4]) + 1):
+        for s, rs in SD.bars(client, sorted(names), max(start, f"{y}-01-01"), min(end, f"{y}-12-31"), "1Day", "sip").items():
+            daily[s].update({r["t"][:10]: {k: r[k] for k in "ohlcv"} for r in rs})        # millions of rows: only what is used
+        log(f"daily {y}: {len(daily)} tickers, {client.requests} requests", flush=True)
+    elig = eligible(daily, days, who)
+    ever = sorted(set().union(*elig.values()))
+    log(f"{len(ever)} tickers were eligible at least once; {np.mean([len(v) for v in elig.values()]):.0f} a day", flush=True)
+    vol = mornings(client, sorted(set(ever) | {o for s in ever for _, o in who.before.get(s, ())}), start, end, log)
+    out, total = [], defaultdict(Counter)
+    for i in range(V.LOOKBACK, len(days)):
+        d = days[i]
+        if busy():
+            raise SystemExit("reached market hours: stopped so the paper session keeps its quota")
+        back = days[i - V.LOOKBACK:i]
+        past = []
+        for q in back:                                          # earlier volumes of today's company, in today's shares
+            row = {}
+            for s in elig[d]:
+                o = who.owner(s, d, q) if s in who.before or s in who.ended else s
+                x = vol[q].get(o) if o else None
+                if x:
+                    row[s] = x[0] * (who.shares({s, o}, d, q) if s in who.factors or o in who.factors else 1.0)
+            past.append(row)
+        sel, no = chosen(elig[d], vol[d], past)
+        c = total[d[:4]]
+        c.update(no)
+        c["sessions"] += 1
+        c["watched"] += len(sel)
+        c["early_close"] += d in early
+        if not sel:
+            continue
+        minute = SD.bars(client, [s for s, *_ in sel], D.rfc(d, 0), D.rfc(d, V.LAST_END - 60), "1Min", "iex")
+        for s, rank, rv in sel:
+            b = minute_bars(d, minute.get(s, []))
+            c["minutes_expected"] += 120
+            c["minutes_present"] += len(b.t)
+            hit = V.signal(b)
+            if hit is None:
+                c["no_signal"] += 1
+                continue
+            k, stop = hit
+            close = float(b.c[k])
+            far = (close - stop) / close
+            sent = float(b.t[k]) + 60 + V.SEND_AFTER
+            q = [r for r in D.rows(client, "quotes", s, d, sent - 2, sent + V.I.REACT) if r["ap"] > r["bp"] > 0]
+            spread = (q[-1]["ap"] / q[-1]["bp"] - 1) * 1e4 if q else None
+            kept = far >= V.MIN_STOP
+            c["signals" if kept else "stop_too_close"] += 1
+            out.append({"day": d, "symbol": s, "rank": rank, "relative_volume": round(rv, 2), "minute": int(b.t[k] // 60), "stop_distance_pct": round(100 * far, 3),
+                        "spread_bps": None if spread is None else round(spread, 2), "kept": kept, "unnamed": s in unnamed})
+    return {"start": start, "end": end, "sessions": len(days) - V.LOOKBACK, "ever_eligible": len(ever), "by_year": {y: dict(c) for y, c in total.items()}, "signals": out,
+            "requests": client.requests}
+
+
+def summary(r: dict) -> str:
+    L = [f"{r['start']}..{r['end']}: {r['sessions']} sessions, {r['ever_eligible']} tickers ever eligible, {r['requests']} requests",
+         f"{'year':<6}{'sessions':>9}{'watched':>9}{'signals':>9}{'too close':>10}{'no signal':>10}{'IEX minutes present':>21}"]
+    for y, c in sorted(r["by_year"].items()):
+        L.append(f"{y:<6}{c['sessions']:>9}{c.get('watched', 0):>9}{c.get('signals', 0):>9}{c.get('stop_too_close', 0):>10}{c.get('no_signal', 0):>10}{c.get('minutes_present', 0) / max(1, c.get('minutes_expected', 0)):>21.1%}")
+    k = [x for x in r["signals"] if x["kept"]]
+    q = lambda v: "none" if not v else " / ".join(f"{np.quantile(v, p):.2f}" for p in (.1, .5, .9))  # noqa: E731
+    sp = [x["spread_bps"] for x in k if x["spread_bps"] is not None]
+    for name, a, b in (("judge", "2020-09-01", "2023-12-29"), ("confirm", "2024-01-02", "2026-12-21")):
+        L.append(f"{name} {a}..{b}: {sum(a <= x['day'] <= b for x in k)} signals (200 filled trades are required)")
+    L += [f"kept signals: stop distance % p10/p50/p90 {q([x['stop_distance_pct'] for x in k])}; quoted spread bps {q(sp)}",
+          f"round trip = one spread + 2 bps slippage + fees: median {np.median(sp) + 2:.1f} bps against 6 assumed" if sp else "no spreads",
+          f"signals on tickers without a name: {sum(x['unnamed'] for x in k)}", "The count stops at the signal. No outcome was read or computed."]
+    return "\n".join(L)
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--start", default=D.IEX_FROM)
+    ap.add_argument("--end", default="2026-12-21")
+    ap.add_argument("--out", required=True)
+    a = ap.parse_args(argv)
+    if market_busy():
+        raise SystemExit("market hours: the paper session keeps its quota")
+    from .fills import read_only
+    from .paper import AlpacaPaper, _http
+    key, secret = os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", "")
+    broker = AlpacaPaper(key, secret, http=read_only(_http))
+    r = run(Client(key, secret), lambda p: broker._call("GET", p), a.start, a.end)
+    with open(a.out, "w", encoding="utf-8") as f:
+        json.dump(r, f, indent=1)
+    print(summary(r))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

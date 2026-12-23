@@ -6,7 +6,7 @@ on:
     inputs:
       study:
         type: choice
-        options: [leverage, inplay-probe]
+        options: [leverage, inplay-probe, vwap-count]
         default: leverage
       days:
         description: Sessions to probe (inplay-probe only)
@@ -19,7 +19,7 @@ concurrency:
 jobs:
   study:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 180
     env:
       ALPACA_PAPER_KEY_ID: ${{ secrets.ALPACA_PAPER_KEY_ID }}
       ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
@@ -54,6 +54,8 @@ jobs:
           set -o pipefail
           if [ "$STUDY" = inplay-probe ]; then
             python -m trading.inplay_data probe --days "$DAYS" --out result.json | tee result.txt
+          elif [ "$STUDY" = vwap-count ]; then
+            python -m trading.vwap_count --out result.json | tee result.txt
           else
             python -m trading.batch2 "$STUDY" --csv data/cache/QQQ.csv --out result.json | tee result.txt
           fi

@@ -15,6 +15,9 @@ and says so. Acting at all is a red job: the runner should have done it.
 
 What it cannot do: help when GitHub or the broker is down, or outside market hours. A runner that
 hangs while its stop works is only noticed at the close. The stop at the broker covers that.
+
+The log proves when it was watching: ``coverage`` turns the logs of a day into the gaps in which
+nobody was. A session with a gap does not count towards approval.
 """
 
 from __future__ import annotations
@@ -31,6 +34,8 @@ GRACE = timedelta(seconds=45)       # longer than any exit or entry of a living 
 ALONE = timedelta(minutes=5)        # longer than the hand-over from one job to the next
 LEAD = timedelta(minutes=3)
 LOOK_S, IDLE_S = 10.0, 30.0         # with a position, without one
+BLIND = timedelta(seconds=60)       # unreadable for longer than this is not watching
+MARK = timedelta(minutes=5)         # how often the log proves that it still sees
 
 
 def runner_at_work(repo: str, token: str, http=_http) -> bool:
@@ -56,16 +61,17 @@ class Closer:
             self.bare_since = self.alone_since = None
             return None
         self.bare_since = None if self.r.covered(b) else self.bare_since or now
+        absent = False
         try:
-            self.alone_since = None if self.alive_fn() else self.alone_since or now
-        except Exception as e:                       # not knowing is not a reason: the other two still count
-            self.alone_since = None
-            self.r.log("runner_unknown", error=f"{type(e).__name__}: {e}"[:160])
+            absent = not self.alive_fn()
+            self.alone_since = (self.alone_since or now) if absent else None
+        except Exception as e:                       # an error neither proves an absence nor forgets a proven one
+            self.r.log("runner_unknown", error=f"{type(e).__name__}: {e}"[:160], absent_since=self.alone_since)
         if now >= close - LEAD:
             return "close"
         if self.bare_since and now - self.bare_since >= GRACE:
             return "bare"
-        if self.alone_since and now - self.alone_since >= ALONE:
+        if absent and now - self.alone_since >= ALONE:     # and seen absent right now: it may have come back unseen
             return "alone"
         return None
 
@@ -91,13 +97,26 @@ class Closer:
         close = datetime.fromisoformat(clock["next_close"]).astimezone(timezone.utc)
         r.close_utc = close
         r.log("closer_watching", close=close.isoformat())
-        ok, qty = True, None
+        ok, qty, seen, mark, blind = True, None, r.now(), r.now(), False
         while r.now() < close - timedelta(seconds=10):
             if r.now() >= deadline:
-                r.log("closer_handoff", qty=qty)
+                if qty is None:                      # the last look showed nothing: not a watch handed over in order
+                    ok = False
+                r.log("closer_handoff", qty=qty, blind=qty is None, note="nobody watches from here until another closer does")
                 return ok
             b = r.guarded(r.safe_book)
             qty = None if b is None else b.qty
+            if b is not None:
+                if blind:
+                    r.log("closer_sees", qty=qty)
+                elif r.now() - mark >= MARK:
+                    r.log("closer_seen", qty=qty)
+                if blind or r.now() - mark >= MARK:
+                    mark = r.now()
+                seen, blind = r.now(), False
+            elif not blind and r.now() - seen > BLIND:
+                ok, blind = False, True
+                r.log("closer_blind", since=seen.strftime("%Y-%m-%dT%H:%M:%SZ"), note="the broker's history cannot be read")
             why = self.reason(b, close) if b is not None else None
             if why:
                 ok = False
@@ -115,6 +134,38 @@ class Closer:
             return False
         r.log("closer_done")
         return ok
+
+
+def coverage(logs: list[list[dict]], opened: datetime, close: datetime, allowed: timedelta = BLIND) -> dict:
+    """The gaps between open and close in which no closer proved that it was watching. ``logs``: the
+    events of every closer run of the day. No log at all is one gap. ``eligible``: no gap is longer
+    than ``allowed``; every gap is listed."""
+    at = lambda s: datetime.fromisoformat(str(s).replace("Z", "+00:00"))           # noqa: E731
+    spans = []
+    for events in logs:
+        begin = last = None
+        for e in events:
+            k, t = e.get("kind"), at(e["t"])
+            if k in ("closer_watching", "closer_sees") and begin is None:
+                begin = last = t
+            elif k == "closer_blind" and begin is not None:
+                spans.append((begin, at(e["since"]) if e.get("since") else last))
+                begin = None
+            elif k in ("closer_seen", "closer_done") or (k == "closer_handoff" and not e.get("blind")):
+                last = t if begin is not None else last
+        if begin is not None:
+            spans.append((begin, last))
+    gaps, reached = [], opened
+    for a, b in sorted(spans):
+        if a > reached:
+            gaps.append((reached, min(a, close)))
+        reached = max(reached, b)
+        if reached >= close:
+            break
+    if reached < close:
+        gaps.append((reached, close))
+    out = [{"from": a.isoformat(), "to": b.isoformat(), "seconds": (b - a).total_seconds()} for a, b in gaps if b > a]
+    return {"eligible": all(g["seconds"] <= allowed.total_seconds() for g in out), "gaps": out}
 
 
 def main(argv=None) -> int:

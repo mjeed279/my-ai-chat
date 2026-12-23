@@ -49,7 +49,7 @@ class Quiet(unittest.TestCase):
         c, cr, wire = beside(b, clock, alive=lambda: True)
         self.assertTrue(c.run(max_minutes=120))
         self.assertEqual({m for _, m, _, _ in wire.seen}, {"GET"})
-        self.assertEqual((qty(b), kinds(cr)), (49, ["closer_watching", "closer_handoff"]))
+        self.assertEqual((qty(b), [k for k in kinds(cr) if k != "closer_seen"]), (49, ["closer_watching", "closer_handoff"]))
 
     def test_without_a_position_it_never_sends_anything_all_day(self):
         clock = Clock(utc(9, 31))
@@ -124,7 +124,7 @@ class Dead(unittest.TestCase):
         b.clock = lambda: {"is_open": clock.now() >= utc(9, 30), "next_open": "2026-01-20T09:30:00-05:00", "next_close": "2026-01-20T16:00:00-05:00"}
         c, cr, _ = beside(b, clock)
         c.run(max_minutes=60)
-        self.assertEqual(kinds(cr), ["closer_watching", "closer_handoff"])
+        self.assertEqual([k for k in kinds(cr) if k != "closer_seen"], ["closer_watching", "closer_handoff"])
         clock = Clock(utc(9, 0))
         b = FakeAlpaca(clock, tape(P.quiet), is_open=False)
         c, cr, _ = beside(b, clock)
@@ -303,6 +303,61 @@ class Faults(unittest.TestCase):
         for bad in ((500, None), (200, None), (200, {}), (404, {"message": "x"})):
             with self.assertRaises(RuntimeError):
                 runner_at_work("o/r", "t", http(bad))
+
+
+class Coverage(unittest.TestCase):
+    """What the logs of a day prove."""
+    e = staticmethod(lambda kind, h, m, s=0, **kw: {"t": iso(utc(h, m, s)), "kind": kind, **kw})
+
+    def of(self, *logs):
+        got = closer.coverage(list(logs), utc(9, 30), utc(16, 0))
+        return got["eligible"], [g["seconds"] for g in got["gaps"]]
+
+    def test_logs(self):
+        e = self.e
+        whole = [e("closer_watching", 9, 30, 5), e("closer_seen", 12, 0), e("closer_done", 15, 59, 50)]
+        self.assertEqual(self.of(whole), (True, [5, 10]))
+        self.assertEqual(self.of(whole[:2]), (False, [5, 4 * 3600]))                            # killed after noon: no word, no proof
+        first, second = [e("closer_watching", 9, 30, 5), e("closer_handoff", 13, 0, qty=0)], [e("closer_watching", 13, 0, 59), e("closer_done", 15, 59, 50)]
+        self.assertEqual(self.of(second, first), (True, [5, 59, 10]))                           # in any order
+        second[0] = e("closer_watching", 13, 1, 1)
+        self.assertFalse(self.of(first, second)[0])
+        blind = [e("closer_watching", 9, 30), e("closer_blind", 11, 1, since=iso(utc(11, 0))), e("closer_sees", 11, 30), e("closer_done", 16, 0)]
+        self.assertEqual(self.of(blind), (False, [1800]))
+        self.assertEqual(self.of(blind, [e("closer_watching", 10, 50), e("closer_handoff", 11, 40, qty=0)]), (True, []))      # another one saw it
+        ends_blind = [e("closer_watching", 9, 30), e("closer_blind", 11, 1, since=iso(utc(11, 0))), e("closer_handoff", 16, 0, qty=None, blind=True)]
+        self.assertEqual(self.of(ends_blind), (False, [5 * 3600]))
+        self.assertEqual(self.of([e("closer_blind", 9, 40, note="calendar")]), (False, [6.5 * 3600]))
+        self.assertEqual(self.of([e("closer_shut", 9, 0)]), (False, [6.5 * 3600]))
+
+    def test_blind_and_back_is_a_red_job_that_says_when(self):
+        clock = Clock(utc(9, 30))
+        c, cr, _ = beside(FakeAlpaca(clock, tape(P.quiet)), clock, plan=lambda i, m, p, at: (FAULTS["503"], "before") if utc(11, 0) < at < utc(11, 20) else None)
+        self.assertFalse(c.run(max_minutes=400))
+        ok, gaps = self.of(cr.events)
+        self.assertEqual((ok, len([g for g in gaps if g > 60])), (False, 1))
+        self.assertTrue(1150 < max(gaps) < 1300, gaps)
+
+    def test_one_lost_answer_is_not_blindness(self):
+        clock = Clock(utc(9, 30))
+        c, cr, _ = beside(FakeAlpaca(clock, tape(P.quiet)), clock, plan=lambda i, m, p, at: (FAULTS["503"], "before") if 40 < i < 44 else None)
+        self.assertTrue(c.run(max_minutes=400))
+        self.assertNotIn("closer_blind", kinds(cr))
+
+    def test_an_absence_is_only_acted_on_when_it_is_seen(self):
+        """Absent once, then only errors: the runner may be back. No sale on a guess."""
+        r, b, _, clock = session(path=hold)
+        r.run(max_minutes=20)
+        n = []
+
+        def alive():
+            n.append(1)
+            if len(n) == 1:
+                return False
+            raise RuntimeError("502")
+        c, cr, _ = beside(b, clock, alive=alive)
+        self.assertTrue(c.run(max_minutes=60))
+        self.assertEqual(qty(b), 49)
 
 
 class SetUp(unittest.TestCase):

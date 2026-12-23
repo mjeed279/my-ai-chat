@@ -160,5 +160,6 @@
     "doubled": "the same fills; the half spread, the slippage and the fees of every fill are debited a second time",
     "fixed": "spread rule, stop, target and costs are part of the locked files. After the lock a change is a new hypothesis with a new trial and new data"
   },
-  "silences": "as in stocks-in-play draft 7: every order is computed twice, with a long silence of the tape read as a halt and as a quiet open market. Every condition must hold under both; neither may be chosen later"
+  "silences": "as in stocks-in-play draft 7: every order is computed twice, with a long silence of the tape read as a halt and as a quiet open market. Every condition must hold under both; neither may be chosen later",
+  "silences_limit": "no official list of halts for the judged years has been obtained; trading/prereg/halts.json is empty. That is not evidence that there were none. A halt shorter than 290 s, or one with trades printed inside it, is not seen under either reading, so some fills may be counted that were impossible. Both readings must pass; a list obtained before the lock is applied under both"
 }

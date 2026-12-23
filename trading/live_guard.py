@@ -66,7 +66,8 @@ class LiveRiskManager(RiskManager):
 class BarFilter:
     max_minute_move: float = 0.05         # close to close inside a session
     max_overnight_move: float = 0.20      # first bar of a session against the last close
-    confirm: float = 0.01                 # the next close this near to the extreme one confirms it
+    confirm: float = 0.01                 # the next close this near to the extreme one confirms it,
+                                          # and so does one that jumped the same way from the last good close
     open: time = time(9, 30)
     close: time = time(16, 0)
     last: Bar | None = None               # newest bar passed on
@@ -105,7 +106,8 @@ class BarFilter:
             return []
         if self.held is not None:
             held, self.held = self.held, None
-            if abs(b.close / held.close - 1) <= self.confirm:
+            moved, still = held.close / self.last.close - 1, b.close / self.last.close - 1
+            if abs(b.close / held.close - 1) <= self.confirm or (moved * still > 0 and abs(still) > self.limit(held)):
                 self.last = b
                 return [held, b]
             self.dropped.append((held.ts, "unconfirmed_extreme"))

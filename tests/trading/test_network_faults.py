@@ -75,6 +75,9 @@ class Wire:
             if u.path == "/v2/orders:by_client_order_id":
                 o = self.b.by_client_id(q["client_order_id"])
                 return (200, o) if o else (404, {"message": "order not found"})
+            if u.path == "/v2/account/activities/FILL":
+                return 200, [{"id": f"{k}-{i}", "order_id": k, "symbol": "QQQ", "side": "buy" if n > 0 else "sell", "qty": str(abs(n)), "price": str(px),
+                              "transaction_time": t.replace(tzinfo=ET).isoformat()} for k, rows in self.b.executions("QQQ", q["after"]).items() for i, (t, n, px) in enumerate(rows)]
             if u.path == "/v2/orders" and method == "GET":
                 return 200, self.b.orders("QQQ", q["after"])
             if u.path == "/v2/orders":
@@ -203,7 +206,7 @@ class Matrix(unittest.TestCase):
 
 
 class Unknown(unittest.TestCase):
-    def fail(self, match, fault="timeout", when="after", until=None, times=1):
+    def lose(self, match, fault="timeout", when="after", until=None, times=1):
         left = [times]
 
         def plan(i, method, path, at):
@@ -213,16 +216,16 @@ class Unknown(unittest.TestCase):
         return plan
 
     def test_accepted_entry_with_a_lost_reply_is_adopted_not_resent(self):
-        r, b, wire, _ = session(self.fail(lambda m, p, at: m == "POST"), path=hold)
+        r, b, wire, _ = session(self.lose(lambda m, p, at: m == "POST"), path=hold)
         r.run(max_minutes=15)
         self.assertEqual(len(calls(b, "entry")), 1)
         self.assertEqual([x for x in wire.seen if x[1] == "POST"].__len__(), 1)
-        self.assertIn("order_resolved", kinds(r))
+        self.assertIn("entry", kinds(r))                         # found by its id at once
         self.assertNotIn("order_unknown", r.blocks)
         self.assertTrue(ours_working(b))                         # its stop
 
     def test_entries_stay_blocked_while_an_order_is_unknown(self):
-        """The entry is lost and cannot be looked up: nothing new until the lookup answers."""
+        """The entry is lost and never found: nothing new for the rest of the day, whatever time passes."""
         gone = utc(10, 20)
 
         def plan(i, method, path, at):
@@ -233,8 +236,9 @@ class Unknown(unittest.TestCase):
         self.assertIn("order_unknown", r.blocks)
         self.assertEqual(len([x for x in wire.seen if x[1] == "POST"]), 1)
         r.run(max_minutes=30)
-        self.assertNotIn("order_unknown", r.blocks)
-        self.assertEqual([e["outcome"] for e in r.events if e["kind"] == "order_resolved"], ["absent"])
+        self.assertIn("order_unknown", r.blocks)
+        self.assertNotIn("order_resolved", kinds(r))
+        self.assertEqual(len([x for x in wire.seen if x[1] == "POST"]), 1)
 
     def test_a_duplicate_stop_is_believed_only_after_reading_it(self):
         """The id exists but the order is dead: that is not protection."""
@@ -245,13 +249,13 @@ class Unknown(unittest.TestCase):
         self.assertEqual(stops[0]["status"], "new")
 
     def test_429_is_not_proof_that_nothing_happened(self):
-        r, b, wire, _ = session(self.fail(lambda m, p, at: m == "POST", fault="429"), path=hold)
+        r, b, wire, _ = session(self.lose(lambda m, p, at: m == "POST", fault="429"), path=hold)
         r.run(max_minutes=15)
         self.assertEqual(len(calls(b, "entry")), 1)
         self.assertEqual(len([x for x in wire.seen if x[1] == "POST"]), 1)
 
     def test_partial_entry_whose_reply_times_out_gets_exact_protection(self):
-        r, b, wire, _ = session(self.fail(lambda m, p, at: m == "POST"), path=hold, partial=3)
+        r, b, wire, _ = session(self.lose(lambda m, p, at: m == "POST"), path=hold, partial=3)
         r.run(max_minutes=15)
         self.assertEqual(b.position("QQQ")["qty"], "3")
         live = [o for o in b._all() if o["type"] == "stop" and o["status"] == "new"]

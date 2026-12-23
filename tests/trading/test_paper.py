@@ -111,6 +111,7 @@ class FakeAlpaca:
         return self.bars[max(0, bisect_right(self.at, self._local_now() - timedelta(minutes=1)) - 1)]
 
     def _fill(self, o, qty, px):
+        o.setdefault("_ex", []).append((self.c.now(), qty, px))
         o["filled_qty"] = str(int(float(o.get("filled_qty") or 0)) + qty)
         o["filled_avg_price"] = f"{px:.4f}"
         o["updated_at"] = iso(self.c.now())
@@ -157,6 +158,16 @@ class FakeAlpaca:
         self.tick()
         return [o for o in self.orders_ if o["submitted_at"] >= after]
 
+    def executions(self, symbol, after):
+        out = {}
+        for o in self._all():
+            side = 1 if o["side"] == "buy" else -1
+            n = float(o.get("filled_qty") or 0)
+            ex = o.get("_ex") or ([(datetime.fromisoformat(o["filled_at"].replace("Z", "+00:00")), n, float(o["filled_avg_price"]))] if n else [])
+            if ex:
+                out[o["id"]] = [(t.astimezone(ET).replace(tzinfo=None), side * q, px) for t, q, px in ex]
+        return out
+
     def order(self, oid):
         self.tick()
         return next(o for o in self._all() if o["id"] == oid)
@@ -181,7 +192,7 @@ class FakeAlpaca:
             self._fill(o, self.partial or qty, px)
         if self.stop_leg:
             o["legs"] = [{"id": f"leg{self.n}", "client_order_id": f"uuid-{self.n}", "symbol": "QQQ",
-                          "side": "sell" if side > 0 else "buy", "type": "stop", "qty": str(qty), "filled_qty": "0",
+                          "side": "sell" if side > 0 else "buy", "type": "stop", "qty": str(qty), "filled_qty": "0", "submitted_at": o["submitted_at"],
                           "stop_price": f"{stop:.2f}", "status": "new", "_live_from": self._last().ts + timedelta(minutes=1)}]
         self.log.append(("entry", self.c.now(), qty, side, round(stop, 2), cid))
         return o
@@ -250,7 +261,7 @@ def preload(b, fills):
                           "filled_avg_price": str(px_in), "filled_at": iso(t), "status": "filled", "submitted_at": iso(t),
                           "legs": [{"id": k + "l", "client_order_id": "u" + k, "symbol": "QQQ", "type": "stop",
                                     "side": "sell" if side > 0 else "buy", "qty": str(qty), "filled_qty": "0",
-                                    "stop_price": "1", "status": "canceled"}]})
+                                    "stop_price": "1", "status": "canceled", "submitted_at": iso(t), "canceled_at": iso(t2)}]})
         b.orders_.append({"id": k + "x", "symbol": "QQQ", "client_order_id": f"t-x-{k}-0",
                           "side": "sell" if side > 0 else "buy", "type": "market", "qty": str(qty), "filled_qty": str(qty),
                           "filled_avg_price": str(px_out), "filled_at": iso(t2), "status": "filled",
@@ -724,6 +735,8 @@ class Faults(unittest.TestCase):
         for o in b._all():
             if o["type"] == "stop" and o["status"] in OPEN:
                 o["status"] = status
+                if status not in OPEN:
+                    o["canceled_at"] = o["updated_at"] = iso(b.c.now())
 
     def stops(self, b):
         return sum(int(o["qty"]) for o in b._all() if o["type"] == "stop" and o["status"] in OPEN)

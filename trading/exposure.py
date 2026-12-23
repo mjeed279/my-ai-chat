@@ -67,17 +67,18 @@ def ours(orders: list[dict], prefix: str) -> list[dict]:
                 end = next((ts(x[k]) for k in END if x.get(k)), None) or ts(x.get("updated_at"))
             is_exit = x.get("type") == "market" or str(x.get("client_order_id", "")).startswith(prefix + "-x-")
             out.append({"id": x["id"], "entry": leg is None and str(x["client_order_id"]).startswith(prefix + "-e-"), "exit": is_exit, "type": x.get("type"), "side": 1 if x.get("side") == "buy" else -1, "qty": num(x.get("qty")),
-                        "filled": filled, "fill_at": ts(x.get("filled_at") or x.get("updated_at")) if filled > EPS else None,
+                        "filled": filled, "group": None if leg is None else o["id"], "whole": num(o.get("filled_qty")), "fill_at": ts(x.get("filled_at") or x.get("updated_at")) if filled > EPS else None,
                         "live": live, "end": end})
     return out
 
 
-def positions(orders: list[dict], prefix: str, now: datetime) -> list[dict]:
+def positions(orders: list[dict], prefix: str, now: datetime, cuts=()) -> list[dict]:
     """One row per position. The broker reports one time per order, so a partial fill is dated by the
     order's completion or last update; the first fill can only have been earlier. ``submitted`` of the
     entry is therefore the start whenever the entry was filled in parts and the time is unknown."""
     rows = ours(orders, prefix)
-    fills = sorted(((x["fill_at"], x["side"] * x["filled"], x) for x in rows if x["fill_at"]), key=lambda f: f[0])
+    other = {"entry": False}                               # ``cuts``: (time, signed qty) of our shares that others closed
+    fills = sorted([*((x["fill_at"], x["side"] * x["filled"], x) for x in rows if x["fill_at"]), *((t, q, other) for t, q in cuts)], key=lambda f: f[0])
     out, qty, start, inside, meant = [], 0.0, None, [], True
     for t, q, x in fills:
         if qty == 0:
@@ -89,6 +90,13 @@ def positions(orders: list[dict], prefix: str, now: datetime) -> list[dict]:
     if qty:
         out.append({**measure(rows, inside, start, now, meant), "still_open": True})
     return out
+
+
+def size(x: dict, rows: list[dict], at: datetime) -> float:
+    """A bracket's stop shrinks as its target fills, and the broker shows only the last size. At
+    ``at`` it still covered what the target sold later, never more than the entry had bought."""
+    later = sum(y["filled"] for y in rows if x["group"] and y["group"] == x["group"] and y["type"] == "limit" and y["fill_at"] and y["fill_at"] > at)
+    return max(x["qty"], min(x["whole"], x["qty"] + later))
 
 
 def measure(rows: list[dict], fills: list, start: datetime, end: datetime, meant: bool) -> dict:
@@ -105,7 +113,7 @@ def measure(rows: list[dict], fills: list, start: datetime, end: datetime, meant
         side0 = side0 or (1 if q > 0 else -1)
         flipped |= q * side0 < 0
         work = [x for x in rows if x["side"] * q < 0 and x["live"] and x["live"] <= a and (x["end"] is None or x["end"] > a)]
-        stop = sum(x["qty"] for x in work if x["type"] == "stop") >= abs(q) - EPS
+        stop = sum(size(x, rows, a) for x in work if x["type"] == "stop") >= abs(q) - EPS
         out = sum(x["qty"] for x in work if x["exit"]) >= abs(q) - EPS
         sec = (b - a).total_seconds()
         for k, safe in (("no_stop", stop), ("bare", stop or out)):
@@ -114,13 +122,13 @@ def measure(rows: list[dict], fills: list, start: datetime, end: datetime, meant
         t0, t1 = a.astimezone(NY), b.astimezone(NY)
         if t0.date() != t1.date() or t1.time() > time(16, 0) or t0.time() < time(9, 30):
             overnight += sec
-    return {"start": start.isoformat(), "seconds": (end - start).total_seconds(), "no_stop_s": round(best["no_stop"], 3), "bare_s": round(best["bare"], 3),
+    return {"start": start.isoformat(), "end": end.isoformat(), "seconds": (end - start).total_seconds(), "no_stop_s": round(best["no_stop"], 3), "bare_s": round(best["bare"], 3),
             "outside_session_s": round(overnight, 3), "flipped": flipped}
 
 
-def report(orders: list[dict], prefix: str, now: datetime) -> dict:
+def report(orders: list[dict], prefix: str, now: datetime, cuts=()) -> dict:
     try:
-        p = positions(orders, prefix, now)
+        p = positions(orders, prefix, now, cuts)
     except (Unknown, KeyError, TypeError) as e:
         return {"status": "unknown", "error": f"{type(e).__name__}: {e}"[:200], "positions": []}
     worst = max((x["no_stop_s"] for x in p), default=0.0)

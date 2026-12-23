@@ -338,6 +338,20 @@ class Coverage(unittest.TestCase):
         self.assertEqual((ok, len([g for g in gaps if g > 60])), (False, 1))
         self.assertTrue(1150 < max(gaps) < 1300, gaps)
 
+    def test_overlaps_and_a_blind_last_look(self):
+        e = self.e
+        long, inside = [e("closer_watching", 9, 30), e("closer_done", 16, 0)], [e("closer_watching", 10, 0), e("closer_handoff", 11, 0, qty=0)]
+        self.assertEqual(self.of(long, inside), (True, []))
+        last = [e("closer_watching", 9, 30), e("closer_seen", 15, 55), e("closer_handoff", 16, 0, qty=None, blind=True)]
+        self.assertEqual(self.of(last), (False, [300]))                      # the last proof is five minutes old
+
+    def test_a_watch_that_ends_on_an_unreadable_look_is_red(self):
+        clock = Clock(utc(9, 30))
+        c, cr, _ = beside(FakeAlpaca(clock, tape(P.quiet)), clock, plan=lambda i, m, p, at: (FAULTS["503"], "before") if at > utc(9, 49, 20) else None)
+        self.assertFalse(c.run(max_minutes=20))
+        self.assertNotIn("closer_blind", kinds(cr))                          # shorter than a minute, but it is how it ended
+        self.assertTrue(cr.events[-1]["blind"])
+
     def test_one_lost_answer_is_not_blindness(self):
         clock = Clock(utc(9, 30))
         c, cr, _ = beside(FakeAlpaca(clock, tape(P.quiet)), clock, plan=lambda i, m, p, at: (FAULTS["503"], "before") if 40 < i < 44 else None)

@@ -101,11 +101,84 @@ def audit(orders: list[dict], prefix: str, quote_at, bar_open_at) -> list[dict]:
             r["vs_touch_bps"] = round(side * (px / (ask if side > 0 else bid) - 1) * 1e4, 3)
         op = bar_open_at(o["symbol"], sub) if sub and k != "stop" else None
         if op:
+            r["bar_open"] = op
             r["vs_bar_open_bps"] = round(side * (px / op - 1) * 1e4, 3)
+        r.update(decompose(r, side))
         if k == "stop" and o.get("stop_price"):
             r["vs_stop_bps"] = round(side * (px / float(o["stop_price"]) - 1) * 1e4, 3)
         rows.append(r)
     return rows
+
+
+def decompose(r: dict, side: int) -> dict:
+    """Split a runner-sent fill against the bar open into parts that add up (to first order):
+    timing (bar open -> mid at submission), quoted half-spread (mid -> touch), slippage
+    (touch -> fill). Timing and half-spread come from market data alone, not from the paper
+    fill. A paper fill better than the touch is NOT a real advantage: slippage counts it as 0
+    and flags it."""
+    out = {}
+    if r.get("quote_bid") is None or r["kind"] == "stop":
+        return out
+    bid, ask = r["quote_bid"], r["quote_ask"]
+    mid = (bid + ask) / 2
+    out["half_spread_bps"] = round((ask - bid) / 2 / mid * 1e4, 3)
+    out["slippage_bps"] = round(max(0.0, r["vs_touch_bps"]), 3)
+    out["paper_improvement"] = r["vs_touch_bps"] < 0
+    if r.get("bar_open"):
+        out["timing_bps"] = round(side * (mid / r["bar_open"] - 1) * 1e4, 3)
+    return out
+
+
+STAGES = (20, 50, 100, 200)      # round trips: preliminary calibration at 20, re-evaluated at each later stage
+
+
+def pct(v: list[float], q: float) -> float:
+    """Linear-interpolated percentile, standard library only."""
+    v = sorted(v)
+    if len(v) == 1:
+        return v[0]
+    k = (len(v) - 1) * q
+    lo = int(k)
+    return v[lo] + (v[min(lo + 1, len(v) - 1)] - v[lo]) * (k - lo)
+
+
+def dist(v: list[float]) -> dict:
+    d = {"n": len(v), "mean": round(statistics.fmean(v), 3), "median": round(statistics.median(v), 3),
+         "p95": round(pct(v, 0.95), 3), "p99": round(pct(v, 0.99), 3)}
+    if len(v) > 1:
+        d["se"] = round(statistics.stdev(v) / len(v) ** 0.5, 3)
+    return d
+
+
+def calibrate(rows: list[dict], assumed_timing_bps: float = 2.0) -> dict:
+    """Timing, half-spread and slippage per side, split by entry/exit and buy/sell, with the
+    calibration stage reached. Below 20 round trips the assumption stays; at 20 the value is
+    preliminary, and it is re-evaluated at 50, 100 and 200."""
+    sent = [r for r in rows if r["kind"] in ("entry", "exit")]
+    trips = sum(1 for r in rows if r["kind"] == "entry")
+    out = {"round_trips": trips, "fills": len(sent), "assumed_timing_bps": assumed_timing_bps,
+           "paper_improvements_ignored": sum(1 for r in sent if r.get("paper_improvement"))}
+    groups = {"all": sent}
+    for k in ("entry", "exit"):
+        groups[k] = [r for r in sent if r["kind"] == k]
+    for sd in ("buy", "sell"):
+        groups[sd] = [r for r in sent if r["side"] == sd]
+    for part in ("timing_bps", "half_spread_bps", "slippage_bps", "vs_bar_open_bps"):
+        out[part] = {g: dist(v) for g, rs in groups.items() if (v := [r[part] for r in rs if r.get(part) is not None])}
+    stops = [r["vs_stop_bps"] for r in rows if r["kind"] == "stop" and r.get("vs_stop_bps") is not None]
+    if stops:
+        out["stop_vs_stop_price_bps"] = dist(stops)
+    stage = max((s for s in STAGES if trips >= s), default=0)
+    out["stage"] = stage
+    t = out["timing_bps"].get("all")
+    if stage and t:
+        out["status"] = "preliminary" if stage == 20 else f"re-evaluated at {stage}"
+        out["measured_timing_bps"] = t["mean"]
+        if "se" in t:
+            out["measured_timing_ci95"] = [round(t["mean"] - 1.96 * t["se"], 3), round(t["mean"] + 1.96 * t["se"], 3)]
+    else:
+        out["status"] = f"assumption kept ({assumed_timing_bps} bps per side): {trips} of 20 round trips"
+    return out
 
 
 def summarize(rows: list[dict]) -> dict:
@@ -133,6 +206,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--date", help="session day, default today (New York)")
     ap.add_argument("--config", default=os.path.join(os.path.dirname(__file__), "paper.json"))
+    ap.add_argument("--since", help="first day of the cumulative calibration, default the book's start_date")
     ap.add_argument("--out")
     a = ap.parse_args(argv)
     from . import paper
@@ -142,13 +216,16 @@ def main(argv=None) -> int:
         return 2
     cfg = json.load(open(a.config, encoding="utf-8"))
     day = date.fromisoformat(a.date) if a.date else datetime.now(NY).date()
+    first = date.fromisoformat(a.since or cfg.get("start_date") or day.isoformat())
+    first = min(first, day)
     sym, prefix = cfg["symbol"], cfg["client_prefix"]
     broker = paper.AlpacaPaper(key, secret, http=read_only(paper._http))
-    start = datetime(day.year, day.month, day.day, 4, 0, tzinfo=NY).astimezone(timezone.utc)
+    start = datetime(first.year, first.month, first.day, 4, 0, tzinfo=NY).astimezone(timezone.utc)
+    last = datetime(day.year, day.month, day.day, 4, 0, tzinfo=NY).astimezone(timezone.utc)
     orders = [o for o in broker.orders(sym, start.strftime("%Y-%m-%dT%H:%M:%SZ"))
-              if _ts(o["submitted_at"]).astimezone(NY).date() == day]
+              if first <= _ts(o["submitted_at"]).astimezone(NY).date() <= day]
     bars = fetch_bars([sym], start.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                      bars_end(start, datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                      bars_end(last, datetime.now(timezone.utc)).strftime("%Y-%m-%dT%H:%M:%SZ"),
                       key, secret, feed="sip")
     opens = {r["t"][:16]: float(r["o"]) for r in bars.get(sym, [])}
     headers = {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret}
@@ -167,13 +244,17 @@ def main(argv=None) -> int:
     def bar_open_at(s, t):
         return opens.get(t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M"))
 
-    rows = audit(orders, prefix, quote_at, bar_open_at)
-    res = {"date": day.isoformat(), "symbol": sym, "summary": summarize(rows), "orders": rows}
+    every = audit(orders, prefix, quote_at, bar_open_at)
+    rows = [r for r in every if _ts(r["submitted_at"]).astimezone(NY).date() == day]
+    res = {"date": day.isoformat(), "symbol": sym, "summary": summarize(rows),
+           "calibration": {"since": first.isoformat(), **calibrate(every)}, "orders": rows}
     print(json.dumps(res["summary"], indent=1))
+    print("calibration since", first, json.dumps(res["calibration"], indent=1))
     for r in rows:
         print(f"{r['kind']:<6} {r['side']:<4} {r['qty']:>6g} @ {r['price']:<9} mid {r.get('vs_mid_bps')} "
               f"touch {r.get('vs_touch_bps')} open {r.get('vs_bar_open_bps')} stop {r.get('vs_stop_bps')} "
-              f"latency {r.get('latency_s')}s")
+              f"latency {r.get('latency_s')}s | timing {r.get('timing_bps')} half-spread {r.get('half_spread_bps')} "
+              f"slippage {r.get('slippage_bps')}{' (paper improvement ignored)' if r.get('paper_improvement') else ''}")
     if a.out:
         with open(a.out, "w", encoding="utf-8") as f:
             json.dump(res, f, indent=1)

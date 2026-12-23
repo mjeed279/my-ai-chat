@@ -222,6 +222,11 @@ class Unprotected(unittest.TestCase):
         r2.measure()
         self.assertIn("unprotected_time", r2.blocks)
 
+    def test_an_unproven_time_at_the_end_is_a_red_job(self):
+        r, *_ = session()
+        r.measure(final=True)
+        self.assertTrue(r.failed)
+
     def test_a_normal_exit_is_measured_and_allowed(self):
         r, b, _, _ = session()
         r.run(max_minutes=400)

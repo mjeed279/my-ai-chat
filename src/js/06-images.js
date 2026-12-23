@@ -148,7 +148,6 @@
     if(refs.length&&!["flux-klein-4b","flux-2-dev"].includes(model)){$("imageStudioStatus").textContent="اختر FLUX.2 لتعديل الصور.";return}
     const lucid=model==="lucid-origin",seed=lucid&&$("artSeed").value!==""?Number($("artSeed").value):undefined;
     if(lucid&&!$("artSeed").checkValidity()){$("imageStudioStatus").textContent="اختر عددًا صحيحًا من صفر إلى 2147483647.";return}
-    if(!confirm("قد يُخصم من حصة المزوّد أو رصيدك حسب الخطة. توليد صورة واحدة؟"))return;
     studioPending=true;
     $("imagePrompt").value="";$("imagePrompt").style.height="";studioRefs=[];
     userTurn(prompt,refs);

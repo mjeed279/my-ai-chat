@@ -46,6 +46,7 @@
     $("textModelSelect").value=freePrimary;
     $("textModelSelect").dispatchEvent(new Event("change"));
   };
+  $("viewChat").onclick=()=>$("prompt").focus();
   $("modelShortcut").addEventListener("click",()=>openSettings("models"));
   $("historySearch").addEventListener("input",renderHistory);
   $("messages").addEventListener("click",e=>{
@@ -60,9 +61,9 @@
   function applyTheme(theme){
     document.documentElement.dataset.theme=theme;
     $("themeToggle").textContent=theme==="light"?"تفعيل الوضع الداكن":"تفعيل الوضع الفاتح";
-    document.querySelector('meta[name="theme-color"]').content=theme==="light"?"#f4f7f6":"#101419";
+    document.querySelector('meta[name="theme-color"]').content=theme==="light"?"#e4e7d8":"#262a1b";
   }
-  applyTheme(localStorage.getItem("myai_theme_v1")==="light"?"light":"dark");
+  applyTheme(localStorage.getItem("myai_theme_v1")==="dark"?"dark":"light");
   $("themeToggle").addEventListener("click",()=>{
     const theme=document.documentElement.dataset.theme==="light"?"dark":"light";
     applyTheme(theme);localStorage.setItem("myai_theme_v1",theme);

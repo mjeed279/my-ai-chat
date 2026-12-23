@@ -34,9 +34,14 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
   await ask('ابحث عن الطقس','الجو صحو [1][2].\n\n```js\nx[1]\n```'+block,[['a.example',false],['الجو صحو.',true],['x[1]',true],['مصادر',false]]);
   await ask('ابحث عن الذهب','ارتفع【3†L1】.\n\n**المصادر:**\n- [أ](https://a.example)\n- https://b.example',[['example',false],['المصادر',false],['ارتفع.',true]]);
   await ask('ابحث عن الخبر واعطني المصادر','الخبر [1].'+block,[['a.example',true]]);
+  // Markdown becomes elements; model text never becomes HTML and only https links work.
+  await ask('نسق','## عنوان\n- **أول** `x`\n- [رابط](https://a.example/p) و[سيئ](javascript:alert(1))\n\n| أ | ب |\n|---|---|\n| ١ | <img src=x onerror=window.pwned=1> |\n\n2 * 3 * 4',[['**',false],['##',false],['<img',true],['2 * 3 * 4',true]]);
+  assert.deepEqual(await last.evaluate(e=>[e.querySelectorAll('h3').length,e.querySelectorAll('ul>li').length,e.querySelectorAll('td').length,e.querySelectorAll('img').length,[...e.querySelectorAll('a')].map(a=>a.href),getComputedStyle(e.querySelector('ul')).direction,getComputedStyle(e.querySelector('table')).direction]),[1,2,2,0,['https://a.example/p'],'rtl','rtl']);
+  assert.equal(await p.evaluate(()=>window.pwned),undefined);
+  for(const w of [320,390,768]){await p.setViewportSize({width:w,height:800});assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&[...document.querySelectorAll('.composer-row button')].every(b=>b.hidden||b.getBoundingClientRect().left>=0)),'fits at '+w)}
   fail=true;await p.fill('#prompt','جرب');await p.click('#send');await p.waitForSelector('#retryRequest:visible');
   content='تم';await p.click('#retryRequest');await p.waitForFunction(()=>[...document.querySelectorAll('.msg.assistant')].at(-1).innerText.includes('تم'));
-  assert.equal(dialogs,0);assert(sent.length===6&&sent.every(b=>b.model===id&&b.confirmPaid===true));
+  assert.equal(dialogs,0);assert(sent.length===7&&sent.every(b=>b.model===id&&b.confirmPaid===true));
   login=false;await p.reload();await p.waitForSelector('#accessDialog[open]');
   assert((await p.locator('#textModelSelect').innerText()).includes('سجّل دخولك'));
   console.log('PASS paid sends without dialogs, hidden sources, retry, login hint (all replies mocked)');

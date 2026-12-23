@@ -1,6 +1,6 @@
 // Opens the site without a connection. Only this site's own pages and files are stored:
 // requests to the API, GitHub or any other host never pass through here, and no answer or key is cached.
-const VERSION="3512807fb7",ASSETS=["./app.css?v=4d8bdb76dd","./site-inspector.js?v=39108a9eb1","./app.js?v=7dabce457f"];
+const VERSION="c65cf7074f",ASSETS=["./app.css?v=3bfc9bc7f3","./site-inspector.js?v=39108a9eb1","./app.js?v=305f18d98a"];
 const PAGES=["./","./trading-pro.html","./hub.html","./motion-studio.html","./manifest.webmanifest","./icon.svg","./apple-touch-icon.png"];
 const CACHE="myai-shell-"+VERSION;
 const root=new URL("./",self.location),known=new Set(PAGES.map(p=>new URL(p,root).pathname));

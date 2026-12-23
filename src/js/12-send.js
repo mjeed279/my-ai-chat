@@ -81,11 +81,11 @@
     if(!el){
       el=document.createElement("div");el.id="liveReply";el.className="msg assistant";
       const role=document.createElement("div");role.className="role";role.textContent="MY AI · يكتب الآن";
-      const body=document.createElement("div");body.className="msg-body";body.dir="auto";
+      const body=document.createElement("div");body.className="msg-body";
       el.append(role,body);$("messages").append(el);
     }
     const main=$("main"),nearBottom=main.scrollHeight-main.scrollTop-main.clientHeight<180;
-    el.querySelector(".msg-body").textContent=liveReply.text;
+    writeReply(el.querySelector(".msg-body"),liveReply.text);
     if(nearBottom)main.scrollTop=main.scrollHeight;
   }
   async function readReplyStream(response,signal){

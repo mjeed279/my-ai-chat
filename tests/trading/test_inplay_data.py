@@ -104,6 +104,47 @@ class Count(unittest.TestCase):
         m = C.months("2020-07-27", "2021-02-10")
         self.assertEqual((m[0], m[5], m[-1]), (("2020-07-27", "2020-07-31"), ("2020-12-01", "2020-12-31"), ("2021-02-01", "2021-02-10")))
 
+    def test_the_whole_study_on_an_invented_source(self):
+        """Twenty quiet sessions, then one with a fall and a reclaim: exactly one signal, found on that day."""
+        days = [f"2024-03-{d:02d}" for d in (*range(4, 9), *range(11, 16), *range(18, 23), *range(25, 29))] + ["2024-04-01", "2024-04-02", "2024-04-03"]
+
+        class Fake:
+            requests = 0
+
+            def get(self, url):
+                self.requests += 1
+                u = urllib.parse.urlparse(url)
+                q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
+                if "corporate-actions" in url:
+                    return {"corporate_actions": {}}
+                if u.path.endswith("/quotes"):
+                    return {"quotes": {"AAA": [{"t": q["start"], "bp": 98.9, "ap": 99.1, "bs": 1, "as": 1}]}}
+                out = {}
+                if q["timeframe"] == "1Day":
+                    out["AAA"] = [{"t": f"{d}T04:00:00Z", "o": 100, "h": 101, "l": 99, "c": 100, "v": 1e6} for d in days if q["start"] <= d <= q["end"]]
+                elif q["timeframe"] == "30Min":
+                    out["AAA"] = [{"t": f"{d}T13:30:00Z", "o": 100, "h": 100, "l": 97, "c": 97 if d == days[-2] else 100, "v": 30_000 if d == days[-2] else 9_000}
+                                  for d in days if D.rfc(d, 0) >= q["start"] and D.rfc(d, 0) <= q["end"]]
+                else:
+                    d = q["start"][:10]
+                    out["AAA"] = [{"t": D.rfc(d, 60 * m), "o": p, "h": max(p, c), "l": min(p, c), "c": c, "v": v, "vw": c}
+                                  for m, p, c, v in [(i, 100 - i / 10, 99.9 - i / 10, 1000) for i in range(30)] + [(i, 97, 97, 1000) for i in range(30, 45)] + [(45, 97, 99.5, 3000)]]
+                return {"bars": out}
+
+        def broker(path):
+            if "calendar" in path:
+                q = {k: v[0] for k, v in urllib.parse.parse_qs(urllib.parse.urlparse(path).query).items()}
+                return [{"date": d, "close": "16:00"} for d in days if q["start"] <= d <= q["end"]]
+            return [{"symbol": "AAA", "exchange": "NYSE", "name": "Triple A Inc", "status": "active"}]
+        r = C.run(Fake(), broker, days[0], days[-1], log=lambda *a, **k: None, busy=lambda: False)
+        self.assertEqual([(x["day"], x["symbol"], x["minute"], x["kept"]) for x in r["signals"]], [(days[-2], "AAA", 45, True)])
+        self.assertAlmostEqual(r["signals"][0]["spread_bps"], 20.22, places=2)
+        self.assertEqual((r["sessions"], r["unread_days"]), (len(days) - V.LOOKBACK, 0))
+        self.assertIn("1 signals", C.summary(r))
+        late = C.run(Fake(), broker, days[0], days[-1], log=lambda *a, **k: None, busy=lambda: True)
+        self.assertEqual((late["unread_days"], late["signals"]), (1, []))
+        self.assertIn("INCOMPLETE", C.summary(late))
+
     def test_it_cannot_reach_an_outcome(self):
         src = inspect.getsource(C)
         for word in ("simulate", "settle", "pnl", "take(", "next_day"):

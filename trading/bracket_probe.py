@@ -28,12 +28,13 @@ import time
 from datetime import datetime, timedelta, timezone
 
 from . import exposure
+from .alpaca_data import NY
 from .paper import EPS, FINAL, AlpacaPaper, _num
 
 PREFIX = "myai-probe"
 NEAR, TOUCH_S = 0.0002, 180     # question 7: a stop this close below the price, and how long to wait for it
 KEEP = ("id", "client_order_id", "type", "side", "status", "qty", "filled_qty", "filled_avg_price", "limit_price", "stop_price", "time_in_force",
-        "order_class", "submitted_at", "filled_at", "canceled_at", "replaced_at", "replaced_by", "replaces")
+        "order_class", "created_at", "submitted_at", "filled_at", "canceled_at", "replaced_at", "replaced_by", "replaces")
 
 
 class Refused(RuntimeError):
@@ -82,6 +83,7 @@ class Probe:
     def price(self) -> float:
         return self.quote(self.sym)
 
+    limit_shares = 1
     quote = None                                      # set by main (IEX last bar) or a test
 
     def close(self) -> None:
@@ -99,7 +101,7 @@ class Probe:
             q = _num(p["qty"], "position") if p else 0.0
             if abs(q) < EPS:
                 return
-            if abs(q) > 1 + EPS:
+            if abs(q) > self.limit_shares + EPS:
                 raise RuntimeError(f"{self.sym}: {q} shares is more than the probe can own; nothing sold")
             self.closes += 1
             try:
@@ -179,7 +181,8 @@ class Probe:
             after = (self.start - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
             rows = [o for o in self.b.orders(self.sym, after) if str(o.get("client_order_id", "")).startswith(self.tag)]
             out["orders"] = [slim(o) for o in rows]
-            out["exposure"] = exposure.report(rows, self.tag, self.now())
+            ex = {k: [(t.replace(tzinfo=NY), q, p) for t, q, p in v] for k, v in self.b.executions(self.sym, after).items()}
+            out["exposure"] = exposure.report(rows, self.tag, self.now(), (), ex)
         out["verdict"] = verdict(a)
         return out
 

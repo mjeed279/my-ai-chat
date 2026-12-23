@@ -24,9 +24,9 @@ Safety, all in code:
   position may be without a stop).
 - Protection comes first at start-up, before market data; a position left from an earlier day
   is closed when the market is open and reported as a failed job when it is closed.
-- An entry whose answer was lost and that cannot be found blocks entries for the rest of the day:
-  time alone never proves that it did not arrive. Every entry is written to the log before it is
-  sent, and a new run reads today's earlier logs (``run_journal.py``), so a restart does not forget
+- An entry whose answer was lost and that cannot be found blocks entries, on later days too, until
+  it is found or the owner starts a ``resume`` run: time alone never proves that it did not arrive.
+  Every entry is written to the log before it is sent, and a new run reads the earlier logs (``run_journal.py``), so a restart does not forget
   it; an earlier log that cannot be read blocks entries too. An answer without its required fields,
   or about another order, is no answer. An outage of two minutes is logged as ``broker_outage`` and
   turns the job red.
@@ -572,6 +572,7 @@ class Runner:
         self.exposed = False                   # our position may be without a stop right now
         self.close_utc: datetime | None = None
         self.orders_seen: list[dict] | None = None     # the last order history read
+        self._executions: tuple | None = None
         self.measured: dict[str, tuple] = {}   # position start -> what was logged about its exposure
         self.last_book: Book | None = None     # what the strategy is told while history is unreadable
 
@@ -643,13 +644,14 @@ class Runner:
         self.down_since, self.down_logged = None, False
 
     def settle_lost(self) -> None:
-        """Entries whose answer was lost, in this run or an earlier one today. Only finding the order
-        settles it (the book then counts it). Not finding it proves nothing, however long it takes:
-        entries stay blocked until the day is over."""
+        """Entries whose answer was lost, in this run or an earlier one, of today or a day before. Only
+        finding the order settles it (the book then counts it). Not finding it proves nothing, however
+        long it takes: entries stay blocked until it is found or the owner starts a ``resume`` run."""
         if not self.earlier_read:
             try:
                 for cid in self.earlier_fn(self._local(self.now()).date()):
                     self.lost.setdefault(cid, self.now())
+                    self.log("order_carried", order=cid)     # so that the next run finds it in this log
                 self.earlier_read = True
                 self.unblock("earlier_run_unknown")
             except Exception as e:
@@ -667,13 +669,25 @@ class Runner:
         if not self.lost:
             self.unblock("order_unknown")
 
+    def own_executions(self) -> dict:
+        """Single executions with exact times, read again only when something of ours has filled."""
+        key = sorted((x["id"], str(x.get("filled_qty"))) for o in self.orders_seen if str(o.get("client_order_id", "")).startswith(self.prefix + "-")
+                     for x in (o, *(o.get("legs") or [])) if _filled(x) > EPS)
+        if key and (self._executions is None or self._executions[0] != key):
+            got = self.broker.executions(self.sym, f"{self.start_date}T00:00:00Z")
+            rows = {i: [(t.replace(tzinfo=NY), q) for t, q, _ in v] for i, v in got.items()}
+            if any(abs(sum(abs(q) for _, q in rows.get(i, [])) - _num(n, "filled qty")) > EPS for i, n in key):
+                return rows                    # not complete yet: say so now, ask again next time
+            self._executions = (key, rows)
+        return self._executions[1] if key else {}
+
     def measure(self, final: bool = False) -> None:
         """Seconds without a working stop, from the broker's records: also for what happened before
         this process started. A breach today blocks entries and fails the job; so does not knowing."""
         try:
             b = self.last_book if self.orders_seen is not None and self.last_book is not None and "book_unreadable" not in self.blocks else None
             cuts = [] if b is None else [(ts.replace(tzinfo=NY), q) for ts, q in b.cuts]
-            rep = exposure.report(self.orders_seen, self.prefix, self.now(), cuts) if b is not None else {"status": "unknown", "error": "order history unreadable", "positions": []}
+            rep = exposure.report(self.orders_seen, self.prefix, self.now(), cuts, self.own_executions()) if b is not None else {"status": "unknown", "error": "order history unreadable", "positions": []}
         except Exception as e:
             rep = {"status": "unknown", "error": f"{type(e).__name__}: {e}"[:160], "positions": []}
         if rep["status"] == "unknown":
@@ -988,7 +1002,9 @@ class Runner:
                 moved += 1
                 continue
             if self.exit_mode == "replace" and b.exits():
-                self.failed = self.failed or bool(keep)
+                if keep:
+                    self.failed = True
+                    self.block("unsafe_exit", why=why)
                 self.log("unsafe_exit" if keep else "exit_fallback", reason=why,
                          note="the moved target did not fill and it cannot wait: cancel and market" if keep
                               else "no bracket covers the position any more: cancel and market")

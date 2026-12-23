@@ -45,7 +45,20 @@ def num(x) -> float:
     return v
 
 
-def ours(orders: list[dict], prefix: str) -> list[dict]:
+def fills_of(x: dict, filled: float, executions: dict | None) -> list[tuple]:
+    """[(time, shares)]. An order's own record has one time, the last one: an entry that filled in
+    parts was bare from its first part on, so only single executions tell the truth."""
+    if filled <= EPS:
+        return []
+    if executions is None:
+        return [(ts(x.get("filled_at") or x.get("updated_at")), filled)]
+    got = [(t, abs(q)) for t, q, *_ in executions.get(x["id"], [])]
+    if abs(sum(q for _, q in got) - filled) > EPS:
+        raise Unknown(f"order {x['id']}: executions do not add up to {filled:g}")
+    return sorted(got)
+
+
+def ours(orders: list[dict], prefix: str, executions: dict | None = None) -> list[dict]:
     """The bot's orders and their legs once each, with ``live`` and ``end`` (None = still working)."""
     out, seen = [], set()
     for o in orders:
@@ -57,6 +70,8 @@ def ours(orders: list[dict], prefix: str) -> list[dict]:
                 continue
             seen.add(x["id"])
             live, filled = ts(x["submitted_at"]), num(x.get("filled_qty"))
+            if x.get("type") == "stop" and x.get("created_at"):   # Alpaca moves submitted_at to the moment a stop is touched
+                live = min(live, ts(x["created_at"]))
             if leg is not None:                               # inactive until the parent is complete
                 live = max(live, ts(o["filled_at"])) if o.get("filled_at") else None
             if filled > EPS and filled >= num(x.get("qty")) - EPS:
@@ -67,18 +82,16 @@ def ours(orders: list[dict], prefix: str) -> list[dict]:
                 end = next((ts(x[k]) for k in END if x.get(k)), None) or ts(x.get("updated_at"))
             is_exit = x.get("type") == "market" or str(x.get("client_order_id", "")).startswith(prefix + "-x-")
             out.append({"id": x["id"], "entry": leg is None and str(x["client_order_id"]).startswith(prefix + "-e-"), "exit": is_exit, "type": x.get("type"), "side": 1 if x.get("side") == "buy" else -1, "qty": num(x.get("qty")),
-                        "filled": filled, "group": None if leg is None else o["id"], "whole": num(o.get("filled_qty")), "fill_at": ts(x.get("filled_at") or x.get("updated_at")) if filled > EPS else None,
+                        "filled": filled, "group": None if leg is None else o["id"], "whole": num(o.get("filled_qty")), "fills": fills_of(x, filled, executions),
                         "live": live, "end": end})
     return out
 
 
-def positions(orders: list[dict], prefix: str, now: datetime, cuts=()) -> list[dict]:
-    """One row per position. The broker reports one time per order, so a partial fill is dated by the
-    order's completion or last update; the first fill can only have been earlier. ``submitted`` of the
-    entry is therefore the start whenever the entry was filled in parts and the time is unknown."""
-    rows = ours(orders, prefix)
+def positions(orders: list[dict], prefix: str, now: datetime, cuts=(), executions: dict | None = None) -> list[dict]:
+    """One row per position, from its first executed share. ``executions``: {order id: [(time, qty, ...)]}."""
+    rows = ours(orders, prefix, executions)
     other = {"entry": False}                               # ``cuts``: (time, signed qty) of our shares that others closed
-    fills = sorted([*((x["fill_at"], x["side"] * x["filled"], x) for x in rows if x["fill_at"]), *((t, q, other) for t, q in cuts)], key=lambda f: f[0])
+    fills = sorted([*((t, x["side"] * n, x) for x in rows for t, n in x["fills"]), *((t, q, other) for t, q in cuts)], key=lambda f: f[0])
     out, qty, start, inside, meant = [], 0.0, None, [], True
     for t, q, x in fills:
         if qty == 0:
@@ -95,7 +108,7 @@ def positions(orders: list[dict], prefix: str, now: datetime, cuts=()) -> list[d
 def size(x: dict, rows: list[dict], at: datetime) -> float:
     """A bracket's stop shrinks as its target fills, and the broker shows only the last size. At
     ``at`` it still covered what the target sold later, never more than the entry had bought."""
-    later = sum(y["filled"] for y in rows if x["group"] and y["group"] == x["group"] and y["type"] == "limit" and y["fill_at"] and y["fill_at"] > at)
+    later = sum(n for y in rows if x["group"] and y["group"] == x["group"] and y["type"] == "limit" for t, n in y["fills"] if t > at)
     return max(x["qty"], min(x["whole"], x["qty"] + later))
 
 
@@ -126,9 +139,9 @@ def measure(rows: list[dict], fills: list, start: datetime, end: datetime, meant
             "outside_session_s": round(overnight, 3), "flipped": flipped}
 
 
-def report(orders: list[dict], prefix: str, now: datetime, cuts=()) -> dict:
+def report(orders: list[dict], prefix: str, now: datetime, cuts=(), executions: dict | None = None) -> dict:
     try:
-        p = positions(orders, prefix, now, cuts)
+        p = positions(orders, prefix, now, cuts, executions)
     except (Unknown, KeyError, TypeError) as e:
         return {"status": "unknown", "error": f"{type(e).__name__}: {e}"[:200], "positions": []}
     worst = max((x["no_stop_s"] for x in p), default=0.0)

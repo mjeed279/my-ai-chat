@@ -1,0 +1,670 @@
+{
+ "what": "E2a: one share of SPY on Alpaca PAPER, 2026-12-23, by trading/bracket_probe.py",
+ "runs": {
+  "51358529938": {
+   "symbol": "SPY",
+   "started": "2026-12-23T14:39:40.838457+00:00",
+   "answers": {
+    "1_legs_after_fill": {
+     "target": "new",
+     "stop": "held",
+     "entry_filled_at": "2026-12-23T14:39:42.187150358Z",
+     "stop_submitted_at": "2026-12-23T14:39:41.54074756Z"
+    },
+    "2_moved_target": {
+     "status": "filled",
+     "seconds": 0.404083,
+     "stop_after": "canceled",
+     "stop_ended_at": "2026-12-23T14:39:42.862969352Z",
+     "exit_filled_at": "2026-12-23T14:39:42.861491556Z",
+     "states_seen": [
+      [
+       "filled",
+       "canceled"
+      ],
+      [
+       "new",
+       "held"
+      ]
+     ],
+     "position_after": null
+    },
+    "3_listing": {
+     "under_parent": true,
+     "on_its_own": false,
+     "client_id_kept": true
+    },
+    "5_resting_target": {
+     "target": "new",
+     "stop": "held"
+    },
+    "4_same_id_again": {
+     "status": 422,
+     "message": "client_order_id must be unique"
+    },
+    "6_cancel_one_leg": {
+     "stop": "canceled",
+     "target": "canceled"
+    }
+   },
+   "orders": [
+    {
+     "id": "f934ec87-d22e-4ea1-9d66-a429bb28731b",
+     "client_order_id": "myai-probe-20261223143940-e-1",
+     "type": "market",
+     "side": "buy",
+     "status": "filled",
+     "qty": "1",
+     "filled_qty": "1",
+     "filled_avg_price": "728.85",
+     "limit_price": null,
+     "stop_price": null,
+     "time_in_force": "gtc",
+     "order_class": "bracket",
+     "submitted_at": "2026-12-23T14:39:41.550588Z",
+     "filled_at": "2026-12-23T14:39:42.18715Z",
+     "canceled_at": null,
+     "replaced_at": null,
+     "replaced_by": null,
+     "replaces": null,
+     "legs": [
+      {
+       "id": "188184b5-83fd-4d7d-b4f0-498deab16e23",
+       "client_order_id": "myai-probe-20261223143940-x-1",
+       "type": "limit",
+       "side": "sell",
+       "status": "filled",
+       "qty": "1",
+       "filled_qty": "1",
+       "filled_avg_price": "728.83",
+       "limit_price": "721.56",
+       "stop_price": null,
+       "time_in_force": "gtc",
+       "order_class": "bracket",
+       "submitted_at": "2026-12-23T14:39:42.488488Z",
+       "filled_at": "2026-12-23T14:39:42.861492Z",
+       "canceled_at": null,
+       "replaced_at": null,
+       "replaced_by": null,
+       "replaces": "e2fea13f-c332-4641-a275-00fc1c11770c",
+       "legs": []
+      },
+      {
+       "id": "b2125b71-4fa8-45d7-a905-833373949940",
+       "client_order_id": "939612fa-b66f-402a-9100-0c2703f05739",
+       "type": "stop",
+       "side": "sell",
+       "status": "canceled",
+       "qty": "1",
+       "filled_qty": "0",
+       "filled_avg_price": null,
+       "limit_price": null,
+       "stop_price": "706.65",
+       "time_in_force": "gtc",
+       "order_class": "bracket",
+       "submitted_at": "2026-12-23T14:39:41.540748Z",
+       "filled_at": null,
+       "canceled_at": "2026-12-23T14:39:42.862969Z",
+       "replaced_at": null,
+       "replaced_by": null,
+       "replaces": null,
+       "legs": []
+      }
+     ]
+    },
+    {
+     "id": "d42e59ac-ab6a-46dc-999c-135490c8422e",
+     "client_order_id": "myai-probe-20261223143940-e-2",
+     "type": "market",
+     "side": "buy",
+     "status": "filled",
+     "qty": "1",
+     "filled_qty": "1",
+     "filled_avg_price": "728.82",
+     "limit_price": null,
+     "stop_price": null,
+     "time_in_force": "gtc",
+     "order_class": "bracket",
+     "submitted_at": "2026-12-23T14:39:44.248814Z",
+     "filled_at": "2026-12-23T14:39:44.519345Z",
+     "canceled_at": null,
+     "replaced_at": null,
+     "replaced_by": null,
+     "replaces": null,
+     "legs": [
+      {
+       "id": "386ac0e6-99f5-438c-a1c4-fa57c92a682d",
+       "client_order_id": "myai-probe-20261223143940-x-2",
+       "type": "limit",
+       "side": "sell",
+       "status": "canceled",
+       "qty": "1",
+       "filled_qty": "0",
+       "filled_avg_price": null,
+       "limit_price": "801.7",
+       "stop_price": null,
+       "time_in_force": "gtc",
+       "order_class": "bracket",
+       "submitted_at": "2026-12-23T14:39:44.614757Z",
+       "filled_at": null,
+       "canceled_at": "2026-12-23T14:39:47.766274Z",
+       "replaced_at": null,
+       "replaced_by": null,
+       "replaces": "37b14756-37dd-47de-9f3d-cb1454303cc5",
+       "legs": []
+      },
+      {
+       "id": "bb879a27-81ff-45fa-b2e9-5c34b2a7e639",
+       "client_order_id": "9b62db60-62dd-4abd-acd2-aacb7fec0014",
+       "type": "stop",
+       "side": "sell",
+       "status": "canceled",
+       "qty": "1",
+       "filled_qty": "0",
+       "filled_avg_price": null,
+       "limit_price": null,
+       "stop_price": "706.65",
+       "time_in_force": "gtc",
+       "order_class": "bracket",
+       "submitted_at": "2026-12-23T14:39:44.240627Z",
+       "filled_at": null,
+       "canceled_at": "2026-12-23T14:39:47.761963Z",
+       "replaced_at": null,
+       "replaced_by": null,
+       "replaces": null,
+       "legs": []
+      }
+     ]
+    },
+    {
+     "id": "881169f1-d16e-4ded-bffa-d0c285dc3894",
+     "client_order_id": "myai-probe-20261223143940-x-close1",
+     "type": "market",
+     "side": "sell",
+     "status": "filled",
+     "qty": "1",
+     "filled_qty": "1",
+     "filled_avg_price": "728.8",
+     "limit_price": null,
+     "stop_price": null,
+     "time_in_force": "day",
+     "order_class": "",
+     "submitted_at": "2026-12-23T14:39:50.946618392Z",
+     "filled_at": "2026-12-23T14:39:51.866459835Z",
+     "canceled_at": null,
+     "replaced_at": null,
+     "replaced_by": null,
+     "replaces": null,
+     "legs": []
+    }
+   ],
+   "exposure": {
+    "status": "ok",
+    "limit_s": 5.0,
+    "worst_no_stop_s": 4.104,
+    "breaches": [],
+    "positions": [
+     {
+      "start": "2026-12-23T14:39:42.187150+00:00",
+      "seconds": 0.674342,
+      "no_stop_s": 0.0,
+      "bare_s": 0.0,
+      "outside_session_s": 0.0,
+      "flipped": false
+     },
+     {
+      "start": "2026-12-23T14:39:44.519345+00:00",
+      "seconds": 7.347114,
+      "no_stop_s": 4.104,
+      "bare_s": 3.18,
+      "outside_session_s": 0.0,
+      "flipped": false
+     }
+    ]
+   },
+   "verdict": {
+    "supported": true,
+    "checks": {
+     "stop works after the entry": true,
+     "moved target closes the position": true,
+     "stop stays until the exit fills": true,
+     "stop ends by itself": true,
+     "our id can be found": true,
+     "a resting target leaves the stop": true,
+     "same id is refused": true
+    }
+   }
+  },
+  "51364855687": {
+   "symbol": "SPY",
+   "started": "2026-12-23T15:09:34.541654+00:00",
+   "answers": {
+    "1_legs_after_fill": {
+     "target": "new",
+     "stop": "held",
+     "entry_filled_at": "2026-12-23T15:09:35.835258311Z",
+     "stop_submitted_at": "2026-12-23T15:09:34.897347719Z"
+    },
+    "2_moved_target": {
+     "status": "filled",
+     "seconds": 0.874674,
+     "stop_after": "canceled",
+     "stop_ended_at": "2026-12-23T15:09:36.929475358Z",
+     "exit_filled_at": "2026-12-23T15:09:36.927838131Z",
+     "states_seen": [
+      [
+       "filled",
+       "canceled"
+      ],
+      [
+       "new",
+       "held"
+      ]
+     ],
+     "position_after": null
+    },
+    "3_listing": {
+     "under_parent": true,
+     "on_its_own": false,
+     "client_id_kept": true
+    },
+    "5_resting_target": {
+     "target": "new",
+     "stop": "held"
+    },
+    "4_same_id_again": {
+     "status": 422,
+     "message": "client_order_id must be unique"
+    },
+    "6_cancel_one_leg": {
+     "stop": "canceled",
+     "target": "canceled"
+    },
+    "7_stop_touched": {
+     "listed_before": "held",
+     "stop_price": "730.21",
+     "stop": "filled",
+     "filled_at": "2026-12-23T15:10:15.73714578Z",
+     "fill_price": "730.18",
+     "target_after": "canceled",
+     "position_after": null
+    },
+    "8_lost_answer": {
+     "broker_said": [
+      200
+     ],
+     "found": "filled",
+     "orders_with_this_id": 1,
+     "position": 1.0
+    }
+   },
+   "orders": [
+    {
+     "id": "e172126a-d7a9-4d12-b065-679ee2638147",
+     "client_order_id": "myai-probe-20261223150934-e-1",
+     "type": "market",
+     "side": "buy",
+     "status": "filled",
+     "qty": "1",
+     "filled_qty": "1",
+     "filled_avg_price": "730.1",
+     "limit_price": null,
+     "stop_price": null,
+     "time_in_force": "gtc",
+     "order_class": "bracket",
+     "submitted_at": "2026-12-23T15:09:34.901406Z",
+     "filled_at": "2026-12-23T15:09:35.835258Z",
+     "canceled_at": null,
+     "replaced_at": null,
+     "replaced_by": null,
+     "replaces": null,
+     "legs": [
+      {
+       "id": "f37a2a36-5b78-4184-bf34-02371780f379",
+       "client_order_id": "myai-probe-20261223150934-x-1",
+       "type": "limit",
+       "side": "sell",
+       "status": "filled",
+       "qty": "1",
+       "filled_qty": "1",
+       "filled_avg_price": "730.08",
+       "limit_price": "722.8",
+       "stop_price": null,
+       "time_in_force": "gtc",
+       "order_class": "bracket",
+       "submitted_at": "2026-12-23T15:09:36.082892Z",
+       "filled_at": "2026-12-23T15:09:36.927838Z",
+       "canceled_at": null,
+       "replaced_at": null,
+       "replaced_by": null,
+       "replaces": "2bb9b02e-dc65-4294-b62b-995ca9b336e2",
+       "legs": []
+      },
+      {
+       "id": "80c772c3-eca7-46be-9444-97a3a39e9a2e",
+       "client_order_id": "e6829612-893a-4c71-9f92-8c44a30ff16c",
+       "type": "stop",
+       "side": "sell",
+       "status": "canceled",
+       "qty": "1",
+       "filled_qty": "0",
+       "filled_avg_price": null,
+       "limit_price": null,
+       "stop_price": "708.45",
+       "time_in_force": "gtc",
+       "order_class": "bracket",
+       "submitted_at": "2026-12-23T15:09:34.897348Z",
+       "filled_at": null,
+       "canceled_at": "2026-12-23T15:09:36.929475Z",
+       "replaced_at": null,
+       "replaced_by": null,
+       "replaces": null,
+       "legs": []
+      }
+     ]
+    },
+    {
+     "id": "3cfc0f1e-8d52-455c-bc6b-183dc603a434",
+     "client_order_id": "myai-probe-20261223150934-e-2",
+     "type": "market",
+     "side": "buy",
+     "status": "filled",
+     "qty": "1",
+     "filled_qty": "1",
+     "filled_avg_price": "730.07",
+     "limit_price": null,
+     "stop_price": null,
+     "time_in_force": "gtc",
+     "order_class": "bracket",
+     "submitted_at": "2026-12-23T15:09:38.384849Z",
+     "filled_at": "2026-12-23T15:09:38.940671Z",
+     "canceled_at": null,
+     "replaced_at": null,
+     "replaced_by": null,
+     "replaces": null,
+     "legs": [
+      {
+       "id": "79941fc4-ec35-4ef9-a953-7cb483d1aaa3",
+       "client_order_id": "myai-probe-20261223150934-x-2",
+       "type": "limit",
+       "side": "sell",
+       "status": "canceled",
+       "qty": "1",
+       "filled_qty": "0",
+       "filled_avg_price": null,
+       "limit_price": "803.08",
+       "stop_price": null,
+       "time_in_force": "gtc",
+       "order_class": "bracket",
+       "submitted_at": "2026-12-23T15:09:39.026915Z",
+       "filled_at": null,
+       "canceled_at": "2026-12-23T15:09:42.11884Z",
+       "replaced_at": null,
+       "replaced_by": null,
+       "replaces": "c5d8a09f-da99-4bbe-80ac-2d0dc791ee11",
+       "legs": []
+      },
+      {
+       "id": "425c8090-fb09-458a-bea2-5a20026ed650",
+       "client_order_id": "812c6f3e-6e4c-4b9e-a5db-984521b4017f",
+       "type": "stop",
+       "side": "sell",
+       "status": "canceled",
+       "qty": "1",
+       "filled_qty": "0",
+       "filled_avg_price": null,
+       "limit_price": null,
+       "stop_price": "708.45",
+       "time_in_force": "gtc",
+       "order_class": "bracket",
+       "submitted_at": "2026-12-23T15:09:38.377614Z",
+       "filled_at": null,
+       "canceled_at": "2026-12-23T15:09:42.116149Z",
+       "replaced_at": null,
+       "replaced_by": null,
+       "replaces": null,
+       "legs": []
+      }
+     ]
+    },
+    {
+     "id": "fcf573e3-545b-48f1-9851-2f9742ec989a",
+     "client_order_id": "myai-probe-20261223150934-x-close1",
+     "type": "market",
+     "side": "sell",
+     "status": "filled",
+     "qty": "1",
+     "filled_qty": "1",
+     "filled_avg_price": "730.25",
+     "limit_price": null,
+     "stop_price": null,
+     "time_in_force": "day",
+     "order_class": "",
+     "submitted_at": "2026-12-23T15:09:45.332212Z",
+     "filled_at": "2026-12-23T15:09:46.023974Z",
+     "canceled_at": null,
+     "replaced_at": null,
+     "replaced_by": null,
+     "replaces": null,
+     "legs": []
+    },
+    {
+     "id": "578214d5-4ece-4f1b-866d-7e3d1a3942b7",
+     "client_order_id": "myai-probe-20261223150934-e-3",
+     "type": "market",
+     "side": "buy",
+     "status": "filled",
+     "qty": "1",
+     "filled_qty": "1",
+     "filled_avg_price": "730.33",
+     "limit_price": null,
+     "stop_price": null,
+     "time_in_force": "gtc",
+     "order_class": "bracket",
+     "submitted_at": "2026-12-23T15:09:47.343107Z",
+     "filled_at": "2026-12-23T15:09:48.048821Z",
+     "canceled_at": null,
+     "replaced_at": null,
+     "replaced_by": null,
+     "replaces": null,
+     "legs": [
+      {
+       "id": "6db8fd4b-aeb9-436a-b500-b38d35551d50",
+       "client_order_id": "3ced0287-5888-4a5c-9b5a-0ddbadbd5432",
+       "type": "limit",
+       "side": "sell",
+       "status": "canceled",
+       "qty": "1",
+       "filled_qty": "0",
+       "filled_avg_price": null,
+       "limit_price": "876.43",
+       "stop_price": null,
+       "time_in_force": "gtc",
+       "order_class": "bracket",
+       "submitted_at": "2026-12-23T15:09:48.069072Z",
+       "filled_at": null,
+       "canceled_at": "2026-12-23T15:10:14.85413Z",
+       "replaced_at": null,
+       "replaced_by": null,
+       "replaces": null,
+       "legs": []
+      },
+      {
+       "id": "a64dabbb-40e3-473a-86b9-e2d46e84e215",
+       "client_order_id": "22fdaf4b-64fd-4e30-bc2a-59a2de1c98a4",
+       "type": "stop",
+       "side": "sell",
+       "status": "filled",
+       "qty": "1",
+       "filled_qty": "1",
+       "filled_avg_price": "730.18",
+       "limit_price": null,
+       "stop_price": "730.21",
+       "time_in_force": "gtc",
+       "order_class": "bracket",
+       "submitted_at": "2026-12-23T15:10:14.870624Z",
+       "filled_at": "2026-12-23T15:10:15.737146Z",
+       "canceled_at": null,
+       "replaced_at": null,
+       "replaced_by": null,
+       "replaces": null,
+       "legs": []
+      }
+     ]
+    },
+    {
+     "id": "8971063d-6e97-47f5-ae36-41caec04952f",
+     "client_order_id": "myai-probe-20261223150934-e-4",
+     "type": "market",
+     "side": "buy",
+     "status": "filled",
+     "qty": "1",
+     "filled_qty": "1",
+     "filled_avg_price": "730.23",
+     "limit_price": null,
+     "stop_price": null,
+     "time_in_force": "gtc",
+     "order_class": "bracket",
+     "submitted_at": "2026-12-23T15:10:18.295877Z",
+     "filled_at": "2026-12-23T15:10:18.829388Z",
+     "canceled_at": null,
+     "replaced_at": null,
+     "replaced_by": null,
+     "replaces": null,
+     "legs": [
+      {
+       "id": "291ee3a9-f067-42c9-aabf-8a930c72dcdf",
+       "client_order_id": "51905553-7a75-422a-8029-79a01be3aff9",
+       "type": "limit",
+       "side": "sell",
+       "status": "canceled",
+       "qty": "1",
+       "filled_qty": "0",
+       "filled_avg_price": null,
+       "limit_price": "876.42",
+       "stop_price": null,
+       "time_in_force": "gtc",
+       "order_class": "bracket",
+       "submitted_at": "2026-12-23T15:10:18.845464Z",
+       "filled_at": null,
+       "canceled_at": "2026-12-23T15:10:19.949603Z",
+       "replaced_at": null,
+       "replaced_by": null,
+       "replaces": null,
+       "legs": []
+      },
+      {
+       "id": "2df582ac-c3d0-41b3-88f4-9d29a07e40f6",
+       "client_order_id": "77e588af-200d-437d-b79a-3179ee60ba13",
+       "type": "stop",
+       "side": "sell",
+       "status": "canceled",
+       "qty": "1",
+       "filled_qty": "0",
+       "filled_avg_price": null,
+       "limit_price": null,
+       "stop_price": "708.44",
+       "time_in_force": "gtc",
+       "order_class": "bracket",
+       "submitted_at": "2026-12-23T15:10:18.276041Z",
+       "filled_at": null,
+       "canceled_at": "2026-12-23T15:10:19.942819Z",
+       "replaced_at": null,
+       "replaced_by": null,
+       "replaces": null,
+       "legs": []
+      }
+     ]
+    },
+    {
+     "id": "c78fde76-0d8d-4511-afb8-476a570b9c1c",
+     "client_order_id": "myai-probe-20261223150934-x-close2",
+     "type": "market",
+     "side": "sell",
+     "status": "filled",
+     "qty": "1",
+     "filled_qty": "1",
+     "filled_avg_price": "730.22",
+     "limit_price": null,
+     "stop_price": null,
+     "time_in_force": "day",
+     "order_class": "",
+     "submitted_at": "2026-12-23T15:10:21.197362662Z",
+     "filled_at": "2026-12-23T15:10:21.932436338Z",
+     "canceled_at": null,
+     "replaced_at": null,
+     "replaced_by": null,
+     "replaces": null,
+     "legs": []
+    }
+   ],
+   "exposure": {
+    "status": "breach",
+    "limit_s": 5.0,
+    "worst_no_stop_s": 26.822,
+    "breaches": [
+     "2026-12-23T15:09:48.048821+00:00"
+    ],
+    "positions": [
+     {
+      "start": "2026-12-23T15:09:35.835258+00:00",
+      "end": "2026-12-23T15:09:36.927838+00:00",
+      "seconds": 1.09258,
+      "no_stop_s": 0.0,
+      "bare_s": 0.0,
+      "outside_session_s": 0.0,
+      "flipped": false
+     },
+     {
+      "start": "2026-12-23T15:09:38.940671+00:00",
+      "end": "2026-12-23T15:09:46.023974+00:00",
+      "seconds": 7.083303,
+      "no_stop_s": 3.908,
+      "bare_s": 3.213,
+      "outside_session_s": 0.0,
+      "flipped": false
+     },
+     {
+      "start": "2026-12-23T15:09:48.048821+00:00",
+      "end": "2026-12-23T15:10:15.737146+00:00",
+      "seconds": 27.688325,
+      "no_stop_s": 26.822,
+      "bare_s": 26.822,
+      "outside_session_s": 0.0,
+      "flipped": false
+     },
+     {
+      "start": "2026-12-23T15:10:18.829388+00:00",
+      "end": "2026-12-23T15:10:21.932436+00:00",
+      "seconds": 3.103048,
+      "no_stop_s": 1.99,
+      "bare_s": 1.255,
+      "outside_session_s": 0.0,
+      "flipped": false
+     }
+    ]
+   },
+   "verdict": {
+    "supported": true,
+    "checks": {
+     "stop works after the entry": true,
+     "moved target closes the position": true,
+     "stop stays until the exit fills": true,
+     "stop ends by itself": true,
+     "our id can be found": true,
+     "a resting target leaves the stop": true,
+     "a held stop sells when touched": true,
+     "a lost answer leaves one order": true,
+     "same id is refused": true
+    }
+   }
+  }
+ },
+ "correction": "The second run reports an exposure breach of 26.822 s. It was a fault of the measurement: Alpaca set the touched stop's submitted_at to the moment of the touch. created_at shows the stop was there all along (order a64dabbb, created 15:09:47.32, entry filled 15:09:48.05). Fixed in exposure.py, with this record as a test.",
+ "not_proven": [
+  "what Alpaca does when target and stop are hit at the same instant",
+  "partial fills: one share cannot fill in parts",
+  "behaviour on a halted stock",
+  "paper fills are simulated by Alpaca, not a real market"
+ ]
+}

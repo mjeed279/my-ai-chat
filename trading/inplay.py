@@ -7,7 +7,9 @@ Registration: trading/prereg/stocks-in-play.draft.json. Times are seconds after 
 - ``simulate`` works on SIP trades and quotes. A touch of the trigger is not a fill: shares come
   only from the displayed ask, at or under the limit after slippage, and only part of it.
 - Missing fees, quotes, history or arrival times stop the run (``MissingData``); nothing is assumed.
-- The stop does not exist for the first ``PROTECT`` seconds after a fill. Losses may exceed the
+- Halts are inferred from the tape inside ``simulate``; an official list is added to them, never
+  used instead. Shares caught overnight are sold against the next session's displayed bids.
+- Each partial fill has its own stop, ``PROTECT`` seconds after that fill. Losses may exceed the
   planned risk; they are measured, never clipped.
 - Doubled costs keep the same fills and debit the extra cost afterwards, so the spread is not
   counted twice and no buy is ever booked above its limit.
@@ -31,6 +33,9 @@ REACT = 1.0              # seconds from a trigger to the order reaching the book
 TAKE = 0.10              # share of the displayed size we may take (assumed; 5, 25 and 50 % are reported)
 REFILL = 60.0            # seconds before size we took at a price may be counted again at that price
 SLIP = 1e-4              # one basis point a side
+MAX_QUOTE_AGE = 5.0      # an older quote fills nothing (assumed)
+NEXT_DAY = 86400.0       # added to the times of forced sales in the next session
+WORTHLESS = "worthless"  # next session: the stock no longer trades and is written off
 HALT_GAP = 290.0         # no valid trade for this long in such an active stock: treated as a halt
 FEATURES = ("relative_volume", "trade_imbalance", "candle_strength", "acceleration", "spread_cost")
 SIGNS = (1, 1, 1, 1, -1)
@@ -116,7 +121,7 @@ class Order:
 
 def opening(k: Tape) -> dict | None:
     """The first five minutes from the rows known at the decision."""
-    m = k.t < WINDOW
+    m = (k.t >= 0) & (k.t < WINDOW)                             # nothing from before the bell
     t, p, s = k.t[m], k.p[m], k.s[m]
     if not len(p):
         return None
@@ -181,34 +186,42 @@ def after_halt(t: float, halts) -> float:
     return t
 
 
-def take(side: int, start: float, end: float, qty: int, k: Tape, halts=(), limit: float = math.inf, share: float = TAKE) -> list[tuple[float, int, float, float]]:
+def take(side: int, start: float, end: float, qty: int, k: Tape, halts=(), limit: float = math.inf, share: float = TAKE,
+         lots=None, max_age: float = MAX_QUOTE_AGE) -> list[tuple[float, int, float, float]]:
     """[(time, shares, price, half spread)] against the displayed size from ``start`` to ``end``.
 
     What we took at a price stays taken for ``REFILL`` seconds: neither a repeated quote nor a
-    price that flickers away and back gives the same shares twice."""
+    price that flickers away and back gives the same shares twice. A quote older than ``max_age``
+    or from before a halt fills nothing: we wait for the next one.
+    ``lots``: [(time, shares)] when parts of ``qty`` may only trade from a later moment."""
     if not 0 < share <= 1:
         raise ValueError("share of the displayed size")
-    fills, left = [], qty
+    due = sorted((max(start, t), n) for t, n in (lots or [(start, qty)]))
+    if sum(n for _, n in due) != qty:
+        raise ValueError("the lots do not add up to the order")
+    fills, sold = [], 0
     used: dict[float, list[tuple[float, int]]] = {}
     px, sz = (k.ask, k.as_) if side > 0 else (k.bid, k.bs)
-    i = max(int(np.searchsorted(k.qt, start, "right")) - 1, 0)
-    while left > 0 and i < len(k.qt) and k.qt[i] < end:
-        t = after_halt(max(start, float(k.qt[i])), halts)
-        resumed = max((b for _, b in halts if b <= t), default=-math.inf)
+    i, e = int(np.searchsorted(k.qt, start, "right")), 0
+    while sold < qty:                                           # each new quote, and each moment a lot is released
+        t = min(float(k.qt[i]) if i < len(k.qt) else math.inf, due[e][0] if e < len(due) else math.inf)
         if t >= end:
             break
-        if k.qt[i] < resumed:                                   # the quote from before a halt is dead
-            start, i = t, max(i + 1, int(np.searchsorted(k.qt, resumed, "left")))
+        while e < len(due) and due[e][0] <= t:
+            e += 1
+        while i < len(k.qt) and k.qt[i] <= t:
+            i += 1
+        j = i - 1                                               # the newest quote at that moment
+        if j < 0 or any(a <= t < b for a, b in halts) or t - k.qt[j] > max_age or k.qt[j] < max((b for _, b in halts if b <= t), default=-math.inf):
             continue
-        p, price = float(px[i]), float(px[i]) * (1 + side * SLIP)
-        if k.bid[i] > 0 and k.ask[i] > k.bid[i] and (side < 0 or price <= limit):
+        p, price = float(px[j]), float(px[j]) * (1 + side * SLIP)
+        if k.bid[j] > 0 and k.ask[j] > k.bid[j] and (side < 0 or price <= limit):
             gone = sum(n for u, n in used.get(p, ()) if u > t - REFILL)
-            n = min(left, int(share * sz[i] + 1e-9) - gone)
+            n = min(sum(n for _, n in due[:e]) - sold, int(share * sz[j] + 1e-9) - gone)
             if n > 0:
-                fills.append((t, n, price, float(k.ask[i] - k.bid[i]) / 2))
+                fills.append((t, n, price, float(k.ask[j] - k.bid[j]) / 2))
                 used.setdefault(p, []).append((t, n))
-                left -= n
-        i += 1
+                sold += n
     return fills
 
 
@@ -269,22 +282,26 @@ def unprotected(buys, k: Tape, halts=()) -> float:
     return worst
 
 
-def simulate(o: Order, k: Tape, fee, halts=(), close: float = CLOSE, next_open: float | None = None, share: float = TAKE, react: float = REACT) -> Result:
+def simulate(o: Order, k: Tape, fee, halts=(), close: float = CLOSE, next_day: "Tape | str | None" = None, share: float = TAKE, react: float = REACT,
+             infer: bool = True, max_age: float = MAX_QUOTE_AGE) -> Result:
     """One order on the full SIP tape of its session.
 
-    ``fee``: the session's function from ``Fees.on``; it has no default. ``next_open``: first bid
-    of the next session. No position is *meant* to cross sessions; a halt can force it. That
-    trade keeps its real loss, is marked ``forced_overnight``, and its value is money the next
-    session cannot use (``carried``)."""
+    ``fee``: the session's function from ``Fees.on``; it has no default. ``halts``: the official
+    list; silences of the tape are always added (``infer=False`` is for hand-worked tests only).
+    ``next_day``: the next session's tape. No position is *meant* to cross sessions; a halt can
+    force it. That trade is sold against the bids displayed after the next open, keeps its real
+    loss, is marked ``forced_overnight``, and its value is money the next session cannot use
+    (``carried``)."""
     if fee is None:
         raise MissingData("no fees for this session")
     if not len(k.t) or not len(k.qt):
         raise MissingData(f"{o.symbol}: no SIP trades or quotes for the session")
     cancel, flat = close - 1800, close - 300
+    halts = sorted([*halts, *(infer_halts(k.t, end=close) if infer else ())])
     hit = first_trade(k, o.sent, cancel, lambda p: p >= o.trigger, halts)
     if hit is None:
         return Result(o.symbol, "not_triggered")
-    buys = take(1, hit + react, cancel, o.qty, k, halts, o.limit, share)
+    buys = take(1, hit + react, cancel, o.qty, k, halts, o.limit, share, max_age=max_age)
     if not buys:
         return Result(o.symbol, "not_filled")
     t0, first = buys[0][0], buys[0][2]
@@ -293,19 +310,25 @@ def simulate(o: Order, k: Tape, fee, halts=(), close: float = CLOSE, next_open: 
     ts = first_trade(Tape(k.t[m], k.p[m], k.s[m], *(np.zeros(0),) * 5), live, flat, lambda p: p <= stop, halts)
     if ts is not None:                                          # the rest of the buy dies with the stop
         buys = [b for b in buys if b[0] < ts + react]           # our cancel needs the same time to arrive
-        start = max(ts + react, buys[-1][0] + PROTECT)
+        start = ts + react                                      # each lot also waits for its own stop
     else:
         start = flat
     qty = sum(b[1] for b in buys)
-    sells = take(-1, start, close, qty, k, halts, share=share)
+    sells = take(-1, start, close, qty, k, halts, share=share, lots=[(t + PROTECT, n) for t, n, *_ in buys], max_age=max_age)
     left, reason, carried = qty - sum(b[1] for b in sells), "close" if ts is None else "stop", 0.0
     if left:
-        if next_open is None or not (math.isfinite(next_open) and next_open >= 0):
-            raise MissingData(f"{o.symbol}: {left} shares could not be sold and the next session's first bid is unknown")
-        half = sells[-1][3] if sells else buys[-1][3]
-        last = k.p[k.t < close]
-        carried = left * float(last[-1])
-        sells.append((close, left, next_open * (1 - SLIP), half))
+        if next_day is None:
+            raise MissingData(f"{o.symbol}: {left} shares could not be sold and the next session is unknown")
+        carried = left * float(k.p[k.t < close][-1])
+        if isinstance(next_day, str):
+            if next_day != WORTHLESS:
+                raise MissingData(f"{o.symbol}: unknown next session {next_day!r}")
+            late = [(0.0, left, 0.0, 0.0)]
+        else:
+            late = take(-1, react, CLOSE, left, next_day, infer_halts(next_day.t) if infer else (), share=share, max_age=max_age)
+        if sum(n for _, n, *_ in late) < left:
+            raise MissingData(f"{o.symbol}: the next session's bids do not cover {left} shares")
+        sells += [(NEXT_DAY + t, n, p, h) for t, n, p, h in late]
         reason = "forced_overnight"
     fees = sum(fee(n, p) for _, n, p, _ in sells)
     if not (math.isfinite(fees) and fees >= 0):

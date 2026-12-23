@@ -1,0 +1,1037 @@
+{
+ "note": "Invented prices only. It tests the machine, not the market.",
+ "null": {
+  "kind": "null",
+  "worlds": 300,
+  "worlds_with_a_rejection": 5,
+  "rate": 0.016666666666666666,
+  "worlds_with_a_rejection_after_costs": 6,
+  "single_tests_below_5pct": {
+   "B": 0.0333,
+   "B:acceleration": 0.0067,
+   "B:candle_strength": 0.0,
+   "B:logistic": 0.0367,
+   "B:relative_volume": 0.0,
+   "B:ridge": 0.0267,
+   "B:spread_cost": 0.0,
+   "B:trade_imbalance": 0.0067,
+   "C": 0.03,
+   "C:acceleration": 0.0067,
+   "C:candle_strength": 0.0,
+   "C:logistic": 0.03,
+   "C:relative_volume": 0.0,
+   "C:ridge": 0.01,
+   "C:spread_cost": 0.0,
+   "C:trade_imbalance": 0.0133
+  },
+  "rejections": {
+   "B:logistic": 2,
+   "B:ridge": 1,
+   "C": 1,
+   "C:logistic": 1,
+   "C:trade_imbalance": 1
+  },
+  "trades": 655803,
+  "partial_fills": 0.013,
+  "forced_overnight": 3536,
+  "gross_bps_B": {
+   "mean": -0.087,
+   "standard_error": 0.265
+  },
+  "net_bps_B": -5.856,
+  "gross_bps_C": {
+   "mean": 0.027,
+   "standard_error": 0.254
+  },
+  "net_bps_C": -5.73,
+  "unprotected_r": {
+   "p50": 0.08,
+   "p95": 0.32,
+   "p99": 0.35,
+   "max": 24.46
+  },
+  "loss_r": {
+   "p50": 1.44,
+   "p95": 3.44,
+   "p99": 6.29,
+   "max": 49.28
+  },
+  "sessions": 160,
+  "train": 60,
+  "stocks": 40,
+  "share_of_displayed": 0.1,
+  "reaction_s": 1.0
+ },
+ "skill": {
+  "kind": "skill",
+  "worlds": 24,
+  "worlds_with_a_rejection": 20,
+  "rate": 0.8333333333333334,
+  "worlds_with_a_rejection_after_costs": 13,
+  "single_tests_below_5pct": {
+   "B": 1.0,
+   "B:acceleration": 0.0,
+   "B:candle_strength": 0.125,
+   "B:logistic": 0.1667,
+   "B:relative_volume": 0.0,
+   "B:ridge": 0.125,
+   "B:spread_cost": 0.0,
+   "B:trade_imbalance": 0.0417,
+   "C": 0.875,
+   "C:acceleration": 0.0,
+   "C:candle_strength": 0.0417,
+   "C:logistic": 0.0833,
+   "C:relative_volume": 0.0,
+   "C:ridge": 0.0417,
+   "C:spread_cost": 0.0,
+   "C:trade_imbalance": 0.0417
+  },
+  "rejections": {
+   "B": 15,
+   "B:ridge": 1,
+   "C": 14
+  },
+  "trades": 53561,
+  "partial_fills": 0.015,
+  "forced_overnight": 392,
+  "gross_bps_B": {
+   "mean": 23.922,
+   "standard_error": 1.196
+  },
+  "net_bps_B": 18.173,
+  "gross_bps_C": {
+   "mean": 21.527,
+   "standard_error": 1.451
+  },
+  "net_bps_C": 15.8,
+  "unprotected_r": {
+   "p50": 0.07,
+   "p95": 0.32,
+   "p99": 0.35,
+   "max": 2.19
+  },
+  "loss_r": {
+   "p50": 1.41,
+   "p95": 3.39,
+   "p99": 6.3,
+   "max": 27.56
+  },
+  "sessions": 160,
+  "train": 60,
+  "stocks": 40,
+  "share_of_displayed": 0.1,
+  "reaction_s": 1.0
+ },
+ "grid": [
+  {
+   "kind": "null",
+   "worlds": 6,
+   "worlds_with_a_rejection": 0,
+   "rate": 0.0,
+   "worlds_with_a_rejection_after_costs": 0,
+   "single_tests_below_5pct": {
+    "B": 0.0,
+    "B:acceleration": 0.0,
+    "B:candle_strength": 0.0,
+    "B:logistic": 0.0,
+    "B:relative_volume": 0.0,
+    "B:ridge": 0.0,
+    "B:spread_cost": 0.0,
+    "B:trade_imbalance": 0.0,
+    "C": 0.0,
+    "C:acceleration": 0.0,
+    "C:candle_strength": 0.0,
+    "C:logistic": 0.0,
+    "C:relative_volume": 0.0,
+    "C:ridge": 0.0,
+    "C:spread_cost": 0.0,
+    "C:trade_imbalance": 0.0
+   },
+   "rejections": {},
+   "trades": 13225,
+   "partial_fills": 0.053,
+   "forced_overnight": 151,
+   "gross_bps_B": {
+    "mean": -1.934,
+    "standard_error": 0.504
+   },
+   "net_bps_B": -7.647,
+   "gross_bps_C": {
+    "mean": -2.965,
+    "standard_error": 1.267
+   },
+   "net_bps_C": -8.632,
+   "unprotected_r": {
+    "p50": 0.1,
+    "p95": 0.3,
+    "p99": 0.35,
+    "max": 1.08
+   },
+   "loss_r": {
+    "p50": 1.42,
+    "p95": 3.42,
+    "p99": 6.53,
+    "max": 43.22
+   },
+   "sessions": 160,
+   "train": 60,
+   "stocks": 40,
+   "share_of_displayed": 0.05,
+   "reaction_s": 0.25
+  },
+  {
+   "kind": "null",
+   "worlds": 6,
+   "worlds_with_a_rejection": 0,
+   "rate": 0.0,
+   "worlds_with_a_rejection_after_costs": 0,
+   "single_tests_below_5pct": {
+    "B": 0.0,
+    "B:acceleration": 0.0,
+    "B:candle_strength": 0.0,
+    "B:logistic": 0.1667,
+    "B:relative_volume": 0.0,
+    "B:ridge": 0.0,
+    "B:spread_cost": 0.0,
+    "B:trade_imbalance": 0.0,
+    "C": 0.0,
+    "C:acceleration": 0.0,
+    "C:candle_strength": 0.0,
+    "C:logistic": 0.0,
+    "C:relative_volume": 0.0,
+    "C:ridge": 0.0,
+    "C:spread_cost": 0.0,
+    "C:trade_imbalance": 0.0
+   },
+   "rejections": {},
+   "trades": 13225,
+   "partial_fills": 0.053,
+   "forced_overnight": 151,
+   "gross_bps_B": {
+    "mean": -1.939,
+    "standard_error": 0.496
+   },
+   "net_bps_B": -7.653,
+   "gross_bps_C": {
+    "mean": -2.976,
+    "standard_error": 1.276
+   },
+   "net_bps_C": -8.643,
+   "unprotected_r": {
+    "p50": 0.1,
+    "p95": 0.3,
+    "p99": 0.35,
+    "max": 1.57
+   },
+   "loss_r": {
+    "p50": 1.42,
+    "p95": 3.42,
+    "p99": 6.53,
+    "max": 43.22
+   },
+   "sessions": 160,
+   "train": 60,
+   "stocks": 40,
+   "share_of_displayed": 0.05,
+   "reaction_s": 1
+  },
+  {
+   "kind": "null",
+   "worlds": 6,
+   "worlds_with_a_rejection": 0,
+   "rate": 0.0,
+   "worlds_with_a_rejection_after_costs": 0,
+   "single_tests_below_5pct": {
+    "B": 0.0,
+    "B:acceleration": 0.0,
+    "B:candle_strength": 0.0,
+    "B:logistic": 0.0,
+    "B:relative_volume": 0.0,
+    "B:ridge": 0.0,
+    "B:spread_cost": 0.0,
+    "B:trade_imbalance": 0.0,
+    "C": 0.0,
+    "C:acceleration": 0.0,
+    "C:candle_strength": 0.0,
+    "C:logistic": 0.0,
+    "C:relative_volume": 0.0,
+    "C:ridge": 0.0,
+    "C:spread_cost": 0.0,
+    "C:trade_imbalance": 0.0
+   },
+   "rejections": {},
+   "trades": 13222,
+   "partial_fills": 0.052,
+   "forced_overnight": 151,
+   "gross_bps_B": {
+    "mean": -1.782,
+    "standard_error": 0.723
+   },
+   "net_bps_B": -7.499,
+   "gross_bps_C": {
+    "mean": -3.052,
+    "standard_error": 1.306
+   },
+   "net_bps_C": -8.721,
+   "unprotected_r": {
+    "p50": 0.1,
+    "p95": 0.31,
+    "p99": 0.35,
+    "max": 1.33
+   },
+   "loss_r": {
+    "p50": 1.42,
+    "p95": 3.45,
+    "p99": 6.57,
+    "max": 43.22
+   },
+   "sessions": 160,
+   "train": 60,
+   "stocks": 40,
+   "share_of_displayed": 0.05,
+   "reaction_s": 5
+  },
+  {
+   "kind": "null",
+   "worlds": 6,
+   "worlds_with_a_rejection": 1,
+   "rate": 0.16666666666666666,
+   "worlds_with_a_rejection_after_costs": 0,
+   "single_tests_below_5pct": {
+    "B": 0.0,
+    "B:acceleration": 0.0,
+    "B:candle_strength": 0.0,
+    "B:logistic": 0.0,
+    "B:relative_volume": 0.0,
+    "B:ridge": 0.0,
+    "B:spread_cost": 0.0,
+    "B:trade_imbalance": 0.0,
+    "C": 0.0,
+    "C:acceleration": 0.0,
+    "C:candle_strength": 0.0,
+    "C:logistic": 0.0,
+    "C:relative_volume": 0.0,
+    "C:ridge": 0.1667,
+    "C:spread_cost": 0.0,
+    "C:trade_imbalance": 0.0
+   },
+   "rejections": {
+    "C:ridge": 1
+   },
+   "trades": 13151,
+   "partial_fills": 0.046,
+   "forced_overnight": 150,
+   "gross_bps_B": {
+    "mean": -1.401,
+    "standard_error": 1.02
+   },
+   "net_bps_B": -7.131,
+   "gross_bps_C": {
+    "mean": -3.114,
+    "standard_error": 1.488
+   },
+   "net_bps_C": -8.792,
+   "unprotected_r": {
+    "p50": 0.17,
+    "p95": 0.33,
+    "p99": 0.35,
+    "max": 1.54
+   },
+   "loss_r": {
+    "p50": 1.45,
+    "p95": 4.06,
+    "p99": 7.66,
+    "max": 43.14
+   },
+   "sessions": 160,
+   "train": 60,
+   "stocks": 40,
+   "share_of_displayed": 0.05,
+   "reaction_s": 10
+  },
+  {
+   "kind": "null",
+   "worlds": 6,
+   "worlds_with_a_rejection": 0,
+   "rate": 0.0,
+   "worlds_with_a_rejection_after_costs": 0,
+   "single_tests_below_5pct": {
+    "B": 0.0,
+    "B:acceleration": 0.0,
+    "B:candle_strength": 0.0,
+    "B:logistic": 0.0,
+    "B:relative_volume": 0.0,
+    "B:ridge": 0.0,
+    "B:spread_cost": 0.0,
+    "B:trade_imbalance": 0.0,
+    "C": 0.0,
+    "C:acceleration": 0.0,
+    "C:candle_strength": 0.0,
+    "C:logistic": 0.0,
+    "C:relative_volume": 0.0,
+    "C:ridge": 0.0,
+    "C:spread_cost": 0.0,
+    "C:trade_imbalance": 0.0
+   },
+   "rejections": {},
+   "trades": 13225,
+   "partial_fills": 0.013,
+   "forced_overnight": 97,
+   "gross_bps_B": {
+    "mean": -2.063,
+    "standard_error": 0.533
+   },
+   "net_bps_B": -7.846,
+   "gross_bps_C": {
+    "mean": -3.245,
+    "standard_error": 1.39
+   },
+   "net_bps_C": -9.005,
+   "unprotected_r": {
+    "p50": 0.08,
+    "p95": 0.32,
+    "p99": 0.35,
+    "max": 1.08
+   },
+   "loss_r": {
+    "p50": 1.44,
+    "p95": 3.43,
+    "p99": 6.38,
+    "max": 43.23
+   },
+   "sessions": 160,
+   "train": 60,
+   "stocks": 40,
+   "share_of_displayed": 0.1,
+   "reaction_s": 0.25
+  },
+  {
+   "kind": "null",
+   "worlds": 6,
+   "worlds_with_a_rejection": 0,
+   "rate": 0.0,
+   "worlds_with_a_rejection_after_costs": 0,
+   "single_tests_below_5pct": {
+    "B": 0.0,
+    "B:acceleration": 0.0,
+    "B:candle_strength": 0.0,
+    "B:logistic": 0.0,
+    "B:relative_volume": 0.0,
+    "B:ridge": 0.0,
+    "B:spread_cost": 0.0,
+    "B:trade_imbalance": 0.0,
+    "C": 0.0,
+    "C:acceleration": 0.0,
+    "C:candle_strength": 0.0,
+    "C:logistic": 0.0,
+    "C:relative_volume": 0.0,
+    "C:ridge": 0.0,
+    "C:spread_cost": 0.0,
+    "C:trade_imbalance": 0.0
+   },
+   "rejections": {},
+   "trades": 13225,
+   "partial_fills": 0.013,
+   "forced_overnight": 97,
+   "gross_bps_B": {
+    "mean": -2.067,
+    "standard_error": 0.526
+   },
+   "net_bps_B": -7.851,
+   "gross_bps_C": {
+    "mean": -3.246,
+    "standard_error": 1.39
+   },
+   "net_bps_C": -9.005,
+   "unprotected_r": {
+    "p50": 0.08,
+    "p95": 0.32,
+    "p99": 0.35,
+    "max": 1.57
+   },
+   "loss_r": {
+    "p50": 1.44,
+    "p95": 3.43,
+    "p99": 6.38,
+    "max": 43.23
+   },
+   "sessions": 160,
+   "train": 60,
+   "stocks": 40,
+   "share_of_displayed": 0.1,
+   "reaction_s": 1
+  },
+  {
+   "kind": "null",
+   "worlds": 6,
+   "worlds_with_a_rejection": 0,
+   "rate": 0.0,
+   "worlds_with_a_rejection_after_costs": 0,
+   "single_tests_below_5pct": {
+    "B": 0.0,
+    "B:acceleration": 0.0,
+    "B:candle_strength": 0.0,
+    "B:logistic": 0.0,
+    "B:relative_volume": 0.0,
+    "B:ridge": 0.0,
+    "B:spread_cost": 0.0,
+    "B:trade_imbalance": 0.0,
+    "C": 0.0,
+    "C:acceleration": 0.0,
+    "C:candle_strength": 0.0,
+    "C:logistic": 0.0,
+    "C:relative_volume": 0.0,
+    "C:ridge": 0.0,
+    "C:spread_cost": 0.0,
+    "C:trade_imbalance": 0.0
+   },
+   "rejections": {},
+   "trades": 13222,
+   "partial_fills": 0.012,
+   "forced_overnight": 98,
+   "gross_bps_B": {
+    "mean": -1.883,
+    "standard_error": 0.745
+   },
+   "net_bps_B": -7.667,
+   "gross_bps_C": {
+    "mean": -3.223,
+    "standard_error": 1.417
+   },
+   "net_bps_C": -8.982,
+   "unprotected_r": {
+    "p50": 0.09,
+    "p95": 0.32,
+    "p99": 0.38,
+    "max": 1.33
+   },
+   "loss_r": {
+    "p50": 1.44,
+    "p95": 3.45,
+    "p99": 6.43,
+    "max": 43.22
+   },
+   "sessions": 160,
+   "train": 60,
+   "stocks": 40,
+   "share_of_displayed": 0.1,
+   "reaction_s": 5
+  },
+  {
+   "kind": "null",
+   "worlds": 6,
+   "worlds_with_a_rejection": 0,
+   "rate": 0.0,
+   "worlds_with_a_rejection_after_costs": 0,
+   "single_tests_below_5pct": {
+    "B": 0.0,
+    "B:acceleration": 0.0,
+    "B:candle_strength": 0.0,
+    "B:logistic": 0.0,
+    "B:relative_volume": 0.0,
+    "B:ridge": 0.0,
+    "B:spread_cost": 0.0,
+    "B:trade_imbalance": 0.0,
+    "C": 0.0,
+    "C:acceleration": 0.0,
+    "C:candle_strength": 0.0,
+    "C:logistic": 0.0,
+    "C:relative_volume": 0.0,
+    "C:ridge": 0.0,
+    "C:spread_cost": 0.0,
+    "C:trade_imbalance": 0.0
+   },
+   "rejections": {},
+   "trades": 13151,
+   "partial_fills": 0.011,
+   "forced_overnight": 94,
+   "gross_bps_B": {
+    "mean": -1.604,
+    "standard_error": 1.137
+   },
+   "net_bps_B": -7.391,
+   "gross_bps_C": {
+    "mean": -3.074,
+    "standard_error": 1.67
+   },
+   "net_bps_C": -8.834,
+   "unprotected_r": {
+    "p50": 0.19,
+    "p95": 0.34,
+    "p99": 0.35,
+    "max": 1.54
+   },
+   "loss_r": {
+    "p50": 1.47,
+    "p95": 4.03,
+    "p99": 7.92,
+    "max": 43.13
+   },
+   "sessions": 160,
+   "train": 60,
+   "stocks": 40,
+   "share_of_displayed": 0.1,
+   "reaction_s": 10
+  },
+  {
+   "kind": "null",
+   "worlds": 6,
+   "worlds_with_a_rejection": 1,
+   "rate": 0.16666666666666666,
+   "worlds_with_a_rejection_after_costs": 0,
+   "single_tests_below_5pct": {
+    "B": 0.0,
+    "B:acceleration": 0.0,
+    "B:candle_strength": 0.0,
+    "B:logistic": 0.1667,
+    "B:relative_volume": 0.0,
+    "B:ridge": 0.0,
+    "B:spread_cost": 0.0,
+    "B:trade_imbalance": 0.0,
+    "C": 0.0,
+    "C:acceleration": 0.0,
+    "C:candle_strength": 0.0,
+    "C:logistic": 0.0,
+    "C:relative_volume": 0.0,
+    "C:ridge": 0.0,
+    "C:spread_cost": 0.0,
+    "C:trade_imbalance": 0.0
+   },
+   "rejections": {
+    "B:logistic": 1
+   },
+   "trades": 13225,
+   "partial_fills": 0.002,
+   "forced_overnight": 68,
+   "gross_bps_B": {
+    "mean": -2.114,
+    "standard_error": 0.619
+   },
+   "net_bps_B": -7.916,
+   "gross_bps_C": {
+    "mean": -3.448,
+    "standard_error": 1.457
+   },
+   "net_bps_C": -9.233,
+   "unprotected_r": {
+    "p50": 0.0,
+    "p95": 0.33,
+    "p99": 0.35,
+    "max": 1.23
+   },
+   "loss_r": {
+    "p50": 1.45,
+    "p95": 3.42,
+    "p99": 6.3,
+    "max": 43.25
+   },
+   "sessions": 160,
+   "train": 60,
+   "stocks": 40,
+   "share_of_displayed": 0.25,
+   "reaction_s": 0.25
+  },
+  {
+   "kind": "null",
+   "worlds": 6,
+   "worlds_with_a_rejection": 1,
+   "rate": 0.16666666666666666,
+   "worlds_with_a_rejection_after_costs": 0,
+   "single_tests_below_5pct": {
+    "B": 0.0,
+    "B:acceleration": 0.0,
+    "B:candle_strength": 0.0,
+    "B:logistic": 0.1667,
+    "B:relative_volume": 0.0,
+    "B:ridge": 0.0,
+    "B:spread_cost": 0.0,
+    "B:trade_imbalance": 0.0,
+    "C": 0.0,
+    "C:acceleration": 0.0,
+    "C:candle_strength": 0.0,
+    "C:logistic": 0.0,
+    "C:relative_volume": 0.0,
+    "C:ridge": 0.0,
+    "C:spread_cost": 0.0,
+    "C:trade_imbalance": 0.0
+   },
+   "rejections": {
+    "B:logistic": 1
+   },
+   "trades": 13225,
+   "partial_fills": 0.001,
+   "forced_overnight": 68,
+   "gross_bps_B": {
+    "mean": -2.112,
+    "standard_error": 0.612
+   },
+   "net_bps_B": -7.914,
+   "gross_bps_C": {
+    "mean": -3.45,
+    "standard_error": 1.456
+   },
+   "net_bps_C": -9.235,
+   "unprotected_r": {
+    "p50": 0.0,
+    "p95": 0.33,
+    "p99": 0.35,
+    "max": 1.6
+   },
+   "loss_r": {
+    "p50": 1.45,
+    "p95": 3.42,
+    "p99": 6.3,
+    "max": 43.25
+   },
+   "sessions": 160,
+   "train": 60,
+   "stocks": 40,
+   "share_of_displayed": 0.25,
+   "reaction_s": 1
+  },
+  {
+   "kind": "null",
+   "worlds": 6,
+   "worlds_with_a_rejection": 1,
+   "rate": 0.16666666666666666,
+   "worlds_with_a_rejection_after_costs": 0,
+   "single_tests_below_5pct": {
+    "B": 0.0,
+    "B:acceleration": 0.0,
+    "B:candle_strength": 0.0,
+    "B:logistic": 0.1667,
+    "B:relative_volume": 0.0,
+    "B:ridge": 0.0,
+    "B:spread_cost": 0.0,
+    "B:trade_imbalance": 0.0,
+    "C": 0.0,
+    "C:acceleration": 0.0,
+    "C:candle_strength": 0.0,
+    "C:logistic": 0.0,
+    "C:relative_volume": 0.0,
+    "C:ridge": 0.0,
+    "C:spread_cost": 0.0,
+    "C:trade_imbalance": 0.0
+   },
+   "rejections": {
+    "B:logistic": 1
+   },
+   "trades": 13222,
+   "partial_fills": 0.001,
+   "forced_overnight": 67,
+   "gross_bps_B": {
+    "mean": -1.971,
+    "standard_error": 0.803
+   },
+   "net_bps_B": -7.772,
+   "gross_bps_C": {
+    "mean": -3.401,
+    "standard_error": 1.483
+   },
+   "net_bps_C": -9.186,
+   "unprotected_r": {
+    "p50": -0.0,
+    "p95": 0.33,
+    "p99": 0.39,
+    "max": 1.33
+   },
+   "loss_r": {
+    "p50": 1.45,
+    "p95": 3.44,
+    "p99": 6.41,
+    "max": 43.22
+   },
+   "sessions": 160,
+   "train": 60,
+   "stocks": 40,
+   "share_of_displayed": 0.25,
+   "reaction_s": 5
+  },
+  {
+   "kind": "null",
+   "worlds": 6,
+   "worlds_with_a_rejection": 0,
+   "rate": 0.0,
+   "worlds_with_a_rejection_after_costs": 0,
+   "single_tests_below_5pct": {
+    "B": 0.0,
+    "B:acceleration": 0.0,
+    "B:candle_strength": 0.0,
+    "B:logistic": 0.0,
+    "B:relative_volume": 0.0,
+    "B:ridge": 0.0,
+    "B:spread_cost": 0.0,
+    "B:trade_imbalance": 0.0,
+    "C": 0.0,
+    "C:acceleration": 0.0,
+    "C:candle_strength": 0.0,
+    "C:logistic": 0.0,
+    "C:relative_volume": 0.0,
+    "C:ridge": 0.0,
+    "C:spread_cost": 0.0,
+    "C:trade_imbalance": 0.0
+   },
+   "rejections": {},
+   "trades": 13151,
+   "partial_fills": 0.002,
+   "forced_overnight": 61,
+   "gross_bps_B": {
+    "mean": -1.588,
+    "standard_error": 1.203
+   },
+   "net_bps_B": -7.391,
+   "gross_bps_C": {
+    "mean": -3.257,
+    "standard_error": 1.688
+   },
+   "net_bps_C": -9.041,
+   "unprotected_r": {
+    "p50": 0.21,
+    "p95": 0.34,
+    "p99": 0.35,
+    "max": 1.54
+   },
+   "loss_r": {
+    "p50": 1.49,
+    "p95": 4.0,
+    "p99": 7.83,
+    "max": 43.11
+   },
+   "sessions": 160,
+   "train": 60,
+   "stocks": 40,
+   "share_of_displayed": 0.25,
+   "reaction_s": 10
+  },
+  {
+   "kind": "null",
+   "worlds": 6,
+   "worlds_with_a_rejection": 1,
+   "rate": 0.16666666666666666,
+   "worlds_with_a_rejection_after_costs": 0,
+   "single_tests_below_5pct": {
+    "B": 0.0,
+    "B:acceleration": 0.0,
+    "B:candle_strength": 0.0,
+    "B:logistic": 0.1667,
+    "B:relative_volume": 0.0,
+    "B:ridge": 0.0,
+    "B:spread_cost": 0.0,
+    "B:trade_imbalance": 0.0,
+    "C": 0.0,
+    "C:acceleration": 0.0,
+    "C:candle_strength": 0.0,
+    "C:logistic": 0.0,
+    "C:relative_volume": 0.0,
+    "C:ridge": 0.0,
+    "C:spread_cost": 0.0,
+    "C:trade_imbalance": 0.0
+   },
+   "rejections": {
+    "B:logistic": 1
+   },
+   "trades": 13225,
+   "partial_fills": 0.0,
+   "forced_overnight": 63,
+   "gross_bps_B": {
+    "mean": -2.095,
+    "standard_error": 0.619
+   },
+   "net_bps_B": -7.899,
+   "gross_bps_C": {
+    "mean": -3.517,
+    "standard_error": 1.439
+   },
+   "net_bps_C": -9.304,
+   "unprotected_r": {
+    "p50": 0.0,
+    "p95": 0.33,
+    "p99": 0.35,
+    "max": 1.23
+   },
+   "loss_r": {
+    "p50": 1.45,
+    "p95": 3.41,
+    "p99": 6.33,
+    "max": 43.26
+   },
+   "sessions": 160,
+   "train": 60,
+   "stocks": 40,
+   "share_of_displayed": 0.5,
+   "reaction_s": 0.25
+  },
+  {
+   "kind": "null",
+   "worlds": 6,
+   "worlds_with_a_rejection": 1,
+   "rate": 0.16666666666666666,
+   "worlds_with_a_rejection_after_costs": 0,
+   "single_tests_below_5pct": {
+    "B": 0.0,
+    "B:acceleration": 0.0,
+    "B:candle_strength": 0.0,
+    "B:logistic": 0.1667,
+    "B:relative_volume": 0.0,
+    "B:ridge": 0.0,
+    "B:spread_cost": 0.0,
+    "B:trade_imbalance": 0.0,
+    "C": 0.0,
+    "C:acceleration": 0.0,
+    "C:candle_strength": 0.0,
+    "C:logistic": 0.0,
+    "C:relative_volume": 0.0,
+    "C:ridge": 0.0,
+    "C:spread_cost": 0.0,
+    "C:trade_imbalance": 0.0
+   },
+   "rejections": {
+    "B:logistic": 1
+   },
+   "trades": 13225,
+   "partial_fills": 0.0,
+   "forced_overnight": 63,
+   "gross_bps_B": {
+    "mean": -2.093,
+    "standard_error": 0.613
+   },
+   "net_bps_B": -7.897,
+   "gross_bps_C": {
+    "mean": -3.518,
+    "standard_error": 1.44
+   },
+   "net_bps_C": -9.304,
+   "unprotected_r": {
+    "p50": 0.0,
+    "p95": 0.33,
+    "p99": 0.35,
+    "max": 1.6
+   },
+   "loss_r": {
+    "p50": 1.45,
+    "p95": 3.41,
+    "p99": 6.33,
+    "max": 43.26
+   },
+   "sessions": 160,
+   "train": 60,
+   "stocks": 40,
+   "share_of_displayed": 0.5,
+   "reaction_s": 1
+  },
+  {
+   "kind": "null",
+   "worlds": 6,
+   "worlds_with_a_rejection": 1,
+   "rate": 0.16666666666666666,
+   "worlds_with_a_rejection_after_costs": 0,
+   "single_tests_below_5pct": {
+    "B": 0.0,
+    "B:acceleration": 0.0,
+    "B:candle_strength": 0.0,
+    "B:logistic": 0.1667,
+    "B:relative_volume": 0.0,
+    "B:ridge": 0.0,
+    "B:spread_cost": 0.0,
+    "B:trade_imbalance": 0.0,
+    "C": 0.0,
+    "C:acceleration": 0.0,
+    "C:candle_strength": 0.0,
+    "C:logistic": 0.0,
+    "C:relative_volume": 0.0,
+    "C:ridge": 0.0,
+    "C:spread_cost": 0.0,
+    "C:trade_imbalance": 0.0
+   },
+   "rejections": {
+    "B:logistic": 1
+   },
+   "trades": 13222,
+   "partial_fills": 0.0,
+   "forced_overnight": 62,
+   "gross_bps_B": {
+    "mean": -1.962,
+    "standard_error": 0.799
+   },
+   "net_bps_B": -7.766,
+   "gross_bps_C": {
+    "mean": -3.472,
+    "standard_error": 1.468
+   },
+   "net_bps_C": -9.258,
+   "unprotected_r": {
+    "p50": -0.0,
+    "p95": 0.33,
+    "p99": 0.4,
+    "max": 1.33
+   },
+   "loss_r": {
+    "p50": 1.45,
+    "p95": 3.44,
+    "p99": 6.49,
+    "max": 43.22
+   },
+   "sessions": 160,
+   "train": 60,
+   "stocks": 40,
+   "share_of_displayed": 0.5,
+   "reaction_s": 5
+  },
+  {
+   "kind": "null",
+   "worlds": 6,
+   "worlds_with_a_rejection": 0,
+   "rate": 0.0,
+   "worlds_with_a_rejection_after_costs": 0,
+   "single_tests_below_5pct": {
+    "B": 0.0,
+    "B:acceleration": 0.0,
+    "B:candle_strength": 0.0,
+    "B:logistic": 0.0,
+    "B:relative_volume": 0.0,
+    "B:ridge": 0.0,
+    "B:spread_cost": 0.0,
+    "B:trade_imbalance": 0.0,
+    "C": 0.0,
+    "C:acceleration": 0.0,
+    "C:candle_strength": 0.0,
+    "C:logistic": 0.0,
+    "C:relative_volume": 0.0,
+    "C:ridge": 0.0,
+    "C:spread_cost": 0.0,
+    "C:trade_imbalance": 0.0
+   },
+   "rejections": {},
+   "trades": 13151,
+   "partial_fills": 0.0,
+   "forced_overnight": 56,
+   "gross_bps_B": {
+    "mean": -1.65,
+    "standard_error": 1.248
+   },
+   "net_bps_B": -7.454,
+   "gross_bps_C": {
+    "mean": -3.335,
+    "standard_error": 1.73
+   },
+   "net_bps_C": -9.121,
+   "unprotected_r": {
+    "p50": 0.21,
+    "p95": 0.34,
+    "p99": 0.35,
+    "max": 1.54
+   },
+   "loss_r": {
+    "p50": 1.49,
+    "p95": 4.0,
+    "p99": 7.82,
+    "max": 43.11
+   },
+   "sessions": 160,
+   "train": 60,
+   "stocks": 40,
+   "share_of_displayed": 0.5,
+   "reaction_s": 10
+  }
+ ]
+}

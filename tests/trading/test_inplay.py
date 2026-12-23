@@ -22,8 +22,13 @@ FREE = lambda n, p: 0.0  # noqa: E731
 
 
 def sim(o, k, halts=(), fee=FREE, **kw):
-    kw = {"share": .5, "react": .25} | kw                       # the hand-worked numbers below use these
+    kw = {"share": .5, "react": .25, "infer": False, "max_age": math.inf} | kw      # the hand-worked numbers below use these
     return I.simulate(o, k, fee, halts, **kw)
+
+
+def morning(bid):
+    """A next session whose book opens at ``bid`` and is deep."""
+    return tape([(0, bid, 1)], [(0, bid, bid + .1, 1e9, 1e9)])
 
 
 ORDER = I.Order("X", 302, 100.0, 100.20, 2.0, 100, (0,) * 5)       # stop distance 0.20
@@ -149,7 +154,7 @@ class Execution(unittest.TestCase):
         k, h = tape([(310, 100, 1), (400, 99, 1)], [quote(300, 99.99, 100), quote(400, 99, 99.1)]), [(400, 23400)]
         with self.assertRaises(ValueError):
             sim(ORDER, k, h)
-        r = sim(ORDER, k, h, next_open=50)
+        r = sim(ORDER, k, h, next_day=morning(50))
         self.assertEqual(r.reason, "forced_overnight")
         self.assertLess(r.pnl, -4900)
 
@@ -178,7 +183,7 @@ class Execution(unittest.TestCase):
             p = 100 + np.cumsum(rng.normal(0, .05, 400))
             sz = rng.integers(1, 200, 400).astype(float)
             k = I.Tape(t, p, sz, t, p - .01, p + .01, sz, sz)
-            r = sim(ORDER, k, I.infer_halts(t), next_open=95)
+            r = sim(ORDER, k, I.infer_halts(t), next_day=morning(95))
             seen.add(r.status)
             self.assertEqual(sum(n for _, n, _, _ in r.exit), r.qty)
             self.assertLessEqual(r.qty, ORDER.qty)

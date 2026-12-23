@@ -20,6 +20,15 @@ def tape(trades, quotes):
     return I.Tape(*t.T, *q.T)
 
 
+def morning(bid):
+    return tape([(0, bid, 1)], [(0, bid, bid + .1, 1e9, 1e9)])
+
+
+def S(*a, **k):
+    """Tapes of a few rows: no silence of theirs is a halt and no quote of theirs is old."""
+    return I.simulate(*a, **({"infer": False, "max_age": math.inf} | k))
+
+
 def random_case(rng, n=500):
     t = np.sort(np.r_[rng.uniform(300, 1200, n // 2), rng.uniform(1200, 23400, n - n // 2)])
     p = 99.9 + np.cumsum(rng.normal(0, .04, n))
@@ -39,7 +48,7 @@ def random_case(rng, n=500):
 class Liquidity(unittest.TestCase):
     def test_flickering_price_is_not_endless_liquidity(self):
         q = [(300 + i / 10, 99.9, 100.0 + .01 * (i % 2), 100, 100) for i in range(200)] + [(23150, 101, 101.1, 1e6, 1e6)]
-        r = I.simulate(ORDER, tape([(301, 100, 1)], q), FEE, share=.10, react=.25)
+        r = S(ORDER, tape([(301, 100, 1)], q), FEE, share=.10, react=.25)
         self.assertEqual(r.qty, 20)                                 # 10 at each of the two prices, once
 
     def test_rules_hold_for_every_share_and_reaction(self):
@@ -48,7 +57,7 @@ class Liquidity(unittest.TestCase):
             k, halts = random_case(rng)
             for share in (.05, .10, .25, .50):
                 for react in (.25, 1, 5, 10):
-                    r = I.simulate(ORDER, k, FEE, halts, next_open=97, share=share, react=react)
+                    r = S(ORDER, k, FEE, halts, next_day=morning(97), share=share, react=react)
                     seen.add(r.status)
                     self.assertEqual(sum(x[1] for x in r.exit), r.qty)
                     self.assertLessEqual(r.qty, ORDER.qty)
@@ -67,20 +76,21 @@ class Liquidity(unittest.TestCase):
                         early = k.p[k.t <= ORDER.sent]
                         first = ORDER.sent if len(early) and early[-1] >= ORDER.trigger else hit[0]
                         self.assertGreaterEqual(r.entry[0][0], first + react - 1e-9)
-                        self.assertGreaterEqual(r.exit[0][0], r.entry[-1][0] + I.PROTECT - 1e-9)
+                        for t, *_ in r.exit:                    # no share leaves before its own stop exists
+                            self.assertLessEqual(sum(n for u, n, *_ in r.exit if u <= t), sum(n for u, n, *_ in r.entry if u + I.PROTECT <= t + 1e-9))
         self.assertEqual(seen, {"filled", "partial", "not_filled", "not_triggered"})
 
     def test_smaller_share_never_buys_more(self):
         rng = np.random.default_rng(1)
         for _ in range(100):
             k, halts = random_case(rng)
-            buys = [sum(x[1] for x in I.take(1, 302, 21600, 100, k, halts, 100.2, s)) for s in (.05, .10, .25, .50)]
+            buys = [sum(x[1] for x in I.take(1, 302, 21600, 100, k, halts, 100.2, s, max_age=math.inf)) for s in (.05, .10, .25, .50)]
             self.assertEqual(buys, sorted(buys))
 
     def test_stop_sale_waits_for_the_reaction_time(self):
         k = tape([(310, 100, 1), (400, 99, 1)], [(300, 99.99, 100, 1e6, 1e6), (400, 99, 99.1, 1e6, 1e6), (404, 98, 98.1, 1e6, 1e6)])
         for react, t, bid in ((.25, 400.25, 99), (5, 405, 98)):
-            x = I.simulate(ORDER, k, FEE, react=react).exit[0]
+            x = S(ORDER, k, FEE, react=react).exit[0]
             self.assertAlmostEqual(x[0], t)
             self.assertAlmostEqual(x[2], bid * (1 - I.SLIP))
 
@@ -95,12 +105,12 @@ class Causality(unittest.TestCase):
         rng, checked = np.random.default_rng(2), 0
         for _ in range(150):
             k, _ = random_case(rng)
-            a = I.simulate(ORDER, k, FEE, next_open=97)
+            a = S(ORDER, k, FEE, next_day=morning(97))
             if not a.entry:
                 continue
             cut = a.entry[-1][0] + rng.uniform(0, 3000)
             other = I.Tape(k.t, np.where(k.t > cut, 150.0, k.p), k.s, k.qt, np.where(k.qt > cut, 149.0, k.bid), np.where(k.qt > cut, 151.0, k.ask), k.bs, k.as_)
-            b = I.simulate(ORDER, other, FEE, next_open=97)
+            b = S(ORDER, other, FEE, next_day=morning(97))
             self.assertEqual([x for x in a.entry if x[0] <= cut], [x for x in b.entry if x[0] <= cut])
             self.assertEqual([x for x in a.exit if x[0] <= cut], [x for x in b.exit if x[0] <= cut])
             checked += 1
@@ -108,7 +118,7 @@ class Causality(unittest.TestCase):
 
     def test_outcome_is_measured_on_the_ordered_value(self):
         k = tape([(310, 100, 1)], [(300, 99.98, 100, 100, 100), (320, 109, 110, 1e6, 1e6), (23100, 110, 110.1, 1e6, 1e6)])
-        r = I.simulate(ORDER, k, FEE)                               # ran away after 10 of 100 shares
+        r = S(ORDER, k, FEE)                               # ran away after 10 of 100 shares
         self.assertEqual((r.status, r.qty), ("partial", 10))
         self.assertAlmostEqual(r.bps, r.pnl / (100 * 100.20) * 1e4)
 
@@ -119,7 +129,7 @@ class Causality(unittest.TestCase):
             t = np.sort(rng.uniform(302, 23400, n))
             p = 100 + np.cumsum(rng.normal(0, .1, n))
             k = I.Tape(t, p, np.ones(n), t, p - .01, p + .01, np.full(n, 1e6), np.full(n, 200.))
-            r = I.simulate(ORDER, k, FEE)
+            r = S(ORDER, k, FEE)
             if r.qty:
                 x.append((r.pnl + r.stress) / r.planned_value)
                 filled.append((r.pnl + r.stress) / r.value)
@@ -134,7 +144,7 @@ class Causality(unittest.TestCase):
             t = np.sort(rng.uniform(302, 23400, n))
             p = 100 + np.cumsum(rng.normal(0, .1, n))
             k = I.Tape(t, p, np.ones(n), t, p - .01, p + .01, np.full(n, 1e6), np.full(n, 1e6))
-            r = I.simulate(ORDER, k, FEE)
+            r = S(ORDER, k, FEE)
             if r.qty:
                 x.append(r.pnl + r.stress)
         z = np.mean(x) / (np.std(x) / math.sqrt(len(x)))
@@ -162,11 +172,11 @@ class Missing(unittest.TestCase):
 
     def test_fees(self):
         with self.assertRaises(TypeError):
-            I.simulate(ORDER, self.K)                               # there is no default
+            S(ORDER, self.K)                               # there is no default
         with self.assertRaises(I.MissingData):
-            I.simulate(ORDER, self.K, None)
+            S(ORDER, self.K, None)
         with self.assertRaises(I.MissingData):
-            I.simulate(ORDER, self.K, lambda n, p: math.nan)
+            S(ORDER, self.K, lambda n, p: math.nan)
         f = I.Fees([("2024-01-01", 8.0), ("2024-05-22", 27.8)], [("2024-01-01", .000166)], "2026-12-21")
         self.assertAlmostEqual(f.on("2024-05-21")(100, 50), 100 * 50 * 8e-6 + .0166)
         self.assertAlmostEqual(f.on("2024-05-22")(100, 50), 100 * 50 * 27.8e-6 + .0166)
@@ -179,7 +189,7 @@ class Missing(unittest.TestCase):
     def test_market_data(self):
         for k in (tape([], [(300, 1, 2, 1, 1)]), tape([(310, 100, 1)], [])):
             with self.assertRaises(I.MissingData):
-                I.simulate(ORDER, k, FEE)
+                S(ORDER, k, FEE)
         for row in ((310, math.nan, 1), (310, -1, 1), (310, 100, -5)):
             with self.assertRaises(I.MissingData):
                 tape([row], [])
@@ -208,14 +218,14 @@ class Missing(unittest.TestCase):
 
 class Overnight(unittest.TestCase):
     def case(self, nxt):
-        return I.simulate(ORDER, tape([(310, 100, 1), (400, 99, 1)], [(300, 99.99, 100, 1e6, 1e6), (400, 99, 99.1, 1e6, 1e6)]), FEE, [(400, 23400)], next_open=nxt)
+        return S(ORDER, tape([(310, 100, 1), (400, 99, 1)], [(300, 99.99, 100, 1e6, 1e6), (400, 99, 99.1, 1e6, 1e6)]), FEE, [(400, 23400)], next_day=nxt)
 
     def test_only_force_carries_and_the_loss_is_real(self):
-        r = self.case(40)
+        r = self.case(morning(40))
         self.assertEqual((r.reason, r.carried), ("forced_overnight", 9900))
         self.assertLess(r.pnl, -5900)
-        self.assertLess(self.case(0).pnl, -9900)                    # worthless next day is allowed, and counted
-        for bad in (None, math.nan, -1):
+        self.assertLess(self.case(I.WORTHLESS).pnl, -9900)                    # worthless next day is allowed, and counted
+        for bad in (None, "gone", tape([(0, 40, 1)], [(0, 40, 41, 100, 100)])):
             with self.assertRaises(I.MissingData):
                 self.case(bad)
 
@@ -224,7 +234,7 @@ class Overnight(unittest.TestCase):
         for _ in range(200):
             t = np.sort(rng.uniform(300, 23400, 400))
             p = 100 + np.cumsum(rng.normal(0, .05, 400))
-            r = I.simulate(ORDER, I.Tape(t, p, np.ones(400), t, p - .01, p + .01, np.full(400, 1e6), np.full(400, 1e6)), FEE)
+            r = S(ORDER, I.Tape(t, p, np.ones(400), t, p - .01, p + .01, np.full(400, 1e6), np.full(400, 1e6)), FEE)
             self.assertEqual(r.carried, 0)
 
     def test_unprotected_loss_adds_all_lots_and_spans_a_halt(self):
@@ -232,6 +242,62 @@ class Overnight(unittest.TestCase):
         lots = [(300, 10, 100.0, .05), (300.5, 10, 100.0, .05)]
         self.assertAlmostEqual(I.unprotected(lots, k), 20 * -5)
         self.assertAlmostEqual(I.unprotected(lots, k, [(301.5, 900)]), 20 * -20)
+
+
+class Round16(unittest.TestCase):
+    """ChatGPT's eight notes on the engine, round 14. Each number is worked by hand. Notes 5
+    (all lots together), 7 (fees) and 8 (delays) are covered above and in the registration."""
+
+    def busy(self, a=1000, b=1700, before=100.5, after=95.0):
+        """An active tape with silence from ``a`` to ``b`` while old quotes keep repeating."""
+        t = np.r_[np.arange(300, a, 20), np.arange(b, 23400, 20)].astype(float)
+        q = np.arange(300, 23400, 2).astype(float)
+        bid = np.where(q < b, before, after)
+        return I.Tape(t, np.where(t < b, before, after), np.ones(len(t)), q, bid, bid + .01, np.full(len(q), 1e6), np.full(len(q), 1e6))
+
+    def test_1_a_halt_nobody_reported_still_blocks_fills(self):
+        o = I.Order("X", 302, 100.0, 101.0, 100.0, 100, (0,) * 5)            # far stop: held into the halt
+        k = self.busy()
+        k = I.Tape(k.t, np.where(k.t < 980, 99.0, k.p), k.s, k.qt, k.bid, k.ask, k.bs, k.as_)      # triggered by the last trade before it
+        r = I.simulate(o, k, FEE, react=30)                                  # our order arrives inside the silence
+        self.assertEqual(r.entry[0][0], 1700)
+        self.assertAlmostEqual(r.entry[0][2], 95.01 * (1 + I.SLIP))
+        old = I.simulate(o, k, FEE, react=30, infer=False)
+        self.assertLess(old.entry[0][0], 1700)                               # what the engine did before
+        official = I.simulate(o, k, FEE, [(5000, 6000)], react=30)           # a list that misses it does not switch it off
+        self.assertEqual(official.entry[0][0], 1700)
+
+    def test_2_each_lot_waits_only_for_its_own_stop(self):
+        q = [(300, 101.1, 101.2, 9e4, 500), (330, 101.1, 101.2, 9e4, 0), (400.9, 99.9, 101.3, 9e4, 200), (401, 99.9, 100, 9e4, 0),
+             (402.5, 99.0, 99.1, 9e4, 0), (403, 98, 98.1, 9e4, 0)]
+        o = I.Order("X", 302, 101.0, 101.9, 5.0, 100, (0,) * 5)
+        r = S(o, tape([(303, 101.2, 1), (400, 100, 1)], q), FEE, react=1, share=.10)
+        self.assertEqual([(t, n) for t, n, *_ in r.entry], [(304, 50), (400.9, 20)])
+        self.assertEqual([(t, n) for t, n, *_ in r.exit], [(401, 50), (402.9, 20)])
+        self.assertAlmostEqual(r.exit[0][2], 99.9 * (1 - I.SLIP))
+        self.assertAlmostEqual(r.exit[1][2], 99.0 * (1 - I.SLIP))
+
+    def test_3_an_old_quote_fills_nothing(self):
+        for age, status in ((I.MAX_QUOTE_AGE, "filled"), (I.MAX_QUOTE_AGE + .01, "not_filled")):
+            k = tape([(310, 100, 1)], [(311 - age, 99.9, 100, 1e6, 1e6)] + [(t, 101, 101.1, 1e6, 1e6) for t in (23100,)])
+            self.assertEqual(S(ORDER, k, FEE, react=1, max_age=I.MAX_QUOTE_AGE).status, status)
+        k = tape([(310, 100, 1)], [(300, 99.9, 100, 1e6, 1e6), (330, 100, 100.1, 1e6, 1e6), (23100, 101, 101.1, 1e6, 1e6)])
+        self.assertEqual(S(ORDER, k, FEE, max_age=5).entry[0][0], 330)        # waits for the next one
+
+    def test_4_nothing_before_the_bell_enters_the_opening_range(self):
+        day = [(1, 100, 1000), (150, 100.5, 1000), (299, 101, 1000)]
+        q = [(250, 100.9, 100.92, 500, 500)]
+        self.assertEqual(I.opening(tape([(-600, 90, 5e4), (-.001, 105, 2e4)] + day, q)), I.opening(tape(day, q)))
+        self.assertEqual(I.opening(tape([(0, 99, 5)] + day, q))["open"], 99)   # the bell itself counts
+        self.assertIsNone(I.opening(tape([(-5, 90, 5e4)], q)))
+
+    def test_6_the_next_morning_has_a_limited_book(self):
+        halted = tape([(310, 100, 1), (400, 99, 1)], [(300, 99.99, 100, 1e6, 1e6), (400, 99, 99.1, 1e6, 1e6)])
+        nxt = tape([(0, 60, 1)], [(0, 60, 60.1, 400, 1), (10, 55, 55.1, 300, 1), (20, 50, 50.1, 1e6, 1)])
+        r = S(ORDER, halted, FEE, [(400, 23400)], next_day=nxt, share=.10, react=1)
+        self.assertEqual([(t - I.NEXT_DAY, n) for t, n, *_ in r.exit], [(1, 40), (10, 30), (20, 30)])
+        self.assertAlmostEqual(sum(n * p for _, n, p, _ in r.exit), (40 * 60 + 30 * 55 + 30 * 50) * (1 - I.SLIP))
+        self.assertGreater(r.stress, 0)
 
 
 class Rehearsal(unittest.TestCase):
@@ -244,7 +310,7 @@ class Rehearsal(unittest.TestCase):
         with open(os.path.join(os.path.dirname(I.__file__), "prereg", "stocks-in-play.draft.json"), encoding="utf-8") as f:
             c = json.load(f)["constants"]
         self.assertEqual(c, {k: getattr(I, k) for k in c})
-        self.assertGreaterEqual(set(c), {"TOP", "RISK", "TAKE", "REACT", "REFILL", "PROTECT", "SLIP", "HALT_GAP"})
+        self.assertGreaterEqual(set(c), {"TOP", "RISK", "TAKE", "REACT", "REFILL", "PROTECT", "SLIP", "HALT_GAP", "MAX_QUOTE_AGE"})
 
 
 if __name__ == "__main__":

@@ -30,7 +30,7 @@ DAY = "2026-01-05"
 
 
 def session(rng, stocks: int, vol: float, skill: float = 0.0, points: int = 420):
-    """{name: (full SIP tape, IEX part, atr, usual opening volumes, halts, next first bid)}"""
+    """{name: (full SIP tape, IEX part, atr, usual opening volumes, halts, next session's tape)}"""
     common = rng.standard_t(4, points) * .5
     out = {}
     # dense in the opening window, sparser after it, as real tapes are
@@ -63,7 +63,10 @@ def session(rng, stocks: int, vol: float, skill: float = 0.0, points: int = 420)
         pick = rng.random(len(t)) < .35                          # the part of the tape that IEX prints
         lag = rng.exponential(.3, int(pick.sum()))
         iex = I.Tape(t[pick], p[pick], size[pick], t[pick], (p - half * 2)[pick], (p + half * 2)[pick], shown[0][pick], shown[1][pick], t[pick] + lag, t[pick] + lag)
-        nxt = float(p[-1] * math.exp(rng.normal(0, .02)))
+        # the next morning: a jump of either sign, then a martingale with thin bids
+        u = np.sort(np.r_[0.0, rng.uniform(0, 1800, 39)])
+        q = float(p[-1]) * (1 + float(np.clip(rng.normal(0, .02), -.5, .5))) * np.cumprod(1 + rng.normal(0, 3e-4, 40))
+        nxt = I.Tape(u, q, np.full(40, 100.0), u, q * (1 - 2e-4), q * (1 + 2e-4), *(rng.integers(5, 40, (2, 40)) * 1000.0))
         out[f"S{i:03d}"] = (full, iex, base * .02, usual * .35, usual, halts, nxt)
     return out
 
@@ -85,7 +88,7 @@ def trades(rng, sessions: int, stocks: int, skill: float, share: float, react: f
                     seen[s] = I.Stock(atr, vs, vs, I.Tape(full.t, full.p, full.s, full.qt, full.bid, full.ask, full.bs, full.as_, full.t + 900, full.qt + 900))
             for o in I.decide(seen, sent, 1e5)[0]:
                 full, *_, halts, nxt = day[o.symbol]
-                r = I.simulate(o, full, FEES.on(DAY), halts, next_open=nxt, share=share, react=react)
+                r = I.simulate(o, full, FEES.on(DAY), halts, next_day=nxt, share=share, react=react)
                 if r.qty:
                     out[v].append((d, o.x, (r.pnl + r.stress) / r.planned_value * 1e4, r.bps, r))
     return out

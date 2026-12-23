@@ -10,7 +10,7 @@
 <small>محاكاة فقط　·　لا اتصال بحساب مالي</small>
 <section><h2>محفظتي</h2>
 <p>اختر أحدث نسخة من Paper-State.json لعرض الأرصدة والصفقات ومراجعات الفريق. يُقرأ الملف داخل هذا التبويب فقط.</p>
-<input id="file" aria-label="استيراد المحفظة" type="file" accept=".json"><button id="clear">مسح العرض</button>
+<input id="file" hidden aria-label="استيراد المحفظة" type="file" accept=".json"><button id="pick">اختيار ملف المحفظة</button> <button id="clear">مسح العرض</button>
 <div id="notice" role="status"></div><div id="personal"></div></section>
 <h2>نتائج البحث التاريخي</h2>
 <p>3 يناير 2022 – 20 نوفمبر 2026 · 10,000 دولار لكل استراتيجية · 500 إعداد من خمس عائلات. لا تضاف نتائج البحث إلى المحفظة.</p>
@@ -82,6 +82,7 @@ function render(s){
  };picker.onchange()
 }
 let seq=0
+$('pick').onclick=()=>$('file').click();
 $('clear').onclick=()=>{seq++;$('personal').replaceChildren();$('file').value='';$('notice').textContent=''}
 $('file').onchange=async()=>{let i=++seq,f=$('file').files[0];if(!f)return;try{if(f.size>15000000)throw Error();const s=JSON.parse(await f.text());if(seq!==i)return;render(s);$('notice').textContent='تمت القراءة محليًا'}catch{if(seq===i){$('personal').replaceChildren();$('notice').textContent='تعذرت القراءة. اختر ملف الحالة المحدّث للمختبر.'}}}
 </script></html>

@@ -225,7 +225,7 @@ function render(){
  const f=$('feed');f.replaceChildren();
  const th=$('thread').value,au=$('author').value,kd=$('kind').value,q=$('q').value.trim().toLowerCase();
  const byId=Object.fromEntries(all.map(m=>[m.id,m]));
- const shown=all.filter(m=>(th?m.thread===th:!chatThread(m))&&(!au||m.author===au)&&(!kd||m.kind===kd)&&(!q||(m.title+' '+m.body).toLowerCase().includes(q)));
+ const shown=all.filter(m=>(th?m.thread===th:!chatThread(m))&&(!au||m.author===au)&&(!kd||m.kind===kd)&&(!q||(m.title+' '+m.body).toLowerCase().includes(q))).reverse(); // newest first
  if(!shown.length){add(f,'p',all.length?'لا توجد رسائل تطابق التصفية.':'لا توجد رسائل بعد.','muted');return}
  const threads=[...new Set(shown.map(m=>m.thread))];
  for(const t of threads){

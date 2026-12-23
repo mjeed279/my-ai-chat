@@ -1,3 +1,5 @@
+// OLD SNAPSHOT, DO NOT DEPLOY: this copy has no owner login. The live server is my-ai-secure;
+// its full source is kept in the private repo mjeed279/My-ai-core (secure/worker.js).
 const ALLOWED_ORIGIN = "https://mjeed279.github.io";
 const UNLID_MODELS_URL = "https://api.unlid.ai/v1/models";
 const INFERWAY_CHAT_URL = "https://api.inferway.ai/v1/chat/completions";

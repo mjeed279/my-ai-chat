@@ -1069,6 +1069,12 @@ class Runner:
             return None
         cid = f"{self.prefix}-x-{b.key or 'none'}-{b.n_exits}"
         limit = math.floor(ref * (1 - pad) * 100) / 100 if side > 0 else math.ceil(ref * (1 + pad) * 100) / 100
+        # Alpaca refuses a target on the far side of the bracket's own stop. One cent before the stop is
+        # still through the market for as long as the stop has not been touched.
+        for o in b.stops():
+            if o.get("stop_price"):
+                sp = _num(o["stop_price"], "stop price")
+                limit = round(max(limit, sp + 0.01) if side > 0 else min(limit, sp - 0.01), 2)
         old = b.targets()[0]
         at = _num(old.get("limit_price"), "limit price") if old.get("limit_price") else None
         if at is not None and str(old.get("client_order_id", "")).startswith(self.prefix + "-x-") and at * side <= limit * side:

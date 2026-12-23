@@ -33,7 +33,7 @@ from .paper import EPS, FINAL, AlpacaPaper, _num
 PREFIX = "myai-probe"
 NEAR, TOUCH_S = 0.0002, 180     # question 7: a stop this close below the price, and how long to wait for it
 KEEP = ("id", "client_order_id", "type", "side", "status", "qty", "filled_qty", "filled_avg_price", "limit_price", "stop_price", "time_in_force",
-        "order_class", "submitted_at", "filled_at", "canceled_at", "replaced_at", "replaced_by", "replaces")
+        "order_class", "created_at", "submitted_at", "filled_at", "canceled_at", "replaced_at", "replaced_by", "replaces")
 
 
 class Refused(RuntimeError):

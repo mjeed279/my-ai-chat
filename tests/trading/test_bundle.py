@@ -329,6 +329,18 @@ class Shrinking(unittest.TestCase):
         self.assertEqual(exposure.report([e], "t", exposure.ts(t(50)))["worst_no_stop_s"], 49)
 
 
+    def test_a_real_stop_that_was_touched(self):
+        """Paper broker, 2026-12-23, SPY: listed as held from the start; submitted_at became the moment of the touch."""
+        e = {"id": "1", "client_order_id": "t-e-3", "type": "market", "side": "buy", "qty": "1", "filled_qty": "1", "status": "filled", "created_at": "2026-12-23T15:09:47.323513048Z",
+             "submitted_at": "2026-12-23T15:09:47.343106743Z", "filled_at": "2026-12-23T15:09:48.048821Z", "legs": [
+                 {"id": "2", "client_order_id": "u2", "type": "limit", "side": "sell", "qty": "1", "filled_qty": "0", "status": "canceled", "created_at": "2026-12-23T15:09:47.323513048Z",
+                  "submitted_at": "2026-12-23T15:09:48.06907216Z", "canceled_at": "2026-12-23T15:10:14.854130106Z"},
+                 {"id": "3", "client_order_id": "u3", "type": "stop", "side": "sell", "qty": "1", "filled_qty": "1", "status": "filled", "created_at": "2026-12-23T15:09:47.323513048Z",
+                  "submitted_at": "2026-12-23T15:10:14.870623926Z", "filled_at": "2026-12-23T15:10:15.73714578Z"}]}
+        r = exposure.report([e], "t", exposure.ts("2026-12-23T15:20:00Z"))
+        self.assertEqual((r["status"], r["worst_no_stop_s"]), ("ok", 0))
+
+
 class ExitRaces(unittest.TestCase):
     """The target is being moved while the stop is hit."""
 

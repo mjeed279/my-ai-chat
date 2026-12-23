@@ -57,6 +57,8 @@ def ours(orders: list[dict], prefix: str) -> list[dict]:
                 continue
             seen.add(x["id"])
             live, filled = ts(x["submitted_at"]), num(x.get("filled_qty"))
+            if x.get("type") == "stop" and x.get("created_at"):   # Alpaca moves submitted_at to the moment a stop is touched
+                live = min(live, ts(x["created_at"]))
             if leg is not None:                               # inactive until the parent is complete
                 live = max(live, ts(o["filled_at"])) if o.get("filled_at") else None
             if filled > EPS and filled >= num(x.get("qty")) - EPS:

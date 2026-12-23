@@ -1,14 +1,18 @@
 from playwright.sync_api import sync_playwright
 import json,os
+def static(r):
+ name=r.request.url.split('?')[0].rsplit('/',1)[-1]
+ if name not in ('app.js','app.css','site-inspector.js'):return False
+ r.fulfill(path=name,content_type='text/css' if name.endswith('css') else 'application/javascript');return True
 with sync_playwright() as w:
  engine=os.environ.get('ENGINE','chromium')
  b=getattr(w,engine).launch()
- p=b.new_page(viewport={'width':320 if engine=='webkit' else 390,'height':844},is_mobile=True,has_touch=True)
+ p=b.new_page(viewport={'width':320 if engine=='webkit' else 390,'height':844},is_mobile=True,has_touch=True,service_workers='block')
  p.set_default_timeout(8000)
  errors=[]; req=[]
  p.on("pageerror",lambda e:errors.append(str(e)))
  def route(r):
-  if r.request.url=="https://example.org/site-inspector.js":return r.fulfill(path="site-inspector.js",content_type="application/javascript")
+  if static(r):return
   if r.request.url=='https://example.org/':return r.fulfill(path='index.html',content_type='text/html')
   if r.request.url.endswith('/chat'):
    req.append(r.request.post_data_json)
@@ -66,7 +70,7 @@ with sync_playwright() as w:
  click('q30Check')
  p.wait_for_function("document.getElementById('q30State').textContent.includes('جاهز')")
  assert calls==['POST','GET'],calls
- click('wtOpen')
+ p.locator('.settings-tabs [data-tab=tools]').click();click('wtOpen')
  p.wait_for_selector('#wtPrepare')
  assert p.locator('#wtModel').input_value()=='demo'
  assert p.evaluate("document.querySelector('#settingsDialog').scrollWidth-document.querySelector('#settingsDialog').clientWidth")<=1
@@ -81,11 +85,11 @@ with sync_playwright() as w:
  print('PASS') # Separate browser profiles and a one-use synthetic enrollment, never live secrets
  enrolled={'token':None,'used':False,'offline':False}
  def profile():
-  ctx=b.new_context(viewport={'width':390,'height':844},is_mobile=True,has_touch=True)
+  ctx=b.new_context(viewport={'width':390,'height':844},is_mobile=True,has_touch=True,service_workers='block')
   def mock(r):
    url=r.request.url
    headers={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'Authorization,Content-Type','Access-Control-Allow-Methods':'GET,POST,OPTIONS'}
-   if url=="https://example.org/my-ai-chat/site-inspector.js":return r.fulfill(path="site-inspector.js",content_type="application/javascript")
+   if static(r):return
    if url.startswith('https://example.org/'):return r.fulfill(path='index.html',content_type='text/html')
    if r.request.method=='OPTIONS':return r.fulfill(status=204,headers=headers)
    auth=enrolled['token'] and r.request.headers.get('authorization')=='Bearer '+enrolled['token']

@@ -3,12 +3,12 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
  const {call}=await import('./mock.mjs');
  const browser=await chromium.launch({args:['--no-sandbox']});
  try{
- const p=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+ const p=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true,serviceWorkers:'block'});
  p.on('pageerror',e=>console.error('pageerror',e.message));p.on('console',m=>{if(m.type()==='error')console.log(m.text().slice(0,120))});
  p.on('dialog',d=>d.accept());p.setDefaultTimeout(3300);
  await p.route('**/*',async r=>{
  const url=r.request().url();
- if(url.endsWith('/site-inspector.js'))return r.fulfill({contentType:'text/javascript',body:fs.readFileSync('site-inspector.js')});
+ const file=/\/(app\.js|app\.css|site-inspector\.js)\?v=/.exec(url)?.[1];if(file)return r.fulfill({contentType:file.endsWith('css')?'text/css':'text/javascript',body:fs.readFileSync(file)});
  if(url.includes('/trading-pro.html'))return r.fulfill({contentType:'text/html',body:fs.readFileSync('trading-pro.html')});
  if(url.includes('/motion-studio.html'))return r.fulfill({contentType:'text/html',body:fs.readFileSync('motion-studio.html')});
  if(url.includes('cdn.jsdelivr.net'))return r.abort();
@@ -30,7 +30,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict'),fs=r
  await f.locator('#png').click();await f.locator('a[download="MY-AI.png"]').waitFor();
  await p.click('#artClose');await p.click('#settings');await p.check('#motionPref');await p.click('#closeSettings');
  assert(await p.locator('html.still').count());
- async function open(){await p.click('#settings');await p.click('[data-tab=agents]');await p.waitForSelector('#teamStart:enabled')}
+ async function open(){await p.click('#settings');await p.click('[data-tab=tools]');await p.click('[data-tab=agents]');await p.waitForSelector('#teamStart:enabled')}
  await open();await p.fill('#teamText','تجربة');await p.check('#teamTest');await p.uncheck('#teamAuto');await p.click('#teamStart');await p.waitForSelector('#teamNext:visible');
  await p.reload();await open();await p.selectOption('#teamHistory',{index:1});await p.check('#teamAuto');await p.click('#teamNext');await p.waitForSelector('#teamResults textarea');
  await p.fill('#teamResults textarea','console.log(42)');await p.getByText('تشغيل اختبار JavaScript',{exact:true}).click();

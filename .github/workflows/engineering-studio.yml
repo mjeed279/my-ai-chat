@@ -2,7 +2,7 @@ name: Engineering Studio
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/engineering-studio.yml', 'index.html', 'tests/engineering_mobile.py', 'openspec/**']
+    paths: ['.github/workflows/engineering-studio.yml', 'index.html', 'src/**', 'app.js', 'app.css', 'tests/engineering_mobile.py', 'openspec/**']
   workflow_dispatch:
 permissions:
   contents: read
@@ -17,13 +17,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Check inline JavaScript
+      - name: Check JavaScript
         run: |
-          node -e "const html=require('fs').readFileSync('index.html','utf8'); for(const m of html.matchAll(/<script>([\s\S]*?)<\/script>/g)) new Function(m[1])"
+          node --check app.js
+          node --check sw.js
       - name: Build source context
         run: |
           mkdir -p bundle/guides
-          npx --yes repomix@1.19.0 --include 'index.html' --style markdown --output bundle/project.md
+          npx --yes repomix@1.19.0 --include 'index.html,src/**' --style markdown --output bundle/project.md
       - name: Fetch upstream guides as plain text without running their code
         run: |
           for repo in bmad-code-org/BMAD-METHOD Fission-AI/OpenSpec automazeio/ccpm coleam00/context-engineering-intro Wirasm/prp disler/claude-code-hooks-mastery karanb192/claude-code-hooks carlrannaberg/claudekit disler/claude-code-hooks-multi-agent-observability Piebald-AI/tweakcc kbwo/ccmanager Dicklesworthstone/claude_code_agent_farm dagger/container-use ryanmac/code-conductor edspencer/herdctl yamadashy/repomix coderamp-labs/gitingest zilliztech/claude-context BeehiveInnovations/pal-mcp-server peterkrueck/Claude-Code-Development-Kit basicmachines-co/basic-memory mem0ai/mem0 zilliztech/memsearch PrefectHQ/fastmcp modelcontextprotocol/inspector hangwin/mcp-chrome d-kimuson/claude-code-viewer sugyan/claude-code-webui jhlee0409/omnilogue Owloops/claude-powerline punkpeye/awesome-mcp-servers coder/agentapi humanlayer/humanlayer giuseppe-trisciuoglio/developer-kit humanlayer/12-factor-agents; do
@@ -84,7 +85,7 @@ jobs:
         run: |
           python -m pip install gitingest==0.3.1
           mkdir source
-          cp index.html source/
+          cp -r index.html src source/
           cp -r openspec source/
           gitingest source -o planning-kit/digest.txt
           test -s planning-kit/digest.txt

@@ -104,7 +104,7 @@ class BracketAlpaca(FakeAlpaca):
                 self._fill(s, int(s["qty"]), float(s["stop_price"]))
             self._fill(new, left, px)
         elif crossed and self.move == "part":
-            self._fill(new, left // 3, px)
+            self._fill(new, max(1, left // 3), px)
         return new
 
 
@@ -183,22 +183,30 @@ class Normal(unittest.TestCase):
 class BadAnswers(unittest.TestCase):
     def finish(self, **kw):
         r, b, wire, clock = run(**kw)
-        r.run(max_minutes=80)
+        r.run(max_minutes=400)
         self.assertEqual(held(b), 0, kinds(r))
         self.assertEqual(working(b), (0, 0), kinds(r))
         return r, b, wire, clock
 
-    def test_target_that_rests_is_moved_further_then_the_old_exit_takes_over(self):
-        r, b, _, clock = self.finish(move="rest")
-        self.assertEqual([c[2] for c in calls(b, "replace")], [100.09, 99.29])
-        self.assertIn("exit_fallback", kinds(r))
-        self.assertEqual(len(calls(b, "exit")), 1)
-        e = exposure.report(b.orders_, PREFIX, clock.now())
-        self.assertLessEqual(e["worst_no_stop_s"], 5)
+    def test_a_target_that_never_fills_or_never_moves_keeps_its_stop_until_the_last_minute(self):
+        for move in ("rest", "refuse"):
+            with self.subTest(move):
+                r, b, _, clock = self.finish(move=move)
+                self.assertEqual([c[2] for c in calls(b, "replace")][:3], [100.09, 99.29] if move == "rest" else [])
+                self.assertEqual(len(calls(b, "exit")), 1)
+                self.assertGreaterEqual(calls(b, "exit")[0][1], utc(15, 59))        # nobody took the stop away before
+                self.assertLess(calls(b, "exit")[0][1], utc(16, 0))
+                self.assertIn("unsafe_exit", kinds(r))
+                self.assertTrue(r.failed)
+                self.assertLessEqual(exposure.report(b.orders_, PREFIX, clock.now())["worst_no_stop_s"], 5)
 
-    def test_refused_move_falls_back(self):
-        r, b, *_ = self.finish(move="refuse")
-        self.assertEqual((len(calls(b, "replace")), len(calls(b, "exit"))), (0, 1))
+    def test_the_owners_emergency_stop_does_not_wait_for_the_close(self):
+        r, b, _, clock = run(path=hold, move="rest")
+        r.control_fn = lambda: (clock.now() < utc(10, 20), "flatten")
+        r.run(max_minutes=400)
+        self.assertEqual(held(b), 0)
+        self.assertLess(calls(b, "exit")[0][1], utc(10, 22))
+        self.assertIn("unsafe_exit", kinds(r))
 
     def test_partly_filled_move_sells_exactly_the_rest(self):
         r, b, wire, _ = self.finish(move="part")
@@ -250,7 +258,7 @@ class Killing(unittest.TestCase):
 
     def test_the_position_is_protected_wherever_the_process_dies(self):
         for kw in ({}, {"move": "part"}, {"move": "rest"}):
-            for n, method, path, _ in self.steps(**kw):
+            for n, method, path, _ in self.steps(**kw)[:12]:                  # a resting target is moved again every minute
                 for when in ("before", "after"):
                     label = f"{kw} {method} #{n} {when}"
                     with self.subTest(label):
@@ -258,7 +266,7 @@ class Killing(unittest.TestCase):
                         with self.assertRaises(Killed):
                             r.run(max_minutes=80)
                         stop, out = working(b)
-                        if "exit_fallback" not in kinds(r):        # the fallback is the old way, with its gap
+                        if "unsafe_exit" not in kinds(r):
                             self.assertTrue(stop == held(b) or out == held(b), (label, held(b), stop, out))
                         clock.sleep(600)
                         r2, _, wire2, _ = run(fake=b, clock=clock)
@@ -344,9 +352,9 @@ class Exposure(unittest.TestCase):
 class Experiment(unittest.TestCase):
     """bracket_probe.py on the simulated broker: it asks the right questions and cleans up."""
 
-    def probe(self, start=utc(10, 30), symbol="SPY", **kw):
+    def probe(self, start=utc(10, 30), symbol="SPY", path=lambda m: 100.0 if m < 29 else (100.7 if m < 62 else 100.5), **kw):
         clock = Clock(start)
-        b = BracketAlpaca(clock, N.tape(hold), **kw)
+        b = BracketAlpaca(clock, N.tape(path), **kw)
         b.orders_ = []                                               # nobody else in this symbol
         broker = N.AlpacaPaper("PK-test", "s", http=BracketWire(b), sleep=clock.sleep)
         p = bracket_probe.Probe(broker, symbol, "QQQ", sleep=clock.sleep, now=clock.now)
@@ -362,7 +370,7 @@ class Experiment(unittest.TestCase):
         json.dumps(out, default=str)
 
     def test_a_broker_that_differs_is_reported_and_left_clean(self):
-        for kw in ({"move": "rest"}, {"move": "both"}, {"move": "refuse"}):
+        for kw in ({"move": "rest"}, {"move": "both"}, {"move": "refuse"}, {"path": hold}):          # hold: the stop is never touched
             with self.subTest(**kw):
                 p, b = self.probe(**kw)
                 try:

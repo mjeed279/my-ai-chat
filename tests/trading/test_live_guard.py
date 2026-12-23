@@ -131,6 +131,10 @@ class Filter(unittest.TestCase):
         self.assertEqual((got, why), ([bar(0).ts, bar(2).ts], ["unconfirmed_extreme"]))
         got, why, _ = self.run_all([bar(0), bar(1, 90.0), bar(2, 90.5)])
         self.assertEqual((got, why), ([bar(0).ts, bar(1).ts, bar(2).ts], []))
+        got, why, _ = self.run_all([bar(0), bar(1, 94.0), bar(2, 91.0), bar(3, 88.0)])      # a real crash moves more than 1 % a minute
+        self.assertEqual((got, why), ([bar(m).ts for m in range(4)], []))
+        got, why, _ = self.run_all([bar(0), bar(1, 94.0), bar(2, 106.0), bar(3)])             # opposite jumps confirm nothing
+        self.assertEqual((got, why), ([bar(0).ts, bar(3).ts], ["unconfirmed_extreme"] * 2))
         got, _, f = self.run_all([bar(0), bar(1, 90.0)])
         self.assertEqual((got, f.held.close), ([bar(0).ts], 90.0))        # waits; decides nothing alone
 

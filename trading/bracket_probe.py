@@ -12,6 +12,9 @@ Questions, each answered from the broker's own records:
  4. Is the same client id refused a second time?
  5. Does a target moved to a price that rests leave the stop working?
  6. Does cancelling one leg cancel the other?
+ 7. Does a stop that is listed as "held" really sell when the price touches it, and does the
+    target then go? (A status is a word; only a fill is proof.)
+ 8. When the answer to an entry is lost after the broker took it, is it found by its id, once?
 
     python -m trading.bracket_probe --symbol SPY --send-paper-orders --out bracket.json
 """
@@ -28,6 +31,7 @@ from . import exposure
 from .paper import EPS, FINAL, AlpacaPaper, _num
 
 PREFIX = "myai-probe"
+NEAR, TOUCH_S = 0.0002, 180     # question 7: a stop this close below the price, and how long to wait for it
 KEEP = ("id", "client_order_id", "type", "side", "status", "qty", "filled_qty", "filled_avg_price", "limit_price", "stop_price", "time_in_force",
         "order_class", "submitted_at", "filled_at", "canceled_at", "replaced_at", "replaced_by", "replaces")
 
@@ -64,11 +68,11 @@ class Probe:
             self.sleep(.25)
             waited += .25
 
-    def enter(self) -> tuple[dict, dict, dict, float]:
+    def enter(self, below: float = .03) -> tuple[dict, dict, dict, float]:
         """A one-share GTC bracket: (entry, target, stop, fill price)."""
         self.n += 1
         ref = self.price()
-        o = self.b.submit_entry(self.sym, 1, 1, round(ref * .97, 2), f"{self.tag}-e-{self.n}", round(ref * 1.2, 2))
+        o = self.b.submit_entry(self.sym, 1, 1, round(ref * (1 - below), 2), f"{self.tag}-e-{self.n}", round(ref * 1.2, 2))
         o = self.until(o["id"], ("filled",))
         if o["status"] != "filled":
             raise Refused(f"entry {o['status']}")
@@ -146,6 +150,30 @@ class Probe:
             self.b.cancel(stop["id"])
             self.sleep(2)
             a["6_cancel_one_leg"] = {"stop": self.b.order(stop["id"])["status"], "target": self.b.order(m["id"])["status"]}
+            self.close()
+
+            e, target, stop, px = self.enter(NEAR)
+            s = self.until(stop["id"], ("filled", "canceled", "rejected", "expired"), TOUCH_S)
+            a["7_stop_touched"] = {"listed_before": stop["status"], "stop_price": stop.get("stop_price"), "stop": s["status"], "filled_at": s.get("filled_at"), "fill_price": s.get("filled_avg_price"),
+                                   "target_after": self.until(target["id"], FINAL, 10)["status"], "position_after": self.b.position(self.sym)}
+            self.close()
+
+            real, took = self.b.http, []
+
+            def deaf(method, url, headers, body=None):              # the order goes out, the answer does not come back
+                got = real(method, url, headers, body)
+                if method == "POST" and not took:
+                    took.append(got[0])
+                    raise TimeoutError("answer discarded by the experiment")
+                return got
+            self.b.http = deaf
+            try:
+                e, *_ = self.enter()
+            finally:
+                self.b.http = real
+            after = (self.start - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            same = [o for o in self.b.orders(self.sym, after) if o.get("client_order_id") == e["client_order_id"]]
+            a["8_lost_answer"] = {"broker_said": took, "found": e["status"], "orders_with_this_id": len(same), "position": _num((self.b.position(self.sym) or {"qty": 0})["qty"], "position")}
         finally:
             self.close()
             after = (self.start - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -167,6 +195,9 @@ def verdict(a: dict) -> dict:
         "stop ends by itself": g("2_moved_target", {}).get("stop_after") == "canceled",
         "our id can be found": g("3_listing", {}).get("client_id_kept") is True and (g("3_listing", {}).get("under_parent") or g("3_listing", {}).get("on_its_own")) is True,
         "a resting target leaves the stop": g("5_resting_target", {}).get("stop") in ("new", "accepted", "held"),
+        "a held stop sells when touched": g("7_stop_touched", {}).get("stop") == "filled" and g("7_stop_touched", {}).get("target_after") == "canceled"
+        and g("7_stop_touched", {}).get("position_after") is None,
+        "a lost answer leaves one order": g("8_lost_answer", {}).get("orders_with_this_id") == 1 and g("8_lost_answer", {}).get("position") == 1,
         "same id is refused": 400 <= (g("4_same_id_again", {}).get("status") or 0) < 500,
     }
     return {"supported": all(need.values()), "checks": need}

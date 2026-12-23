@@ -39,34 +39,8 @@ jobs:
       - name: Ask the paper broker
         run: |
           set -o pipefail
-          python -m trading.bracket_probe --symbol "$SYMBOL" --send-paper-orders --out bracket.json | tee bracket.txt
+          python -m trading.race_probe --symbol "$SYMBOL" --qty 5 --rounds 15 --send-paper-orders --out bracket.json | tee bracket.txt
           { echo '```'; cat bracket.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
-      - name: Read-only checks of the new readers on the real services
-        if: always()
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          python - <<'PY'
-          import os
-          from datetime import datetime, timezone
-          from trading import exposure, run_journal
-          from trading.paper import AlpacaPaper, build_book, NY
-          b = AlpacaPaper(os.environ["ALPACA_PAPER_KEY_ID"], os.environ["ALPACA_PAPER_SECRET"])
-          day = datetime.now(NY).date()
-          for s, p in (("QQQ", "myai-noise"), ("SPY", "myai-nobody")):
-              o = b.orders(s, "2026-12-21T00:00:00Z"); x = b.executions(s, "2026-12-21T00:00:00Z")
-              print(s, len(o), "orders", {k[:6]: len(v) for k, v in x.items()}, "executions")
-              k = build_book(o, p, day, x); print("book", k.qty, k.total, k.closed_by_others, exposure.report(o, p, datetime.now(timezone.utc))["status"])
-          try:
-              print("earlier runs:", run_journal.unresolved(os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"], "", day))
-          except RuntimeError as e:
-              print("earlier runs refused:", e)
-          from datetime import timedelta
-          import json
-          r = run_journal._get(run_journal.API + "/repos/" + os.environ["GITHUB_REPOSITORY"] + "/actions/artifacts?per_page=100", os.environ["GITHUB_TOKEN"])
-          a = [x for x in json.loads(r)["artifacts"] if x["name"].startswith("paper-log-")][:1]
-          print("zip bytes:", [len(run_journal._get(run_journal.API + "/repos/" + os.environ["GITHUB_REPOSITORY"] + f"/actions/artifacts/{x['id']}/zip", os.environ["GITHUB_TOKEN"])) for x in a])
-          PY
       - uses: actions/upload-artifact@v4
         if: always()
         with:

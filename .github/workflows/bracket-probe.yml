@@ -1,0 +1,46 @@
+name: Bracket experiment (paper, one share)
+# E2a of the final plan (room thread plan-16): does Alpaca's paper broker behave as
+# exit_mode "replace" needs? By hand only, only while the market is open. It sends real PAPER
+# orders for one share of a symbol the bot does not trade and closes them itself.
+# Not before the owner has detached the live-account tools from the scheduled task (S0).
+on:
+  workflow_dispatch:
+    inputs:
+      symbol:
+        description: Symbol, never the bot's own
+        default: SPY
+      confirm:
+        description: Type PAPER to send the orders
+        default: ''
+permissions:
+  contents: read
+concurrency:
+  group: bracket-probe
+  cancel-in-progress: false
+jobs:
+  probe:
+    if: inputs.confirm == 'PAPER'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      ALPACA_PAPER_KEY_ID: ${{ secrets.ALPACA_PAPER_KEY_ID }}
+      ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
+      SYMBOL: ${{ inputs.symbol }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Ask the paper broker
+        run: |
+          set -o pipefail
+          python -m trading.bracket_probe --symbol "$SYMBOL" --send-paper-orders --out bracket.json | tee bracket.txt
+          { echo '```'; cat bracket.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: bracket-probe
+          path: bracket.json
+          retention-days: 90

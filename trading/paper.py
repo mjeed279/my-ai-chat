@@ -18,11 +18,39 @@ Safety, all in code:
   (``max_notional``) with a buffer; a fill above the cap is flattened.
 - Every entry carries a server-side stop (OTO). Missing, short or partial protection is
   replaced; if that fails, entries stop and the position is liquidated.
+- A failed connection never ends the process: reads and cancels are retried, an order whose
+  answer was lost is looked up by its client id before it is sent again, and anything still
+  failing blocks entries while protection and exits keep being retried (every 5 s while the
+  position may be without a stop).
+- Protection comes first at start-up, before market data; a position left from an earlier day
+  is closed when the market is open and reported as a failed job when it is closed.
+- An entry whose answer was lost and that cannot be found blocks entries, on later days too, until
+  it is found or the owner starts a ``resume`` run: time alone never proves that it did not arrive.
+  Every entry is written to the log before it is sent, and a new run reads the earlier logs (``run_journal.py``), so a restart does not forget
+  it; an earlier log that cannot be read blocks entries too. An answer without its required fields,
+  or about another order, is no answer. An outage of two minutes is logged as ``broker_outage`` and
+  turns the job red.
+- The time without a working stop is measured from the broker's own timestamps (``exposure.py``),
+  every minute and again after a restart. More than 5 seconds, or a time that cannot be proven,
+  blocks entries and turns the job red.
+- ``exit_mode``: "cancel" (default) cancels the stop, then sends a market exit, so the position is
+  bare in between. "replace" enters with a GTC bracket and exits by moving its target to a
+  marketable price: the stop keeps working until the exit begins to fill, even if this process dies.
+  At the first partial fill Alpaca cancels the whole stop (seen on the paper broker, against its
+  documentation), so what is left is sold at market within seconds.
+  While the stop covers the position it is cancelled for an exit only in the last minute before the
+  close, because a position held overnight is worse, or when the owner's emergency stop could not
+  be carried out otherwise (``unsafe_exit``, a red job either way).
+  "replace" stays off until the paper experiment (``bracket_probe.py``) proves the broker's side.
+- Numbers from the broker and bars from the feed are checked before use (``live_guard.py``).
+- An exit is never sent while a stop of ours is unresolved, so both cannot fill.
 - Client order ids are deterministic (entry: signal bar and side; exit and stop: the
   position's entry and an attempt number), so two processes acting on the same state
   send the same id and Alpaca accepts only one.
-- A broker position that differs from the bot's own fills is foreign: no entries,
-  nothing touched, the job fails.
+- Trades of others in the same symbol: no entries and the job fails, but the bot still
+  protects and closes its own quantity, never more. If others closed part of the bot's
+  position, that part leaves its book at their price. A position that the order history does
+  not explain is not touched.
 - Control every minute: ``enabled`` on main and the latest manual flatten/resume run.
   Unreadable control, order history or price blocks entries; exits are never dropped
   for lateness, and an exit that cannot run yet is retried every minute.
@@ -34,6 +62,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import http.client
 import json
 import math
 import os
@@ -46,8 +75,10 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
 from .alpaca_data import NY, fetch_bars, to_session_rows
+from . import exposure, run_journal
 from .guard import assert_paper
 from .models import Bar, Position, Signal
+from .live_guard import BarFilter, LiveRiskManager, finite, price as is_price
 from .risk import RiskLimits, RiskManager
 from .strategies.noise import NoiseBoundaryMomentum
 
@@ -55,15 +86,17 @@ PAPER_URL = "https://paper-api.alpaca.markets"
 STRATEGIES = {"noise_momentum": NoiseBoundaryMomentum}
 WORKING = ("new", "accepted", "held", "pending_new", "partially_filled", "accepted_for_bidding",
            "pending_replace", "pending_cancel", "calculated")
+FINAL = ("filled", "canceled", "rejected", "expired", "replaced")
+STOPPING = ("new", "accepted", "held", "partially_filled")     # a stop that the broker says is working, not only received
 EPS = 1e-6
 
 
-def _http(method: str, url: str, headers: dict, body: dict | None = None):
+def _http(method: str, url: str, headers: dict, body: dict | None = None, timeout: float = 30):
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method,
                                  headers={**headers, "Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=30) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             raw = r.read()
             return r.status, (json.loads(raw) if raw else None)
     except urllib.error.HTTPError as e:
@@ -72,6 +105,56 @@ def _http(method: str, url: str, headers: dict, body: dict | None = None):
             return e.code, json.loads(raw)
         except ValueError:
             return e.code, {"message": raw.decode(errors="replace")[:300]}
+
+
+def _order_http(method: str, url: str, headers: dict, body: dict | None = None):
+    """Trading calls: one hung connection must stay inside the 5 seconds a position may be bare."""
+    return _http(method, url, headers, body, timeout=4)
+
+
+class BrokerError(RuntimeError):
+    """The broker could not be reached or gave no usable answer. For an order this means that
+    it may or may not have arrived."""
+
+
+TRANSIENT = (408, 425, 429, *range(500, 600))    # no usable answer: an order may still have arrived
+EMERGENCY = ("emergency_stop", "manual_emergency")
+LAST_RESORT = timedelta(seconds=60)       # before the close: an exit now matters more than keeping the stop
+OUTAGE = timedelta(minutes=2)
+FAR_TARGET = 0.20                         # a bracket's target, out of reach until we move it
+EXIT_PADS = (0.002, 0.01)                 # how far through the last price the moved target goes, first and second try
+EXIT_TRIES = 4                            # moves in one go; then again within the minute, the stop still working
+PART_WAIT_S = 1.5                         # Alpaca cancels the whole stop at the target's first partial fill: finish at once
+EXIT_WAIT_S = 10.0                        # then the next step; the stop works all the while
+ORDER = (dict, ("id", "status"))
+
+
+def shaped(data, shape, what: str):
+    """The answer itself, if it is one: right type, required fields present."""
+    if not isinstance(data, shape[0]) or any(data.get(k) is None for k in shape[1]):
+        raise BrokerError(f"{what}: incomplete answer")
+    return data
+
+
+def same_order(data: dict, body: dict) -> dict:
+    """An answer about another order, side or size is no answer about ours."""
+    for k in ("client_order_id", "symbol", "side"):
+        if data.get(k) is not None and data[k] != body[k]:
+            raise BrokerError(f"the answer is about another order: {k} {data[k]!r}")
+    if data.get("qty") is not None and abs(_num(data["qty"], "order qty") - float(body["qty"])) > EPS:
+        raise BrokerError(f"the answer is about another order: qty {data['qty']!r}")
+    return data
+
+
+def _num(x, what: str) -> float:
+    """A number from the broker. One that is not a number is an unreadable answer, never a zero."""
+    try:
+        v = float(x)
+    except (TypeError, ValueError):
+        v = math.nan
+    if not finite(v):
+        raise BrokerError(f"{what} is not a number: {x!r}")
+    return v
 
 
 def to_local(iso: str) -> datetime:
@@ -90,30 +173,114 @@ def is_duplicate(e: Exception) -> bool:
 class AlpacaPaper:
     """The few paper trading calls the runner needs. Nothing here can reach a live account."""
 
-    def __init__(self, key: str, secret: str, base: str = PAPER_URL, http=_http):
+    def __init__(self, key: str, secret: str, base: str = PAPER_URL, http=_order_http, sleep=_time.sleep):
         self.base = assert_paper(base, key).rstrip("/")
         self.h = {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret}
-        self.http = http
+        self.http, self.sleep = http, sleep
 
-    def _call(self, method, path, body=None, ok=(200, 204, 207)):
-        status, data = self.http(method, self.base + path, self.h, body)
-        if status not in ok:
-            raise RuntimeError(f"{method} {path} -> {status}: {(data or {}).get('message', data)}")
-        return data
+    def _once(self, method, path, body=None):
+        """One request. Every connection failure becomes BrokerError: urllib raises URLError,
+        timeouts, resets and broken answers, and none of them is a RuntimeError."""
+        try:
+            return self.http(method, self.base + path, self.h, body)
+        except PermissionError:              # a read-only wrapper refusing a write
+            raise
+        except (OSError, http.client.HTTPException, ValueError) as e:
+            raise BrokerError(f"{method} {path.split('?')[0]}: {type(e).__name__}: {e}") from e
 
-    def clock(self) -> dict:
-        return self._call("GET", "/v2/clock")
+    def _request(self, method, path, body=None, tries: int = 3):
+        """Reads and cancels can be repeated safely."""
+        for i in range(tries):
+            last = i == tries - 1
+            try:
+                status, data = self._once(method, path, body)
+            except BrokerError:
+                if last:
+                    raise
+            else:
+                if status not in TRANSIENT or last:
+                    return status, data
+            self.sleep(0.25 * 2 ** i)
 
-    def account(self) -> dict:
-        return self._call("GET", "/v2/account")
+    def _submit(self, body: dict, resend: bool = True) -> dict:
+        """Send an order. When the answer is lost, look the order up by its client id; send it
+        again (same id, so Alpaca can accept only one) only when it is not there. Entries are
+        not sent again: by then they are late."""
+        cid, lost = body["client_order_id"], None
+        for i in range(3 if resend else 1):
+            try:
+                status, data = self._once("POST", "/v2/orders", body)
+                if status in (200, 201):
+                    return same_order(shaped(data, ORDER, "POST /v2/orders"), body)
+                e = f"POST /v2/orders -> {status}: {(data or {}).get('message', data)}"
+                if status not in TRANSIENT:
+                    if lost and is_duplicate(RuntimeError(e)):
+                        found = self.by_client_id(cid)
+                        if found:
+                            return found
+                    raise RuntimeError(e)
+                lost = BrokerError(e)
+            except BrokerError as e:
+                lost = e
+            self.sleep(0.25 * 2 ** i)
+            found = self.by_client_id(cid)
+            if found:
+                return found
+        raise lost
 
-    def position(self, symbol: str) -> dict | None:
-        status, data = self.http("GET", f"{self.base}/v2/positions/{symbol}", self.h, None)
+    def replace(self, order_id: str, limit: float, client_id: str) -> dict:
+        """Move a working limit order to a new price; the order that takes its place carries our id.
+        A lost answer is looked up, never repeated blindly."""
+        body = {"limit_price": f"{limit:.2f}", "client_order_id": client_id}
+        try:
+            status, data = self._once("PATCH", f"/v2/orders/{order_id}", body)
+            if status in (200, 201):
+                return shaped(data, ORDER, "PATCH order")
+            e = f"PATCH order -> {status}: {data.get('message', data) if isinstance(data, dict) else data}"
+            if status not in TRANSIENT and not is_duplicate(RuntimeError(e)):
+                raise RuntimeError(e)
+            lost: Exception = BrokerError(e)
+        except BrokerError as e:
+            lost = e
+        for i in range(3):
+            self.sleep(0.25 * 2 ** i)
+            found = self.by_client_id(client_id)
+            if found:
+                return found
+        raise lost
+
+    def by_client_id(self, cid: str) -> dict | None:
+        q = urllib.parse.urlencode({"client_order_id": cid})
+        status, data = self._request("GET", f"/v2/orders:by_client_order_id?{q}")
         if status == 404:
             return None
         if status != 200:
-            raise RuntimeError(f"GET position {symbol} -> {status}")
+            raise BrokerError(f"GET order by client id -> {status}")
+        data = shaped(data, ORDER, "GET order by client id")
+        if data.get("client_order_id") != cid:
+            raise BrokerError(f"asked for order {cid}, the answer is about {data.get('client_order_id')!r}")
         return data
+
+    def _call(self, method, path, body=None, ok=(200, 204, 207), shape=None):
+        status, data = self._request(method, path, body)
+        if status not in ok:
+            kind = BrokerError if status in TRANSIENT else RuntimeError
+            raise kind(f"{method} {path} -> {status}: {data.get('message', data) if isinstance(data, dict) else data}")
+        return shaped(data, shape, f"{method} {path}") if shape else data
+
+    def clock(self) -> dict:
+        return self._call("GET", "/v2/clock", shape=(dict, ("is_open", "next_open", "next_close")))
+
+    def account(self) -> dict:
+        return self._call("GET", "/v2/account", shape=(dict, ("status",)))
+
+    def position(self, symbol: str) -> dict | None:
+        status, data = self._request("GET", f"/v2/positions/{symbol}")
+        if status == 404:
+            return None
+        if status != 200:
+            raise BrokerError(f"GET position {symbol} -> {status}")
+        return shaped(data, (dict, ("qty",)), "GET position")
 
     def orders(self, symbol: str, after_iso: str, limit: int = 500, max_pages: int = 50) -> list[dict]:
         """Every order for the symbol submitted after ``after_iso``, oldest first, legs nested.
@@ -125,7 +292,9 @@ class AlpacaPaper:
                                         "limit": limit, "nested": "true"})
             page = self._call("GET", f"/v2/orders?{q}")
             if not isinstance(page, list):
-                raise RuntimeError("order history: unexpected response")
+                raise BrokerError("order history: unexpected response")
+            for o in page:
+                shaped(o, (dict, ("id", "status", "submitted_at")), "order history")
             new = [o for o in page if o["id"] not in seen]
             seen.update(o["id"] for o in new)
             out += new
@@ -137,25 +306,54 @@ class AlpacaPaper:
             after = (last - timedelta(seconds=1)).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
         raise RuntimeError(f"order history truncated after {max_pages} pages")
 
+    def executions(self, symbol: str, after_iso: str, max_pages: int = 100) -> dict[str, list]:
+        """{order id: [(time, signed qty, price)]}: every single execution, others' included. An
+        order's own record has one time for all its parts, which is too late for the first ones."""
+        out: dict[str, list] = {}
+        token = None
+        for _ in range(max_pages):
+            q = urllib.parse.urlencode({"after": after_iso, "direction": "asc", "page_size": 100, **({"page_token": token} if token else {})})
+            page = self._call("GET", f"/v2/account/activities/FILL?{q}")
+            if not isinstance(page, list):
+                raise BrokerError("executions: unexpected answer")
+            for x in page:
+                x = shaped(x, (dict, ("id", "order_id", "symbol", "side", "qty", "price", "transaction_time")), "execution")
+                if x["symbol"] == symbol:
+                    sign = 1 if x["side"] == "buy" else -1
+                    out.setdefault(x["order_id"], []).append((to_local(x["transaction_time"]), sign * _num(x["qty"], "executed qty"), _num(x["price"], "executed price")))
+            if len(page) < 100:
+                return out
+            if page[-1]["id"] == token:
+                raise BrokerError("executions: no progress between pages")
+            token = page[-1]["id"]
+        raise BrokerError(f"executions truncated after {max_pages} pages")
+
     def order(self, order_id: str) -> dict:
-        return self._call("GET", f"/v2/orders/{order_id}?nested=true")
+        return self._call("GET", f"/v2/orders/{order_id}?nested=true", shape=ORDER)
 
     def cancel(self, order_id: str) -> None:
         self._call("DELETE", f"/v2/orders/{order_id}", ok=(200, 204, 404, 422))
 
-    def submit_entry(self, symbol: str, qty: float, side: int, stop: float, client_id: str) -> dict:
-        return self._call("POST", "/v2/orders", {
+    def submit_entry(self, symbol: str, qty: float, side: int, stop: float, client_id: str,
+                     target: float | None = None) -> dict:
+        if target is not None:               # a bracket whose far target is only a handle for the exit
+            return self._submit({
+                "symbol": symbol, "qty": _qty(qty), "side": "buy" if side > 0 else "sell",
+                "type": "market", "time_in_force": "gtc", "order_class": "bracket",
+                "take_profit": {"limit_price": f"{target:.2f}"}, "stop_loss": {"stop_price": f"{stop:.2f}"},
+                "client_order_id": client_id}, resend=False)
+        return self._submit({
             "symbol": symbol, "qty": _qty(qty), "side": "buy" if side > 0 else "sell",
             "type": "market", "time_in_force": "day", "order_class": "oto",
-            "stop_loss": {"stop_price": f"{stop:.2f}"}, "client_order_id": client_id})
+            "stop_loss": {"stop_price": f"{stop:.2f}"}, "client_order_id": client_id}, resend=False)
 
     def submit_market(self, symbol: str, qty: float, side: int, client_id: str) -> dict:
-        return self._call("POST", "/v2/orders", {
+        return self._submit({
             "symbol": symbol, "qty": _qty(qty), "side": "buy" if side > 0 else "sell",
             "type": "market", "time_in_force": "day", "client_order_id": client_id})
 
     def submit_stop(self, symbol: str, qty: float, side: int, stop: float, client_id: str) -> dict:
-        return self._call("POST", "/v2/orders", {
+        return self._submit({
             "symbol": symbol, "qty": _qty(qty), "side": "buy" if side > 0 else "sell",
             "type": "stop", "stop_price": f"{stop:.2f}", "time_in_force": "day", "client_order_id": client_id})
 
@@ -176,7 +374,7 @@ def _side(o) -> int:
 
 
 def _filled(o) -> float:
-    return float(o.get("filled_qty") or 0)
+    return _num(o.get("filled_qty") or 0, "filled_qty")
 
 
 def fill_time(o) -> datetime:
@@ -200,26 +398,64 @@ class Book:
     pending_exit: bool = False
     n_exits: int = 0                                   # exit orders already sent for ``key``
     n_stops: int = 0                                   # replacement stops already sent for ``key``
+    total: float = 0.0                                 # every fill in the symbol, others' included
+    entry_side: int = 0                                # side and day of the position's entry
+    entry_day: date | None = None
+    closed_by_others: date | None = None               # last day others closed some of our position
+    cuts: list = field(default_factory=list)           # (local ts, signed qty): our shares that others closed
 
     def stops(self) -> list:
         return [o for o in self.open_ours if o.get("type") == "stop"]
+
+    def targets(self) -> list:
+        """Working limit orders on the exit side: a bracket's target, or the exit it became."""
+        return [o for o in self.open_ours if o.get("type") == "limit" and _side(o) * self.qty < 0]
+
+    def exits(self) -> list:
+        return [o for o in self.open_ours if o.get("type") in ("stop", "limit")]
 
     def working_entries(self, prefix: str) -> list:
         return [o for o in self.open_ours if str(o.get("client_order_id", "")).startswith(prefix + "-e-")]
 
 
-def build_book(orders: list[dict], prefix: str, today: date) -> Book:
+def strangers(orders: list[dict], prefix: str) -> bool:
+    """Has anybody else traded this symbol in the account?"""
+    return any(_filled(x) > EPS for o in orders if not str(o.get("client_order_id", "")).startswith(prefix + "-") for x in (o, *(o.get("legs") or [])))
+
+
+def parts(x: dict, executions: dict | None, ours: bool) -> list[tuple]:
+    """An order's fills as (local time, signed qty, price). With ``executions``, each at its own time;
+    others' orders whose parts do not add up are unreadable, because their order in time decides
+    what is ours. Our own may lag by a moment: the order's own record is then exact enough."""
+    q = _filled(x)
+    if q <= EPS or not x.get("filled_avg_price"):
+        return []
+    if executions is not None:
+        got = executions.get(x["id"], [])
+        if abs(sum(n for _, n, _ in got) - _side(x) * q) < EPS:
+            return got
+        if not ours:
+            raise BrokerError(f"others' order {x['id']}: executions do not add up to its filled quantity")
+    return [(fill_time(x), _side(x) * q, _num(x["filled_avg_price"], "fill price"))]
+
+
+def build_book(orders: list[dict], prefix: str, today: date, executions: dict | None = None) -> Book:
     """Our orders are ``prefix-e-`` (entries, OTO), ``prefix-x-`` (exits) and ``prefix-s-``
     (replacement stops); a stop leg belongs to us through its parent. Quantities are
     filled_qty as floats, so partial and fractional fills count exactly."""
     b = Book()
+    # An order that replaced a bracket leg may be listed under its parent, on its own, or both.
+    legs = {x["id"] for o in orders for x in (o.get("legs") or []) if x.get("id")}
+    orders = [o for o in orders if o.get("id") is None or o["id"] not in legs]
     mine = [o for o in orders if str(o.get("client_order_id", "")).startswith(prefix + "-")]
+    every = []                                         # (local ts, signed qty, price, ours)
+    for o in orders:
+        ours = str(o.get("client_order_id", "")).startswith(prefix + "-")
+        for x in [o, *(o.get("legs") or [])]:
+            every += [(*f, ours) for f in parts(x, executions, ours)]
     for o in mine:
         cid = o["client_order_id"]
         for x in [o, *(o.get("legs") or [])]:
-            q = _filled(x)
-            if q > EPS and x.get("filled_avg_price"):
-                b.fills.append((fill_time(x), _side(x) * q, float(x["filled_avg_price"])))
             if x.get("status") in WORKING:
                 b.open_ours.append(x)
                 if str(x.get("client_order_id", "")).startswith(prefix + "-x-"):
@@ -228,20 +464,35 @@ def build_book(orders: list[dict], prefix: str, today: date) -> Book:
             if fill_time(o).date() == today:
                 b.trades_today += 1
             b.key = cid[len(prefix) + 3:]
-            b.entry_price = float(o["filled_avg_price"])
-            b.last_stop = next((float(l["stop_price"]) for l in o.get("legs") or []
+            b.entry_price = _num(o["filled_avg_price"], "entry price")
+            b.entry_side, b.entry_day = _side(o), fill_time(o).date()
+            b.last_stop = next((_num(l["stop_price"], "stop price") for l in o.get("legs") or []
                                 if l.get("type") == "stop" and l.get("stop_price")), None)
     if b.key:
-        for o in mine:
-            cid = o["client_order_id"]
+        for o in [x for o in mine for x in (o, *(o.get("legs") or []))]:
+            cid = str(o.get("client_order_id", ""))
             if cid.startswith(f"{prefix}-x-{b.key}-"):
                 b.n_exits += 1
             if cid.startswith(f"{prefix}-s-{b.key}-"):
                 b.n_stops += 1
                 if o.get("stop_price"):
-                    b.last_stop = float(o["stop_price"])
-    b.fills.sort(key=lambda f: f[0])
-    b.qty = sum(q for _, q, _ in b.fills)
+                    b.last_stop = _num(o["stop_price"], "stop price")
+    # Fills in time order. The bot only enters when the account holds nothing else in the
+    # symbol, so what others sell against our position beyond what they bought is ours: it
+    # leaves our book as an exit at their price.
+    for ts, q, px, ours in sorted(every, key=lambda f: f[0]):
+        b.total += q
+        if ours:
+            b.fills.append((ts, q, px))
+            b.qty += q
+        elif abs(b.qty) > EPS and q * b.qty < 0:
+            side = 1 if b.qty > 0 else -1
+            cut = abs(b.qty) - max(0.0, min(abs(b.qty), b.total * side))
+            if cut > EPS:
+                b.fills.append((ts, -side * cut, px))
+                b.qty -= side * cut
+                b.closed_by_others = ts.date()
+                b.cuts.append((ts, -side * cut))
     if abs(b.qty) < EPS:
         b.qty = 0.0
     return b
@@ -289,10 +540,13 @@ def github_control(repo: str, token: str, http=_http) -> tuple[bool, str]:
 
 class Runner:
     def __init__(self, cfg: dict, broker: AlpacaPaper, bars_fn, now_fn=None, sleep_fn=_time.sleep, log=print,
-                 control_fn=None):
+                 control_fn=None, earlier_fn=None):
+        self.earlier_fn = earlier_fn           # today's entries that earlier runs sent without learning their fate
+        self.earlier_read = earlier_fn is None
         self.cfg, self.broker, self.bars_fn, self.log_fn = cfg, broker, bars_fn, log
         self.control_fn = control_fn or (lambda: (True, "no control source"))
         self.now = now_fn or (lambda: datetime.now(timezone.utc))
+        self.mono = (lambda: now_fn().timestamp()) if now_fn else _time.monotonic     # real time spent, network included
         self.sleep = sleep_fn
         self.sym = cfg["symbol"]
         self.prefix = cfg.get("client_prefix", "myai-paper")
@@ -303,11 +557,18 @@ class Runner:
         self.max_mark_age = timedelta(seconds=cfg.get("max_mark_age_s", 180))
         self.limits = RiskLimits(allow_short=bool(cfg.get("allow_short")))
         self.strategy = STRATEGIES[cfg["strategy"]](allow_short=bool(cfg.get("allow_short")))
+        self.exit_mode = cfg.get("exit_mode", "cancel")
+        if self.exit_mode not in ("cancel", "replace"):
+            raise ValueError(f"exit_mode {self.exit_mode!r}")
         self.max_lateness = timedelta(seconds=cfg.get("max_lateness_s", 45))
         self.events: list[dict] = []
         self.bar_delays: list[float] = []
         self.hist: list[Bar] = []              # completed bars, time order (warm-up + live)
-        self.last_ts: datetime | None = None
+        self.last_ts: datetime | None = None   # newest bar received, used or not
+        self.filter = BarFilter()
+        self.lost: dict[str, datetime] = {}    # entries sent without a usable answer -> when
+        self.down_since: datetime | None = None
+        self.down_logged = False
         self.blocks: dict[str, bool] = {}      # reasons entries are blocked right now
         self.exit_due: str | None = None       # an exit signal that could not run yet
         self.foreign_strikes = 0
@@ -315,6 +576,16 @@ class Runner:
         self.failed = False
         self._replay: Replay | None = None
         self._flattening = False
+        self.warmed = False                    # risk needs the replayed bars; protection does not
+        self.exposed = False                   # our position may be without a stop right now
+        self.close_utc: datetime | None = None
+        self.orders_seen: list[dict] | None = None     # the last order history read
+        self._executions: tuple | None = None
+        self.reads = 0                         # order histories read so far
+        self.confirmed: dict[str, int] = {}    # orders of this run that the broker acknowledged, and after which read:
+                                               # every later history must show them
+        self.restoring: str | None = None      # a new stop that is not confirmed yet
+        self.measured: dict[str, tuple] = {}   # position start -> what was logged about its exposure
         self.last_book: Book | None = None     # what the strategy is told while history is unreadable
 
     def log(self, kind, **kw):
@@ -340,30 +611,154 @@ class Runner:
 
     # state -------------------------------------------------------------------------
     def book(self) -> Book:
-        orders = self.broker.orders(self.sym, f"{self.start_date}T00:00:00Z")
-        return build_book(orders, self.prefix, self._local(self.now()).date())
+        since = f"{self.start_date}T00:00:00Z"
+        orders = self.broker.orders(self.sym, since)
+        ex = self.broker.executions(self.sym, since) if strangers(orders, self.prefix) else None
+        b = build_book(orders, self.prefix, self._local(self.now()).date(), ex)
+        self.orders_seen = orders
+        self.reads += 1
+        return b
 
     def safe_book(self) -> Book | None:
         try:
             b = self.book()
         except Exception as e:                 # never compute risk from a partial history
             self.block("book_unreadable", error=str(e)[:160])
+            self.unreached(e)
             return None
         self.unblock("book_unreadable")
         self.last_book = b
         return b
 
+    def guarded(self, fn, *args, **kw):
+        """Run one step; whatever it raises, the session goes on protecting the position. An
+        unreachable broker blocks entries until it answers; a programming error until a restart."""
+        try:
+            return fn(*args, **kw)
+        except RuntimeError as e:              # BrokerError included
+            self.block("broker_unreachable", error=str(e)[:160])
+        except Exception as e:
+            self.failed = True
+            self.block("internal_error")
+            self.log("internal_error", step=getattr(fn, "__name__", "?"), error=f"{type(e).__name__}: {e}"[:200])
+        return None
+
+    def unreached(self, e: Exception) -> None:
+        if not isinstance(e, BrokerError):
+            return
+        self.down_since = self.down_since or self.now()
+        if not self.down_logged and self.now() - self.down_since >= OUTAGE:
+            self.down_logged = self.failed = True
+            self.log("broker_outage", seconds=round((self.now() - self.down_since).total_seconds()), error=str(e)[:160])
+
+    def reached(self) -> None:
+        if self.down_logged:
+            self.log("broker_back", seconds=round((self.now() - self.down_since).total_seconds()))
+        self.down_since, self.down_logged = None, False
+
+    def settle_lost(self) -> None:
+        """Entries whose answer was lost, in this run or an earlier one, of today or a day before. Only
+        finding the order settles it (the book then counts it). Not finding it proves nothing, however
+        long it takes: entries stay blocked until it is found or the owner starts a ``resume`` run."""
+        if not self.earlier_read:
+            try:
+                for cid in self.earlier_fn(self._local(self.now()).date()):
+                    self.lost.setdefault(cid, self.now())
+                    self.log("order_carried", order=cid)     # so that the next run finds it in this log
+                self.log(run_journal.READ)                   # everything before this log is accounted for in it
+                self.earlier_read = True
+                self.unblock("earlier_run_unknown")
+            except Exception as e:
+                self.block("earlier_run_unknown", error=f"{type(e).__name__}: {e}"[:160])
+        for cid in list(self.lost):
+            try:
+                o = self.broker.by_client_id(cid)
+            except RuntimeError:
+                o = None
+            if o is not None:
+                del self.lost[cid]
+                self.confirmed[cid] = self.reads
+                self.log("order_resolved", order=cid, outcome="found", status=o.get("status"))
+            else:
+                self.block("order_unknown", order=cid)
+        if not self.lost:
+            self.unblock("order_unknown")
+
+    def own_executions(self, fresh: bool = False) -> dict:
+        """Everybody's single executions with exact times. Read again when something of ours has
+        filled, every five minutes, and at the end: one whose order the list does not show counts."""
+        key = sorted((x["id"], str(x.get("filled_qty"))) for o in self.orders_seen if str(o.get("client_order_id", "")).startswith(self.prefix + "-")
+                     for x in (o, *(o.get("legs") or [])) if _filled(x) > EPS)
+        if fresh or self._executions is None or self._executions[0] != key or self.now() - self._executions[2] > timedelta(minutes=5):
+            got = self.broker.executions(self.sym, f"{self.start_date}T00:00:00Z")
+            rows = {i: [(t.replace(tzinfo=NY), q) for t, q, _ in v] for i, v in got.items()}
+            if any(abs(sum(abs(q) for _, q in rows.get(i, [])) - _num(n, "filled qty")) > EPS for i, n in key) or exposure.strays(self.orders_seen, rows):
+                return rows                    # not complete yet: say so now, ask again next time
+            self._executions = (key, rows, self.now())
+        return self._executions[1]
+
+    def measure(self, final: bool = False) -> None:
+        """Seconds without a working stop, from the broker's records: also for what happened before
+        this process started. A breach today blocks entries and fails the job; so does not knowing."""
+        try:
+            b = self.last_book if self.orders_seen is not None and self.last_book is not None and "book_unreadable" not in self.blocks else None
+            if b is not None:
+                shown = {str(o.get("client_order_id")) for o in self.orders_seen}
+                gone = {c for c, n in self.confirmed.items() if n < self.reads and c not in shown}
+                if gone:
+                    raise BrokerError(f"the history lacks orders that the broker had confirmed: {', '.join(sorted(gone))[:100]}")
+            cuts = [] if b is None else [(ts.replace(tzinfo=NY), q) for ts, q in b.cuts]
+            rep = exposure.report(self.orders_seen, self.prefix, self.now(), cuts, self.own_executions(final)) if b is not None else {"status": "unknown", "error": "order history unreadable", "positions": []}
+        except Exception as e:
+            rep = {"status": "unknown", "error": f"{type(e).__name__}: {e}"[:160], "positions": []}
+        if rep["status"] == "unknown":
+            self.block("protection_unknown", error=rep["error"])
+            if final:
+                self.failed = True
+                self.log("exposure", status="unknown", error=rep["error"])
+            return
+        self.unblock("protection_unknown")
+        today = self._local(self.now()).date()
+        for x in rep["positions"]:
+            bad, open_ = x["start"] in rep["breaches"], bool(x.get("still_open"))
+            now_ = (bad, open_)
+            if self.measured.get(x["start"]) != now_ and (bad or not open_):
+                self.log("exposure", status="breach" if bad else "ok", limit_s=exposure.LIMIT_S, **{k: v for k, v in x.items() if k != "seconds"})
+            self.measured[x["start"]] = now_
+            if bad and (open_ or self._local(exposure.ts(x["end"])).date() == today):
+                self.failed = True
+                self.block("unprotected_time", no_stop_s=x["no_stop_s"], start=x["start"])
+
+    def cancel(self, order_id: str) -> bool:
+        try:
+            self.broker.cancel(order_id)
+            return True
+        except RuntimeError as e:
+            self.log("cancel_failed", order=order_id, error=str(e)[:160])
+            return False
+
+    def owns(self, b: Book, qty: float) -> bool:
+        """Is our book certain, given the broker's position? Yes when they agree, and when the
+        difference is exactly others' fills and our quantity is still inside the position."""
+        if abs(qty - b.qty) <= EPS:
+            return True
+        return abs(qty - b.total) <= EPS and (b.qty == 0 or (qty * b.qty > 0 and abs(qty) >= abs(b.qty) - EPS))
+
     def broker_qty(self) -> tuple[float, dict | None]:
         p = self.broker.position(self.sym)
-        q = float(p["qty"]) if p and p.get("qty") not in (None, "") else 0.0
+        q = _num(p["qty"], "position") if p and p.get("qty") not in (None, "") else 0.0
         return (0.0 if abs(q) < EPS else q), p
 
     def mark(self, p: dict | None) -> float | None:
         """Price for risk: Alpaca's current price of the position, else the last completed
         bar while it is fresh. A stale price blocks entries."""
-        if p and p.get("current_price"):
+        try:
+            px = float(p["current_price"]) if p and p.get("current_price") else None
+        except (TypeError, ValueError):
+            px = None
+        if is_price(px):
             self.unblock("stale_mark")
-            return float(p["current_price"])
+            return px
         if not self.hist:
             return None
         age = self._local(self.now()) - (self.hist[-1].ts + timedelta(minutes=1))
@@ -378,7 +773,7 @@ class Runner:
         start of today). Incremental: earlier bars are replayed once per run."""
         st = self._replay
         if st is None or b.fills[:st.nf] != st.applied:
-            st = Replay(RiskManager(self.limits, self.cap))
+            st = Replay(LiveRiskManager(self.limits, self.cap))
         fills = b.fills
         while st.ib < len(self.hist):
             bar = self.hist[st.ib]
@@ -421,28 +816,51 @@ class Runner:
         b = self.safe_book()
         if b is None:
             return None
-        qty, p = self.broker_qty()
+        try:
+            qty, p = self.broker_qty()
+        except RuntimeError as e:
+            self.block("broker_unreachable", error=str(e)[:160])
+            self.unreached(e)
+            return None
+        self.unblock("broker_unreachable")
+        self.reached()
+        self.settle_lost()
         if abs(qty - b.qty) > EPS:
             self.foreign_strikes += 1
+            known = self.owns(b, qty)
             if self.foreign_strikes >= 2:      # one mismatch can be a fill in flight
-                self.block("foreign_position", broker_qty=qty, our_qty=b.qty)
-                if not self.failed:
+                if "foreign_position" not in self.blocks:
                     self.log("foreign_position", broker_qty=qty, our_qty=b.qty,
-                             note="the account holds a position the bot did not make; touching nothing")
+                             note="others trade this symbol in the account; " +
+                                  ("only our own quantity is managed" if known else "touching nothing"))
+                self.block("foreign_position", broker_qty=qty, our_qty=b.qty)
                 self.failed = True
-            return b
-        self.foreign_strikes = 0
+            if not known:
+                return b
+        else:
+            self.foreign_strikes = 0
+        if b.closed_by_others == self._local(self.now()).date():
+            if "closed_by_others" not in self.blocks:
+                self.log("closed_by_others", our_qty=b.qty, note="someone closed our position; no entries today")
+            self.block("closed_by_others")
         now = self.now()
         for o in b.working_entries(self.prefix):     # an entry still working after a minute is stale
             sub = datetime.fromisoformat(o["submitted_at"].replace("Z", "+00:00"))
             if now - sub > timedelta(seconds=60):
-                self.broker.cancel(o["id"])
-                self.log("stale_entry_cancelled", order=o["client_order_id"], status=o.get("status"))
+                if self.cancel(o["id"]):
+                    self.log("stale_entry_cancelled", order=o["client_order_id"], status=o.get("status"))
         if b.qty == 0:
-            for o in b.stops():                      # a stop of ours with nothing to protect
-                self.broker.cancel(o["id"])
-                self.log("dangling_stop_cancelled", order=o.get("client_order_id"))
+            self.exposed = False
+            for o in b.exits():                      # a stop or target of ours with nothing to protect
+                if self.cancel(o["id"]):
+                    self.log("dangling_stop_cancelled", order=o.get("client_order_id"))
             return b
+        if b.entry_side and b.qty * b.entry_side < 0:
+            self.failed = True                       # a stop and an exit both filled
+            self.log("position_flipped", qty=b.qty, entry_side=b.entry_side)
+            self.block("position_flipped")
+            self.flatten("position_flipped")
+            return self.safe_book()
         mark = self.mark(p)
         if self.ensure_protection(b, mark):
             if b.entry_price and abs(b.qty) * b.entry_price > self.max_notional + 0.01:
@@ -453,6 +871,7 @@ class Runner:
 
     def enforce(self, b: Book | None) -> None:
         """Risk every minute: a breach (now or latched earlier) blocks entries and flattens."""
+        self.measure()
         if b is None:
             return
         try:
@@ -470,32 +889,58 @@ class Runner:
 
     def ensure_protection(self, b: Book, mark: float | None = None) -> bool:
         """One working stop of ours covering exactly the position; replace it if not. If that
-        fails: block entries and liquidate."""
-        if b.pending_exit or not b.qty:
+        fails: block entries and liquidate. True only when such a stop has been seen working;
+        everything else leaves ``exposed`` set, so the next look comes within 5 seconds."""
+        if not b.qty:
             return True
         need = abs(b.qty)
         side = -1 if b.qty > 0 else 1
         stops = [o for o in b.stops() if _side(o) == side]
-        have = sum(float(o.get("qty") or 0) - _filled(o) for o in stops)
+        have = sum(_num(o.get("qty") or 0, "stop qty") - _filled(o) for o in stops)
+        if b.pending_exit and abs(have - need) >= EPS:
+            # An exit of ours is working without a stop behind it. A market order ends by itself; a moved
+            # target that filled in part may rest for ever, and nobody else will finish it.
+            self.exposed = True
+            if not self._flattening and any(o.get("type") == "limit" for o in b.targets()):
+                self.flatten("unfinished_exit")
+            return False
         if abs(have - need) < EPS:
-            return True
+            self.exposed = any(o.get("status") not in STOPPING for o in stops)
+            if not self.exposed and self.restoring:
+                self.log("protection_restored", qty=need, order=self.restoring, note="confirmed later")
+                self.restoring = None
+            return not self.exposed
+        self.exposed = True
         price = b.last_stop if b.last_stop is not None else self.stop_hint
         if price is None:
             ref = b.entry_price or mark or (self.hist[-1].close if self.hist else None)
             price = ref * (0.99 if b.qty > 0 else 1.01)
-        for o in stops:
-            self.broker.cancel(o["id"])
+        if stops:                            # wrong size: gone for certain before the new one
+            if not self.cancel_and_settle(b.exits()):
+                self.log("stop_cancel_pending", note="replacement waits; checked again in seconds")
+                return False
+            nb = self.safe_book()
+            if nb is None or nb.pending_exit or nb.qty * b.qty <= 0:
+                return False                 # changed meanwhile: the next check decides
+            b, need = nb, abs(nb.qty)
         cid = f"{self.prefix}-s-{b.key or 'none'}-{b.n_stops}"
         try:
             o = self.broker.submit_stop(self.sym, need, side, price, cid)
-            st = self.broker.order(o["id"]).get("status")
-            if st not in WORKING:
-                raise RuntimeError(f"stop order {st}")
+            self.confirmed[cid] = self.reads
+            got = self._wait(o["id"], done=(*STOPPING, *FINAL, "pending_cancel"), seconds=3)
+            st = got.get("status")
+            if st in ("pending_new", None):    # received, not working yet: no claim before it is confirmed
+                self.restoring = cid
+                self.log("protection_unconfirmed", order=cid, status=st)
+                return False
+            if st not in STOPPING or abs(_num(got.get("qty"), "stop qty") - _filled(got) - need) > EPS:
+                raise RuntimeError(f"stop order {st}, qty {got.get('qty')}, filled {got.get('filled_qty')}, needed {need:g}")
             self.log("protection_restored", qty=need, stop=round(price, 2), had=have, order=cid)
+            self.exposed = False
             return True
         except RuntimeError as e:
-            if is_duplicate(e):              # another process restored it with the same id
-                return True
+            if is_duplicate(e):              # another process restored it with the same id: looked at in seconds
+                return False
             self.failed = True
             self.log("protection_failed", error=str(e)[:160], qty=need)
             self.block("protection_failed")
@@ -505,17 +950,30 @@ class Runner:
                 self.log("unprotected_position", qty=b.qty, note="exit and stop both failed; retried every minute")
             return False
 
-    def _wait(self, order_id: str, done=("filled", "canceled", "rejected", "expired"), seconds: int = 20) -> dict:
-        cur = {}
-        for _ in range(max(1, seconds // 2)):
+    def _wait(self, order_id: str, done=FINAL, seconds: float = 20, part: float | None = None) -> dict:
+        """Poll an order until it is final: every 0.25 s for 3 s (a cancelled stop leaves the
+        position bare until we see it), then every second. ``part``: once it has filled in part, wait
+        only this much longer, polling fast. Time spent in requests counts; a request that is already
+        under way when the time is up can still overrun it (4 s an attempt, three attempts)."""
+        cur, t0, whole = {}, self.mono(), seconds
+        while True:
             try:
                 cur = self.broker.order(order_id)
             except RuntimeError:
                 pass
-            if cur.get("status") in done:
+            waited = self.mono() - t0
+            if cur.get("status") in done or waited >= seconds:
                 return cur
-            self.sleep(2)
-        return cur
+            if part is not None and seconds == whole and cur.get("status") == "partially_filled":
+                seconds = min(whole, waited + part)
+            step = 0.25 if waited < 3 or part is not None else 1.0
+            self.sleep(min(step, max(0.05, seconds - waited)))
+
+    def cancel_and_settle(self, orders: list, seconds: float = 10) -> bool:
+        """Cancel and see each order reach a final state. False when any is still unresolved."""
+        for o in orders:
+            self.cancel(o["id"])
+        return all([self._wait(o["id"], seconds=seconds).get("status") in FINAL for o in orders])
 
     # exits ---------------------------------------------------------------------------
     def flatten(self, why: str) -> bool:
@@ -524,37 +982,73 @@ class Runner:
             return False
         self._flattening = True
         try:
-            return self._flatten(why)
+            ok = bool(self.guarded(self._flatten, why))
         finally:
             self._flattening = False
+        if not ok:
+            self.exit_due = self.exit_due or why   # retried every minute, or every 5 s while exposed
+        return ok
+
+    def close_out(self, why: str, until: datetime) -> bool:
+        """Flatten, and keep trying until it is done or time is up."""
+        while not self.flatten(why):
+            if self.now() >= until:
+                return False
+            self.sleep(5)
+        return True
 
     def _flatten(self, why: str) -> bool:
-        t0, before, cur, mismatch = self.now(), None, {}, 0
-        for attempt in range(5):
+        t0, before, cur, mismatch, moved = self.now(), None, {}, 0, 0
+        for attempt in range(8 if self.exit_mode == "replace" else 5):
             b = self.safe_book()
             if b is None:
                 self.sleep(2)
                 continue
-            qty, _ = self.broker_qty()
-            if abs(qty - b.qty) > EPS:
+            try:
+                qty, p = self.broker_qty()
+            except RuntimeError as e:
+                self.log("flatten_retry", reason=why, error=str(e)[:160])
+                self.sleep(2)
+                continue
+            if not self.owns(b, qty):
                 mismatch += 1
                 if mismatch >= 2:
                     self.failed = True
                     self.block("foreign_position", broker_qty=qty, our_qty=b.qty)
-                    self.log("flatten_refused", reason=why, broker_qty=qty, our_qty=b.qty, note="foreign position")
+                    self.log("flatten_refused", reason=why, broker_qty=qty, our_qty=b.qty, note="unexplained position")
                     return False
                 self.sleep(2)                      # a fill in flight: read again
                 continue
             before = b.qty if before is None else before
+            if b.qty * before < 0 and "position_flipped" not in self.blocks:
+                self.failed = True                 # the stop and the exit both filled while we were closing
+                self.log("position_flipped", qty=b.qty, before=before)
+                self.block("position_flipped")
             if b.qty == 0:
-                for o in b.open_ours:
-                    self.broker.cancel(o["id"])
+                if not self.cancel_and_settle(b.open_ours):       # a target left behind could open a new position
+                    self.log("leftover_order", reason=why, note="flat, but an order of ours is unresolved")
+                    continue
+                self.exposed = False
+                self.exit_due = None
                 if before:
                     self.log("flatten", reason=why, qty=before, fill_price=cur.get("filled_avg_price"),
                              seconds=round((self.now() - t0).total_seconds(), 1), attempts=attempt)
-                    self.exit_due = None
                 return True
-            if b.pending_exit:
+            keep = self.exit_mode == "replace" and b.targets() and self.covered(b)
+            if keep and not self.last_resort(why, moved):
+                if moved >= EXIT_TRIES:
+                    break                          # the stop still covers it: leave it there and try again later
+                cur = self.exit_by_replace(b, p, EXIT_PADS[min(moved, len(EXIT_PADS) - 1)], why) or cur
+                moved += 1
+                continue
+            if self.exit_mode == "replace" and b.exits():
+                if keep:
+                    self.failed = True
+                    self.block("unsafe_exit", why=why)
+                self.log("unsafe_exit" if keep else "exit_fallback", reason=why,
+                         note="the moved target did not fill and it cannot wait: cancel and market" if keep
+                              else "no bracket covers the position any more: cancel and market")
+            elif b.pending_exit:
                 self.log("flatten_wait", reason=why, note="an exit of ours is already working")
                 for _ in range(15):
                     self.sleep(2)
@@ -562,17 +1056,19 @@ class Runner:
                     if nb is not None and (nb.qty == 0 or not nb.pending_exit):
                         break
                 continue
-            stops = b.stops()
-            for o in stops:
-                self.broker.cancel(o["id"])
-            for o in stops:
-                self._wait(o["id"], done=("canceled", "filled", "expired", "rejected"), seconds=10)
+            stops = b.exits()
+            self.exposed = True
+            if stops and not self.cancel_and_settle(stops):
+                # The stop may still fill. Sending the exit now could sell twice and reverse us.
+                self.log("stop_cancel_pending", reason=why, note="exit not sent while the stop is unresolved")
+                continue
             b = self.safe_book()
-            if b is None or b.qty == 0 or b.pending_exit:
+            if b is None or b.qty == 0 or b.pending_exit or b.exits():
                 continue
             cid = f"{self.prefix}-x-{b.key or 'none'}-{b.n_exits}"
             try:
                 o = self.broker.submit_market(self.sym, abs(b.qty), -1 if b.qty > 0 else 1, cid)
+                self.confirmed[cid] = self.reads
                 cur = self._wait(o["id"])
             except RuntimeError as e:
                 if is_duplicate(e):
@@ -581,13 +1077,12 @@ class Runner:
                     cur = {"status": "error", "error": str(e)[:160]}
                     self.log("flatten_retry", reason=why, order=cid, error=cur["error"])
                     self.sleep(2)
-        # could not close: cancel our working exits, then put the protection back
+        # could not close: cancel our working exits, then put the protection back. An exit that shares
+        # its bracket with a working stop stays: cancelling it would take the stop away too.
         b = self.safe_book()
-        if b is not None:
-            for o in b.open_ours:
-                if str(o.get("client_order_id", "")).startswith(self.prefix + "-x-"):
-                    self.broker.cancel(o["id"])
-                    self._wait(o["id"], done=("canceled", "filled", "expired", "rejected"), seconds=10)
+        if b is not None and not (self.exit_mode == "replace" and b.targets() and self.covered(b)):
+            self.cancel_and_settle([o for o in b.open_ours
+                                    if str(o.get("client_order_id", "")).startswith(self.prefix + "-x-")])
         self.failed = True
         self.block("exit_failed")
         self.log("flatten_failed", reason=why, left=None if b is None else b.qty, order=cur.get("status"),
@@ -596,6 +1091,46 @@ class Runner:
         if b is not None and b.qty:
             self.ensure_protection(b)
         return False
+
+    def last_resort(self, why: str, moved: int) -> bool:
+        """May an exit take a working stop away? When the close is near, or when the owner ordered
+        the position closed now and moving the target did not do it. Both are logged and red."""
+        return (self.close_utc is not None and self.now() >= self.close_utc - LAST_RESORT) or (why in EMERGENCY and moved >= EXIT_TRIES)
+
+    def covered(self, b: Book) -> bool:
+        """Working stops of the right side for exactly the position."""
+        stops = [o for o in b.stops() if _side(o) * b.qty < 0 and o.get("status") in STOPPING]
+        return b.qty != 0 and abs(sum(_num(o.get("qty") or 0, "stop qty") - _filled(o) for o in stops) - abs(b.qty)) < EPS
+
+    def exit_by_replace(self, b: Book, p: dict | None, pad: float, why: str) -> dict | None:
+        """Close by moving the bracket's target through the market. Until it begins to fill the stop is
+        not touched, so a lost answer, a refusal or the end of this process leaves the position
+        protected. At the first partial fill Alpaca cancels the stop: if this process ends then, the
+        rest has only the resting exit until the next run. That is why ``replace`` is not approved."""
+        side, ref = (1 if b.qty > 0 else -1), self.mark(p)
+        if not is_price(ref):
+            return None
+        cid = f"{self.prefix}-x-{b.key or 'none'}-{b.n_exits}"
+        limit = math.floor(ref * (1 - pad) * 100) / 100 if side > 0 else math.ceil(ref * (1 + pad) * 100) / 100
+        # Alpaca refuses a target on the far side of the bracket's own stop. One cent before the stop is
+        # still through the market for as long as the stop has not been touched.
+        for o in b.stops():
+            if o.get("stop_price"):
+                sp = _num(o["stop_price"], "stop price")
+                limit = round(max(limit, sp + 0.01) if side > 0 else min(limit, sp - 0.01), 2)
+        old = b.targets()[0]
+        at = _num(old.get("limit_price"), "limit price") if old.get("limit_price") else None
+        if at is not None and str(old.get("client_order_id", "")).startswith(self.prefix + "-x-") and at * side <= limit * side:
+            return self._wait(old["id"], seconds=EXIT_WAIT_S, part=PART_WAIT_S)      # moved this far already: only time can fill it
+        try:
+            o = self.broker.replace(old["id"], limit, cid)
+        except RuntimeError as e:
+            self.log("exit_replace_failed", reason=why, order=cid, error=str(e)[:160], unknown=isinstance(e, BrokerError))
+            return None
+        cur = self._wait(o["id"], seconds=EXIT_WAIT_S, part=PART_WAIT_S)
+        self.log("exit_replaced", reason=why, order=cid, limit=limit, ref=ref, status=cur.get("status"),
+                 filled_qty=cur.get("filled_qty"))
+        return cur
 
     # entries -------------------------------------------------------------------------
     def act(self, sig: Signal, bar: Bar) -> None:
@@ -619,7 +1154,12 @@ class Runner:
         if b is None:
             self.log("reject", reason="book_unreadable", signal=sig.reason)
             return
-        qty_b, p = self.broker_qty()
+        try:
+            qty_b, p = self.broker_qty()
+        except RuntimeError as e:
+            self.block("broker_unreachable", error=str(e)[:160])
+            self.log("reject", reason="broker_unreachable", signal=sig.reason)
+            return
         if abs(qty_b - b.qty) > EPS:
             self.log("reject", reason="position_mismatch", signal=sig.reason)
             return
@@ -640,16 +1180,25 @@ class Runner:
         t0 = self.now()
         self.stop_hint = sig.stop
         cid = f"{self.prefix}-e-{bar.ts:%Y%m%d%H%M}{'L' if sig.side > 0 else 'S'}"
+        self.log("entry_sending", order=cid)  # before the request: a run that dies here leaves a trace
         try:
-            o = self.broker.submit_entry(self.sym, qty, sig.side, sig.stop, cid)
+            if self.exit_mode == "replace":
+                far = round(bar.close * (1 + FAR_TARGET * sig.side), 2)
+                o = self.broker.submit_entry(self.sym, qty, sig.side, sig.stop, cid, far)
+            else:
+                o = self.broker.submit_entry(self.sym, qty, sig.side, sig.stop, cid)
         except RuntimeError as e:
-            self.log("entry_error", order=cid, error=str(e)[:160], duplicate=is_duplicate(e))
+            self.log("entry_error", order=cid, error=str(e)[:160], duplicate=is_duplicate(e), unknown=isinstance(e, BrokerError))
+            if isinstance(e, BrokerError):     # it may have arrived: no other entry until we know
+                self.lost[cid] = self.now()
+                self.block("order_unknown", order=cid)
             self.reconcile()
             return
+        self.confirmed[cid] = self.reads
         cur = self._wait(o["id"])
         status = cur.get("status")
         if status != "filled":                # partial or still working: stop the remainder
-            self.broker.cancel(o["id"])
+            self.cancel(o["id"])
             cur = self._wait(o["id"], seconds=10) or cur
         px = float(cur["filled_avg_price"]) if cur.get("filled_avg_price") else None
         filled = _filled(cur)
@@ -683,20 +1232,26 @@ class Runner:
         self.unblock("control_unreadable")
         if not allowed:
             self.log("emergency_stop", reason=reason)
-            self.flatten("emergency_stop")
+            self.close_out("emergency_stop", self.now() + timedelta(minutes=10))
             return False
         return True
 
     def minute(self) -> Book | None:
         """Every minute, bars or not: book, protection, risk, a deferred exit."""
-        b = self.reconcile()
+        b = self.protect()
         self.enforce(b)
+        return self.safe_book() if b is not None else None
+
+    def protect(self) -> Book | None:
+        """Protection and a deferred exit: everything that needs no market data."""
+        b = self.reconcile()
         if self.exit_due and b is not None:
             if b.qty:
                 self.flatten(self.exit_due)
+                b = self.safe_book()
             else:
                 self.exit_due = None
-        return self.safe_book() if b is not None else None
+        return b
 
     def delay_stats(self) -> dict:
         d = sorted(self.bar_delays)
@@ -711,42 +1266,97 @@ class Runner:
         first = datetime.combine(self.start_date, datetime.min.time()).replace(tzinfo=NY).astimezone(timezone.utc)
         bars = self.bars_fn(self.sym, min(back, first), now_utc)
         cut = self._local(now_utc)
-        done = sorted((b for b in bars if b.ts + timedelta(minutes=1) <= cut), key=lambda b: b.ts)
+        self.filter = BarFilter()
+        done = []
+        for b in sorted((b for b in bars if b.ts + timedelta(minutes=1) <= cut), key=lambda b: b.ts):
+            done += self.filter.take(b, cut)
+        if self.filter.dropped:
+            self.log("bars_dropped", count=len(self.filter.dropped),
+                     newest=[f"{t} {why}" for t, why in self.filter.dropped[-5:]])
         for b in done:
             self.on_bar(b, live=False)
         self.hist = done
         self._replay = None
+        self.warmed = True
         self.last_ts = done[-1].ts if done else None
         self.log("warm_up", bars=len(done), sessions=len({b.ts.date() for b in done}),
                  last=str(self.last_ts) if self.last_ts else None)
 
+    def persist(self, fn, what: str, until: datetime):
+        """Retry a start-up read, keeping the position protected meanwhile. None when time is up."""
+        while True:
+            try:
+                out = fn()
+                self.unblock(f"{what}_unreadable")
+                return out
+            except Exception as e:
+                self.block(f"{what}_unreadable", error=f"{type(e).__name__}: {e}"[:160])
+            if self.now() >= until:
+                return None
+            self.sleep(10)
+            self.guarded(self.protect)
+
+    def pause(self, seconds: float) -> None:
+        """Sleep, but look every 5 s while the position may be without a stop."""
+        end = self.now() + timedelta(seconds=seconds)
+        while self.exposed and self.now() < end:
+            self.sleep(min(5.0, max(0.1, (end - self.now()).total_seconds())))
+            self.guarded(self.minute)
+        self.sleep(max(0.0, (end - self.now()).total_seconds()))
+
     def run(self, max_minutes: float = 340) -> list[dict]:
         if not self.cfg.get("enabled"):
             self.log("disabled")
+            b = self.guarded(self.reconcile)       # switched off, but never leaves a position bare
+            if b is not None and b.qty:
+                self.failed = True
+                self.log("leftover_position", qty=b.qty, note="disabled with an open position; run flatten")
             return self.events
-        a = self.broker.account()
+        start = self.now()
+        deadline = start + timedelta(minutes=max_minutes)
+        b = self.guarded(self.reconcile)           # protection first: needs no market data
+        a = self.persist(self.broker.account, "account", deadline)
+        if a is None:
+            self.failed = True
+            return self.events
         self.log("account", status=a.get("status"), shorting=a.get("shorting_enabled"),
                  trading_blocked=a.get("trading_blocked"))
         if a.get("trading_blocked") or a.get("account_blocked"):
             return self.events
-        start = self.now()
-        deadline = start + timedelta(minutes=max_minutes)
-        clock = self.broker.clock()
+        clock = self.persist(self.broker.clock, "clock", deadline)
+        if clock is None:
+            self.failed = True
+            return self.events
         if not clock["is_open"]:
-            wait = (datetime.fromisoformat(clock["next_open"]) - start).total_seconds()
+            wait = (datetime.fromisoformat(clock["next_open"]) - self.now()).total_seconds()
             if wait > 70 * 60:
                 self.log("closed", next_open=clock["next_open"])
+                b = self.guarded(self.reconcile)
+                if b is None or b.qty:
+                    self.failed = True             # a red job, not a quiet success
+                    self.log("leftover_position", qty=None if b is None else b.qty,
+                             note="position held while the market is closed; closed at the next session"
+                                  if b is not None else "book unreadable: position unknown")
                 return self.events
             self.log("wait_open", seconds=round(wait))
             self.sleep(max(0, wait) + 5)
-            clock = self.broker.clock()
+            clock = self.persist(self.broker.clock, "clock", deadline)
+            if clock is None:
+                self.failed = True
+                return self.events
         close_utc = datetime.fromisoformat(clock["next_close"]).astimezone(timezone.utc)
+        self.close_utc = close_utc
         flat_at = close_utc - timedelta(minutes=5)
-        self.warm_up(self.now())
         if not self.control():
             return self.events
-        b = self.minute()
-        if b is not None:
+        b = self.guarded(self.reconcile)
+        if b is not None and b.qty and b.entry_day and b.entry_day < self._local(self.now()).date():
+            self.failed = True
+            self.log("leftover_position", qty=b.qty, note="held overnight; closing now")
+            self.close_out("overnight_leftover", self.now() + timedelta(minutes=10))
+        self.persist(lambda: self.warm_up(self.now()) or True, "warm_up", min(flat_at, deadline))
+        b = self.guarded(self.minute) if self.warmed else self.guarded(self.reconcile)
+        if b is not None and self.warmed:
             rm, pnl_now, day_start = self.risk(b, self.hist[-1].close if self.hist else None)
             self.log("book", qty=b.qty, pnl_today=round(pnl_now - day_start, 2), pnl_total=round(pnl_now, 2),
                      peak=round(rm.peak - self.cap, 2), trades_today=b.trades_today,
@@ -755,12 +1365,14 @@ class Runner:
         while True:
             now = self.now()
             if now >= flat_at:
-                self.flatten("end_of_day")
+                self.close_out("end_of_day", close_utc - timedelta(seconds=15))
                 b = self.safe_book()
+                self.measure(final=True)
                 self.log("session_end", trades_today=None if b is None else b.trades_today,
                          blocked=list(self.blocks), **self.delay_stats())
                 break
             if now >= deadline:
+                self.measure(final=True)
                 self.log("handoff", note="next run continues; server-side stop protects any position",
                          **self.delay_stats())
                 break
@@ -769,7 +1381,7 @@ class Runner:
             # From 2 s past the minute, poll every 4 s until the bar that just closed arrives
             # (or 40 s pass: IEX has no bar for a minute without IEX trades).
             boundary = now.replace(second=0, microsecond=0) + timedelta(minutes=1)
-            self.sleep(max(0.0, (boundary + timedelta(seconds=2) - now).total_seconds()))
+            self.pause(max(0.0, (boundary + timedelta(seconds=2) - now).total_seconds()))
             want = self._local(boundary) - timedelta(minutes=1)
             got_any = False
             while True:
@@ -785,19 +1397,26 @@ class Runner:
                          if (self.last_ts is None or x.ts > self.last_ts) and x.ts + timedelta(minutes=1) <= cut]
                 if fresh:
                     got_any = True
+                    good, seen = [], len(self.filter.dropped)
                     for x in fresh:
                         self.bar_delays.append(round((cut - (x.ts + timedelta(minutes=1))).total_seconds(), 1))
-                        self.hist.append(x)
                         self.last_ts = x.ts
-                    b = self.minute()
-                    for x in fresh:
-                        self.on_bar(x, live=True, b=b)
+                        good += self.filter.take(x, cut)
+                    for ts, why in self.filter.dropped[seen:]:
+                        self.log("bar_dropped", bar=str(ts), reason=why)
+                    if self.filter.held is not None:
+                        self.log("bar_held", bar=str(self.filter.held.ts), close=self.filter.held.close,
+                                 note="extreme move: used only if the next bar confirms it")
+                    self.hist += good
+                    b = self.guarded(self.minute)
+                    for x in good:
+                        self.guarded(self.on_bar, x, live=True, b=b)
                         b = self.safe_book()
                 if any(x.ts >= want for x in fresh) or now >= boundary + timedelta(seconds=40):
                     break
-                self.sleep(4)
+                self.pause(4)
             if not got_any:
-                self.minute()              # no bar this minute: still protect and enforce risk
+                self.guarded(self.minute)              # no bar this minute: still protect and enforce risk
         return self.events
 
 
@@ -836,6 +1455,50 @@ def broker_check(broker: AlpacaPaper, symbol: str, price: float, log=print, slee
     return ok
 
 
+def settle_with_broker(r: Runner) -> bool:
+    """The owner's ``resume``: every unknown entry is looked up at the broker before it may be forgotten.
+    Found and finished: the book counts it. Not found and its day is over: a day order can no longer
+    arrive, so it is closed. Still working, not found today, a position that does not match our book,
+    or a broker that cannot be read: nothing is forgotten."""
+    today, note = r._local(r.now()).date(), None
+    try:
+        ids = r.earlier_fn(today) if r.earlier_fn else set()
+    except run_journal.Broken as e:                # logs are missing: the broker's own state must be clean
+        ids, note = e.known, str(e)
+    except Exception as e:
+        r.log("journal_unreadable", error=f"{type(e).__name__}: {e}"[:160])
+        return False
+    try:
+        b = r.book()
+        qty, _ = r.broker_qty()
+        clean = b.qty == 0 and not b.open_ours and qty == 0
+        if note and not clean:
+            r.log("journal_unreadable", error=note, note="and the broker still shows a position or an order of ours")
+            return False
+        left, match = set(), abs(qty - b.qty) < EPS
+        if ids and not match:
+            r.log("resume_refused", broker_qty=qty, our_qty=b.qty, note="the position does not match our book")
+        for cid in sorted(ids):
+            o = r.broker.by_client_id(cid)
+            if not match or (o is not None and o.get("status") not in FINAL):
+                left.add(cid)
+                r.log("order_carried", order=cid, status=None if o is None else o.get("status"))
+            elif o is not None:
+                r.log("order_resolved", order=cid, outcome="found", status=o.get("status"))
+            elif cid.split("-e-")[-1][:8] < f"{today:%Y%m%d}" and r.exit_mode == "cancel":
+                r.log("order_closed", order=cid, note="not at the broker and its day is over; closed by the owner's resume")
+            else:
+                left.add(cid)
+                r.log("order_carried", order=cid)
+    except RuntimeError as e:
+        r.log("journal_unreadable", error=str(e)[:160])
+        return False
+    if note:
+        r.log("journal_reset", note=note)
+    r.log(run_journal.READ)
+    return not left
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--config", default=os.path.join(os.path.dirname(__file__), "paper.json"))
@@ -845,6 +1508,8 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     with open(a.config, encoding="utf-8") as f:
         cfg = json.load(f)
+    if cfg.get("exit_mode", "cancel") != "cancel":
+        raise SystemExit("exit_mode replace has no approval of its own yet (room thread plan-16)")
     key, secret = os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", "")
     broker = AlpacaPaper(key, secret)          # refuses anything but paper, before any request
     out = open(a.log, "a", encoding="utf-8")
@@ -857,7 +1522,9 @@ def main(argv=None) -> int:
     repo, token = os.environ.get("GITHUB_REPOSITORY"), os.environ.get("GITHUB_TOKEN")
     control = (lambda: github_control(repo, token)) if repo and token else None
     bars = lambda s, start, end: live_bars(s, start, end, key, secret)
-    r = Runner(cfg, broker, bars, log=log, control_fn=control)
+    run_id = os.environ.get("GITHUB_RUN_ID", "")
+    earlier = (lambda day: run_journal.unresolved(repo, token, run_id, day)) if repo and token else None
+    r = Runner(cfg, broker, bars, log=log, control_fn=control, earlier_fn=earlier)
     code = 0
     try:
         if a.action == "broker-check":
@@ -876,9 +1543,11 @@ def main(argv=None) -> int:
                 code = 1
         elif a.action == "flatten":     # this run's title ("flatten") also blocks entries until a resume
             r.log("manual_flatten")
-            code = 0 if r.flatten("manual_emergency") else 1
+            code = 0 if r.close_out("manual_emergency", r.now() + timedelta(minutes=5)) else 1
         elif a.action == "resume":
-            r.log("resume", note="entries allowed again if enabled is true on main")
+            code = 0 if settle_with_broker(r) else 1
+            r.log("resume", note="entries allowed again if enabled is true on main" if not code
+                  else "unknown entries remain: they go on blocking")
         else:
             r.run(a.max_minutes)
             code = 1 if r.failed else 0

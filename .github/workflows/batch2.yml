@@ -39,7 +39,7 @@ jobs:
       - name: Ask the paper broker
         run: |
           set -o pipefail
-          python -m trading.race_probe --symbol "$SYMBOL" --qty 5 --rounds 15 --send-paper-orders --out bracket.json | tee bracket.txt
+          python -m trading.race_probe --symbol "$SYMBOL" --qty 5 --rounds 24 --send-paper-orders --out bracket.json | tee bracket.txt
           { echo '```'; cat bracket.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         if: always()

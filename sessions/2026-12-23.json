@@ -1,0 +1,158 @@
+{
+ "verdict": {
+  "day": "2026-12-23",
+  "commits": [
+   "326765cdb397b731e6a74a33d345d914fbf3adc1",
+   "a5b1ae85917293fbc33703f7431b6586ff0abc12"
+  ],
+  "runs": [
+   {
+    "workflow": "paper-trading.yml",
+    "id": 51420033296,
+    "title": "scheduled",
+    "conclusion": "success"
+   },
+   {
+    "workflow": "paper-trading.yml",
+    "id": 51345223951,
+    "title": "run",
+    "conclusion": "success"
+   },
+   {
+    "workflow": "paper-trading.yml",
+    "id": 51345000159,
+    "title": "run",
+    "conclusion": "success"
+   }
+  ],
+  "eligible": false,
+  "no_session": false,
+  "reasons": [
+   "runner silent for 17043 s from 2026-12-23T14:30:00+00:00",
+   "runner silent for 6057 s from 2026-12-23T19:14:03+00:00",
+   "closer not watching for 23400 s from 2026-12-23T14:30:00+00:00"
+  ],
+  "open": "2026-12-23T14:30:00+00:00",
+  "close": "2026-12-23T21:00:00+00:00",
+  "entries_blocked": [
+   [
+    "2026-12-23T14:30:08Z",
+    "book_unreadable"
+   ]
+  ]
+ },
+ "logs": {
+  "paper-trading.yml:51420033296": [
+   {
+    "t": "2026-12-23T20:55:17Z",
+    "kind": "account",
+    "status": "ACTIVE",
+    "shorting": true,
+    "trading_blocked": false
+   },
+   {
+    "t": "2026-12-23T20:55:17Z",
+    "kind": "warm_up",
+    "bars": 9093,
+    "sessions": 25,
+    "last": "2026-12-23 15:54:00"
+   },
+   {
+    "t": "2026-12-23T20:55:19Z",
+    "kind": "book",
+    "qty": 0.0,
+    "pnl_today": 0.0,
+    "pnl_total": -14.02,
+    "peak": 0.0,
+    "trades_today": 0,
+    "halted": false
+   },
+   {
+    "t": "2026-12-23T20:55:20Z",
+    "kind": "session_end",
+    "trades_today": 0,
+    "blocked": [],
+    "bars_live": 0
+   }
+  ],
+  "paper-trading.yml:51345223951": [
+   {
+    "t": "2026-12-23T19:14:11Z",
+    "kind": "account",
+    "status": "ACTIVE",
+    "shorting": true,
+    "trading_blocked": false
+   },
+   {
+    "t": "2026-12-23T19:14:12Z",
+    "kind": "warm_up",
+    "bars": 9088,
+    "sessions": 25,
+    "last": "2026-12-23 14:13:00"
+   },
+   {
+    "t": "2026-12-23T19:14:13Z",
+    "kind": "book",
+    "qty": 0.0,
+    "pnl_today": 0.0,
+    "pnl_total": -14.02,
+    "peak": 0.0,
+    "trades_today": 0,
+    "halted": false
+   },
+   {
+    "t": "2026-12-23T20:55:07Z",
+    "kind": "session_end",
+    "trades_today": 0,
+    "blocked": [],
+    "bars_live": 98,
+    "bar_delay_s_p50": 2.8,
+    "bar_delay_s_p90": 2.9,
+    "bar_delay_s_max": 2.9,
+    "bars_over_45s": 0
+   }
+  ],
+  "paper-trading.yml:51345000159": [
+   {
+    "t": "2026-12-23T13:33:54Z",
+    "kind": "account",
+    "status": "ACTIVE",
+    "shorting": true,
+    "trading_blocked": false
+   },
+   {
+    "t": "2026-12-23T13:33:54Z",
+    "kind": "wait_open",
+    "seconds": 3366
+   },
+   {
+    "t": "2026-12-23T14:30:05Z",
+    "kind": "warm_up",
+    "bars": 9094,
+    "sessions": 24,
+    "last": "2026-12-22 15:59:00"
+   },
+   {
+    "t": "2026-12-23T14:30:08Z",
+    "kind": "entries_blocked",
+    "reason": "book_unreadable",
+    "error": "GET /v2/orders?status=all&symbols=QQQ&after=2026-12-22T00%3A00%3A00Z&direction=asc&limit=500&nested=true -> 500: internal server error occurred"
+   },
+   {
+    "t": "2026-12-23T14:31:03Z",
+    "kind": "entries_unblocked",
+    "reason": "book_unreadable"
+   },
+   {
+    "t": "2026-12-23T19:14:03Z",
+    "kind": "handoff",
+    "note": "next run continues; server-side stop protects any position",
+    "bars_live": 272,
+    "bar_delay_s_p50": 2.5,
+    "bar_delay_s_p90": 2.6,
+    "bar_delay_s_max": 3.7,
+    "bars_over_45s": 0
+   }
+  ]
+ }
+}

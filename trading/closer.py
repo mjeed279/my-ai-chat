@@ -1,0 +1,144 @@
+"""E5: the independent closer. A second process on another machine, for the day the runner dies.
+
+It watches the whole session and can do one thing: close the bot's own position. It never enters,
+never moves a stop and never blocks or releases entries. It acts in three cases:
+
+  bare    our position has had no confirmed stop for ``GRACE`` (a normal exit takes seconds);
+  alone   our position is open and no runner has been at work for ``ALONE``;
+  close   ``LEAD`` before the exchange's close (the broker's calendar, early closes included),
+          two minutes after the runner should have been flat.
+
+Both processes may act at once. The exit's client id is the runner's own, derived from the
+broker's history, so the broker accepts it once; the loser reads the book again. Only shares that
+the history proves to be ours are sold (``Runner.owns``); with an unexplained position it refuses
+and says so. Acting at all is a red job: the runner should have done it.
+
+What it cannot do: help when GitHub or the broker is down, or outside market hours. A runner that
+hangs while its stop works is only noticed at the close. The stop at the broker covers that.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import time as _time
+from datetime import datetime, timedelta, timezone
+
+from .paper import AlpacaPaper, Runner, _http
+
+GRACE = timedelta(seconds=45)       # longer than any exit or entry of a living runner
+ALONE = timedelta(minutes=5)        # longer than the hand-over from one job to the next
+LEAD = timedelta(minutes=3)
+LOOK_S, IDLE_S = 10.0, 30.0         # with a position, without one
+
+
+def runner_at_work(repo: str, token: str, http=_http) -> bool:
+    """Is a paper session running now? Raises when GitHub does not say."""
+    url = f"https://api.github.com/repos/{repo}/actions/workflows/paper-trading.yml/runs?status=in_progress&per_page=20"
+    status, data = http("GET", url, {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
+    if status != 200 or not isinstance(data, dict) or not isinstance(data.get("workflow_runs"), list):
+        raise RuntimeError(f"GET runs -> {status}")
+    return any(r.get("display_title") in ("run", "scheduled") for r in data["workflow_runs"])
+
+
+class Closer:
+    def __init__(self, runner: Runner, alive_fn):
+        self.r, self.alive_fn = runner, alive_fn
+        self.bare_since: datetime | None = None
+        self.alone_since: datetime | None = None
+        self.acted = False
+
+    def reason(self, b, close: datetime) -> str | None:
+        """Why our position must be closed now, or None."""
+        now = self.r.now()
+        if not b.qty:
+            self.bare_since = self.alone_since = None
+            return None
+        self.bare_since = None if self.r.covered(b) else self.bare_since or now
+        try:
+            self.alone_since = None if self.alive_fn() else self.alone_since or now
+        except Exception as e:                       # not knowing is not a reason: the other two still count
+            self.alone_since = None
+            self.r.log("runner_unknown", error=f"{type(e).__name__}: {e}"[:160])
+        if now >= close - LEAD:
+            return "close"
+        if self.bare_since and now - self.bare_since >= GRACE:
+            return "bare"
+        if self.alone_since and now - self.alone_since >= ALONE:
+            return "alone"
+        return None
+
+    def run(self, max_minutes: float = 340) -> bool:
+        """True when there was nothing to do. Anything else is a red job."""
+        r, start = self.r, self.r.now()
+        deadline = start + timedelta(minutes=max_minutes)
+        clock = r.persist(r.broker.clock, "clock", start + timedelta(minutes=30), protect=False)
+        if clock is None:
+            r.log("closer_blind", note="the broker's calendar cannot be read")
+            return False
+        if not clock["is_open"]:
+            wait = (datetime.fromisoformat(clock["next_open"]) - r.now()).total_seconds()
+            if wait > 70 * 60:
+                b = r.safe_book()
+                r.log("closer_shut", next_open=clock["next_open"], qty=None if b is None else b.qty)
+                return b is not None and not b.qty
+            r.sleep(max(0.0, wait) + 5)
+            clock = r.persist(r.broker.clock, "clock", deadline, protect=False)
+            if clock is None or not clock["is_open"]:
+                r.log("closer_blind", note="the market did not open as announced")
+                return False
+        close = datetime.fromisoformat(clock["next_close"]).astimezone(timezone.utc)
+        r.close_utc = close
+        r.log("closer_watching", close=close.isoformat())
+        ok, qty = True, None
+        while r.now() < close - timedelta(seconds=10):
+            if r.now() >= deadline:
+                r.log("closer_handoff", qty=qty)
+                return ok
+            b = r.guarded(r.safe_book)
+            qty = None if b is None else b.qty
+            why = self.reason(b, close) if b is not None else None
+            if why:
+                ok = False
+                if not self.acted:
+                    r.log("closer_acting", reason=why, qty=b.qty)
+                self.acted = True
+                until = min(close - timedelta(seconds=10), r.now() + timedelta(minutes=2))
+                if r.guarded(r.close_out, f"closer_{why}", until):
+                    self.acted, self.bare_since, self.alone_since = False, None, None
+                continue
+            r.sleep(IDLE_S if qty == 0 else LOOK_S)
+        b = r.guarded(r.safe_book)
+        if b is None or b.qty:
+            r.log("leftover_position", qty=None if b is None else b.qty, note="the independent closer could not close it")
+            return False
+        r.log("closer_done")
+        return ok
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--config", default=os.path.join(os.path.dirname(__file__), "paper.json"))
+    ap.add_argument("--max-minutes", type=float, default=340)
+    ap.add_argument("--log", default="closer-log.jsonl")
+    a = ap.parse_args(argv)
+    with open(a.config, encoding="utf-8") as f:
+        cfg = json.load(f)
+    if cfg.get("exit_mode", "cancel") != "cancel":
+        raise SystemExit("exit_mode replace has no approval of its own yet (room thread plan-16)")
+    broker = AlpacaPaper(os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", ""))
+    repo, token = os.environ.get("GITHUB_REPOSITORY"), os.environ.get("GITHUB_TOKEN")
+    if not repo or not token:
+        raise SystemExit("the closer needs GITHUB_REPOSITORY and GITHUB_TOKEN to see the runner")
+    with open(a.log, "a", encoding="utf-8") as out:
+        def log(line):
+            print(line, flush=True)
+            out.write(line + "\n")
+            out.flush()
+        r = Runner(cfg, broker, lambda *x: [], log=log, sleep_fn=_time.sleep)
+        return 0 if Closer(r, lambda: runner_at_work(repo, token)).run(a.max_minutes) else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

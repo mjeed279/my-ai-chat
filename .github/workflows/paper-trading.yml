@@ -24,6 +24,17 @@ concurrency:
   group: paper-${{ (inputs.action == 'flatten' || inputs.action == 'resume') && 'control' || 'trading' }}
   cancel-in-progress: false
 jobs:
+  closer:             # E5: the independent closer runs in its own workflow and group; this only starts it
+    if: (inputs.action || 'run') == 'run'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start the independent closer
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/paper-closer.yml/dispatches" -f ref="$GITHUB_REF_NAME"
   paper:
     runs-on: ubuntu-24.04
     timeout-minutes: 355

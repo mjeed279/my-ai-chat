@@ -6,6 +6,8 @@
     for(const b of $("workModes").querySelectorAll("[data-task]"))b.setAttribute("aria-pressed",String(b.dataset.task===mode));
     $("workOptions").hidden=!mode;
     $("modeName").textContent=mode==="design"?"تصميم":mode==="code"?"كود":"الأدوات";
+    // The plus button opens the same tools; this one only names an active mode.
+    $("modeName").hidden=!mode;
     $("modelCost").hidden=!!mode;
     $("secondPass").checked=!!current()?.secondPass;
     $("prompt").placeholder=mode==="design"?"صف الموقع وألوانه ومحتواه…":mode==="code"?"وش نبرمج أو نصلح؟":"اكتب رسالتك…";

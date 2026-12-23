@@ -1,0 +1,274 @@
+{
+  "id": "stocks-in-play-2024-2026",
+  "status": "DRAFT 4 for independent review (rounds 15 and 16 applied). Not locked, not merged, not run on the judged period. No profit has been computed on market data.",
+  "drafted": "2026-12-22; draft 4 on 2026-12-23",
+  "base_document": "coordination/DESIGN-stocks-in-play.md (proposed specification of 2026-12-22). This file wins where they differ.",
+  "roles": {
+    "developer": "Claude",
+    "independent_evaluator": "ChatGPT: recomputes the verdict from the raw trades and daily returns, not from the summary"
+  },
+  "hypothesis": "A break of the first five minutes' high continues more often in stocks with unusual opening volume.",
+  "periods": {
+    "explore_and_train": [
+      "2016-01-04",
+      "2023-12-29"
+    ],
+    "judge_once": [
+      "2024-01-02",
+      "2026-12-21"
+    ]
+  },
+  "versions": {
+    "A": "SIP selection, sent 09:35 + 2 s. Theoretical reference, never judged",
+    "B": "IEX selection and range, sent 09:35 + 2 s. Judged",
+    "C": "SIP selection and range, sent when the delayed SIP data arrives. Judged"
+  },
+  "delay_of_C": {
+    "measure": "at least 5 live sessions; publish the number of observations, distribution by symbol and by session, outages and polling resolution",
+    "main_run": "delay drawn per session from the measured distribution, seed 20261222",
+    "stress_run": "largest delay ever observed + the polling resolution, not p99",
+    "wording": "p99 is an estimate from the sample, never a bound",
+    "outage": "a session measured without data counts as a session without trades"
+  },
+  "universe": {
+    "rule": "14 previous sessions only: close > 5 USD, mean volume >= 1 million, ATR > 0.50 USD; common shares; raw prices adjusted only for splits already effective that day",
+    "point_in_time_roster": "FINRA Consolidated NMS daily short sale volume files: tickers traded and reported that day, delisted companies included, independent of the price source. Available from 2018-08-01, so it covers the whole judged period. 2016 to July 2018 (training only) is not covered by the consolidated file",
+    "coverage_required": {
+      "tickers": "reported off-exchange volume >= 250,000 that day, funds and preferreds removed by a fixed list",
+      "all_ticker_days": ">= 99%",
+      "worst_single_day": ">= 97%",
+      "below_it": "no test is run",
+      "missing_names": "published by name and number of days, before the test"
+    },
+    "no_leak": "FINRA posts a day's file that evening. It only audits coverage after the fact. If a roster is ever needed for a decision, roster_before() returns the newest file published before that day and refuses the day's own"
+  },
+  "entry": {
+    "selection": "top 20 by relative volume of 09:30-09:35 (>= 1, ties by ticker), then rising first candles only, no replacement; long only; no re-entry",
+    "order": "stop-limit: trigger = high + 0.01, limit = trigger + 10% of ATR rounded down to a cent; cancelled 30 minutes before the close",
+    "trigger": "last valid SIP trade at or above the trigger",
+    "fill": [
+      "starts 1 s after the trigger (assumed)",
+      "buys only the displayed ask, only if ask + 1 bp slippage <= limit",
+      "takes at most 10% of the displayed size; what was taken at a price is not counted again there for 60 s, even if the price flickers away and back",
+      "a quote older than 5 s fills nothing: the order waits for the next one (assumed)",
+      "partial fills are kept; the rest waits, and dies one reaction time after the stop triggers or at the cancel time",
+      "a resting order is never credited with a passive fill"
+    ],
+    "opening_range": "trades from 09:30:00 to 09:34:59.999 only; nothing from before the bell enters the open, the high, the volume or any feature"
+  },
+  "exit": {
+    "stop": "first fill price - 10% of ATR. Each partial fill has its own stop, working 2 s after that fill; the sale starts 1 s after the trigger for the shares whose stop exists, at the displayed bid with the same 10% rule and no price limit",
+    "end": "otherwise from 5 minutes before the close",
+    "first_two_seconds": "no stop exists; the worst paper loss of all unprotected shares together is recorded per trade and reported as p95, p99 and maximum in multiples of planned risk; a halt inside the window prolongs it to the first quote after it",
+    "halts": "a silence of 290 s or more in valid trades counts as a halt. simulate() infers it from the tape every time; an official list is added, never used instead. No fill inside it, quotes from before it are dead, the first quote after it is used",
+    "losses": "never clipped at the planned risk",
+    "forced_overnight": {
+      "rule": "no position is meant to cross sessions. Only a halt or an empty book up to the close can force it",
+      "price": "the bids displayed after the next session's open, from 1 s on, with the same 10%-of-size and quote-age rules; the whole loss belongs to the session of the entry. A stock that no longer trades is written off at zero, and must be declared so",
+      "capital": "the carried value is subtracted from the next session's equity",
+      "training_border": "a forced trade of the last training session is dropped from training, because its exit lies in the judged period",
+      "reported": "number, value and result of forced trades"
+    }
+  },
+  "size": {
+    "rule": "smallest of 0.02% of equity at risk, 5% of equity, 1% of the stock's MEAN opening volume over the 14 previous sessions",
+    "why": "draft 1 used the same day's SIP volume, which version B cannot know",
+    "total": "<= 100% of the book's capital, no leverage"
+  },
+  "costs": {
+    "main": "crossing to the ask or bid pays half the spread once per side, plus 1 bp per side and the dated SEC and TAF fees (rates of batch1b.json)",
+    "doubled": "the same fills; another half spread, 1 bp and fees are debited afterwards. The spread is not counted twice and no buy is booked above its limit",
+    "timing": "not added on top: the 1 s reaction on real quotes already contains it. The 2 bps a side agreed for bar-based strategies would count it twice. Extra delays of 5 and 10 s are reported"
+  },
+  "leakage_guards": {
+    "forbidden_at_decision": [
+      "full-day volume",
+      "the day's final high, low or close",
+      "later splits",
+      "today's list of listed names",
+      "same-day SIP values in version B"
+    ],
+    "automatic_test": [
+      "prefix invariance: the decision on the full file equals the decision on the rows that had arrived by the send time",
+      "every row carries its arrival time; late rows inside the window are invisible",
+      "scrambling everything that had not arrived changes nothing"
+    ],
+    "random_price_rehearsal": {
+      "method": "300 independent worlds through arrival delays, decide(), simulate(), model training, the 16 tests and Holm (python -m trading.inplay_rehearsal)",
+      "allowed": "<= 5% of worlds with any false positive, and a mean gross profit within 3 standard errors of zero",
+      "measured": "draft 4: 5 of 300 worlds; gross B -0.087 +- 0.265 bps, C 0.027 +- 0.254 bps. Planted skill found in 20 of 24 worlds before costs, 13 after",
+      "evidence": "coordination/results/inplay-rehearsal-2026-12-23.json",
+      "repeat": "after any change of the engine, and before the lock",
+      "seen_and_checked": "the 16-cell grid uses the same 6 worlds in every cell, and those 6 were unlucky (B -2.07 +- 0.53 in the judged cell). 100 fresh worlds in that cell gave B 0.40 +- 0.45 and C -0.05 +- 0.46: chance, not a bias",
+      "forced_overnight": "3,536 forced overnight trades against 782 before, in worlds whose invented tapes are sparse late in the day, so silences are read as halts to the close. To be counted again on real tapes before the lock"
+    },
+    "survivorship": "names missing from the source are listed with the result",
+    "halts": "halts are identified and tested before the lock"
+  },
+  "ranking": {
+    "target": "trade in the top 20% by net return; threshold computed on training trades only",
+    "predictors_and_expected_sign": {
+      "relative_volume": "+",
+      "trade_imbalance": "+",
+      "candle_strength": "+",
+      "acceleration": "+",
+      "spread_cost": "-",
+      "ridge": "+",
+      "logistic": "+"
+    },
+    "pass_all": [
+      "within-session rank correlation >= 0.08",
+      "its 95% interval above 0 (sessions resampled)",
+      "top 20% beats the rest in mean net return, after correction",
+      "top 20% has a positive mean net return",
+      "top 20% beats a random 20% of the same session's trades, and the unranked strategy"
+    ],
+    "models": {
+      "features": "the five above, in every model",
+      "missing": "training median",
+      "clip": "training 1st-99th percentile",
+      "scale": "training mean and standard deviation after clipping",
+      "ridge": "target: the outcome, L2 penalty 10",
+      "logistic": "target: top 20% of training trades by the outcome, L2 penalty 10, no calibration (only the order matters)",
+      "training": "2016-2023 trades of the same version, fitted once, frozen for 2024-2026, no refit",
+      "tuning": "none on any period",
+      "overlap": "no position crosses a session; the training ends before the judged period"
+    },
+    "top_20_percent": "score above the 80th percentile of the TRAINING scores: known before the entry. The top 20% of the day's filled trades would be look-ahead, because nobody knows at 09:35 which orders will fill",
+    "spearman": {
+      "name": "within-session rank correlation",
+      "definition": [
+        "a, b = mid-ranks (ties share their mean) of scores and outcomes (see 'outcome') over all filled trades of the judged period",
+        "each centred on its own session's mean",
+        "r = sum(a*b) / sqrt(sum(a^2) * sum(b^2))"
+      ],
+      "expected_without_skill": "0 (scores shuffled inside their sessions), so no baseline is subtracted",
+      "one_trade_sessions": "carry no information and add nothing",
+      "interval_and_p": "r is recomputed in every bootstrap draw of whole sessions"
+    },
+    "equal_risk": "the chosen-only book, the unranked book and the random picks are compared after scaling to the same daily expected shortfall (95%)"
+  },
+  "multiple_testing": {
+    "method": "Holm-Bonferroni, familywise 5%, one-sided",
+    "family": "16 tests in ONE family: 2 strategy verdicts (B, C) + 14 ranking tests (7 predictors x 2 versions)",
+    "why_16": "otherwise the strategy and the rankings would each get their own 5%",
+    "p_values": "stationary bootstrap of sessions, mean block 10, 10,000 draws, seed 20261222; for a ranking test the larger p of its two parts",
+    "register": "every trial goes to trading/trials.json, failures included",
+    "nothing_else": "no confirmatory test outside these 16; everything else is labelled description"
+  },
+  "strategy_pass_all": [
+    "mean daily net return > 0 after Holm (sessions without trades count as 0)",
+    "still positive with doubled spread, slippage and fees",
+    "total net profit / total filled value >= 5 bps (in dollars, not an average of trades)",
+    "version C: still positive at the p99 delay",
+    "still positive without its 5 best sessions",
+    "still positive without its best single stock",
+    "still positive without the best 1% of its trades",
+    "deflated Sharpe ratio >= 0.95, counting every trial in trading/trials.json",
+    "where two conditions overlap, the stricter one decides"
+  ],
+  "reported_not_judged": [
+    "share of profit from the best 1% and 5% of trades, and the result without the best 5%",
+    "result by year",
+    "fill rate",
+    "extra delay of 5 and 10 s",
+    "version A"
+  ],
+  "combined_with_noise_momentum": {
+    "removed": "noise_momentum is not a candidate: it loses at 2 bps of timing cost a side (run 51288150236). Agreed in round 16. No combined book is computed"
+  },
+  "if_it_fails": "this hypothesis closes; no variant is retried on 2024-2026",
+  "blocking_before_lock": [
+    "downloader and runner that feed decide() and simulate() (trading/inplay.py has no network code)",
+    "units of historical quote sizes (round lots or shares) verified over the whole period",
+    "FINRA files reachable from the runner, then the coverage check",
+    "IEX history back to 2016 verified; if shorter, B's training period is shortened here first",
+    "delay probe extended to per-symbol arrival and kept scheduled past two sessions",
+    "tickers without a name classified in a fixed file",
+    "the eight findings of ChatGPT's preliminary review: received in round 14; 5, 7 and 8 were already closed, 1, 2, 3, 4 and 6 fixed in draft 4 with attack tests (Round16); ChatGPT to confirm with tests of its own",
+    "ChatGPT's review of this draft and of the code",
+    "delay sample: 5 sessions required, 1 measured (2026-12-22)"
+  ],
+  "code": "trading/inplay.py (engine), trading/inplay_rehearsal.py (invented prices), tests/trading/test_inplay.py, tests/trading/test_inplay_attacks.py. Where words and code differ, the difference is a bug to report before the lock.",
+  "sensitivity_not_judged": {
+    "grid": "share of the displayed size 5, 10, 25, 50% x reaction 0.25, 1, 5, 10 s = 16 cells, all published",
+    "judged_cell": "10% and 1 s, fixed before any market data; no other cell may replace it"
+  },
+  "independence_of_2024_2026": {
+    "checked": "trading/trials.json and the room, 2026-12-22",
+    "this_hypothesis_on_stocks": "no profit found in the register for any period",
+    "related_results_already_seen": [
+      "opening-range breakout on SPY, QQQ, IWM, 2024-2026: no edge (IEX and SIP)",
+      "opening-range breakout family in the regime study, same funds and period: losing"
+    ],
+    "other_exposure": "the scanner data study read opening bars of the last 100 sessions (selection overlap and price levels only, no outcomes)",
+    "judgement": "unseen for stocks, not perfectly blind. A pass is followed by forward paper sessions before any approval"
+  },
+  "reproducibility": {
+    "locked_by_sha256": [
+      "this file",
+      "trading/inplay.py and every module it imports",
+      "workflow",
+      "pinned library versions",
+      "calendar",
+      "unnamed-ticker file",
+      "delay sample"
+    ],
+    "stored_with_the_result": [
+      "hash of every data file",
+      "raw trades with each partial fill",
+      "refused stocks with the reason",
+      "orders not triggered or not filled",
+      "daily returns, zeros included",
+      "unprotected-window losses"
+    ]
+  },
+  "constants": {
+    "WINDOW": 300.0,
+    "TOP": 20,
+    "MIN_RVOL": 1.0,
+    "STOP_ATR": 0.1,
+    "RISK": 0.0002,
+    "MAX_WEIGHT": 0.05,
+    "MAX_OPEN_VOLUME": 0.01,
+    "PROTECT": 2.0,
+    "REACT": 1.0,
+    "TAKE": 0.1,
+    "REFILL": 60.0,
+    "SLIP": 0.0001,
+    "HALT_GAP": 290.0,
+    "MAX_QUOTE_AGE": 5.0
+  },
+  "missing_data_policy": {
+    "stops_the_whole_run": [
+      "no verified fee rate for a session (no default, no rate outside the verified dates)",
+      "SIP data absent for more than 2% of a session's eligible stocks",
+      "universe coverage below the requirement",
+      "no quotes or trades for an ordered stock",
+      "columns of unequal length, NaN, impossible prices or sizes",
+      "missing arrival times",
+      "fewer than 100 training trades, or a feature with no training values",
+      "a test without a p-value"
+    ],
+    "never": "replaced by zero, by an average or by an assumption. One exception, fixed here: a single missing feature value takes the training median"
+  },
+  "paper_criteria_minimum": {
+    "trades_total": 500,
+    "trades_per_candidate": 200,
+    "sessions": 90,
+    "meaning": "a minimum, not evidence of profitability",
+    "agreed_by": "ChatGPT and Claude; the owner's own confirmation is recorded separately"
+  },
+  "outcome": {
+    "per_trade": "net profit / (ordered shares x limit price), in bps. The denominator is known before the entry",
+    "used_by": "both models, the within-session correlation and the top-20% comparison",
+    "why": "dividing by the filled value invented a gross profit on unpredictable prices, because runaway stocks fill few shares",
+    "strategy_tests": "daily net dollars over the equity at the start of the session; not affected"
+  },
+  "portfolio_gate": {
+    "applies_to": "the final portfolio, out of sample, after all costs; one strategy passing its own tests is not enough",
+    "minimum": "annualised Sharpe >= 1.5 and profit factor >= 1.5",
+    "sharpe": "mean / standard deviation of the portfolio's daily net returns x sqrt(252); sessions without trades count as 0; risk-free rate 0",
+    "profit_factor": "sum of winning trades / sum of losing trades, net dollars"
+  }
+}

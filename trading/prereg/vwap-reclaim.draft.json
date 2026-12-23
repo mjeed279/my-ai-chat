@@ -159,5 +159,6 @@
     "fees": "dated SEC and TAF rates of trading/prereg/fees.json",
     "doubled": "the same fills; the half spread, the slippage and the fees of every fill are debited a second time",
     "fixed": "spread rule, stop, target and costs are part of the locked files. After the lock a change is a new hypothesis with a new trial and new data"
-  }
+  },
+  "silences": "as in stocks-in-play draft 7: every order is computed twice, with a long silence of the tape read as a halt and as a quiet open market. Every condition must hold under both; neither may be chosen later"
 }

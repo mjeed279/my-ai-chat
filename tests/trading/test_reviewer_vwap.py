@@ -26,7 +26,7 @@ def market(after, wide=None, one_sided=False):
             if "corporate-actions" in url:
                 return {"corporate_actions": {}}
             if u.path.endswith("/quotes"):
-                rows = [(t, 99.49, 99.51) for t in range(int(SENT) - 50, int(SENT) + 1, 5)] + [(SENT + x, after, after * 1.05) for x in (.001, .5, .999, 1.0, 5)]
+                rows = [(t, 99.49, 99.51) for t in range(int(SENT) - 50, int(SENT) + 1, 5)] + [(SENT + x, after, after + 1) for x in (.001, .5, .999, 1.0, 5)]
                 if wide:
                     rows[10] = (SENT, 99.49, 99.49 + wide)
                 if one_sided:

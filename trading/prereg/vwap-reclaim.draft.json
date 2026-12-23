@@ -83,7 +83,7 @@
   },
   "exit": {
     "stop": "0.01 USD below the lowest low of the last five IEX bars up to and including the signal bar. Each partial fill has its own stop, working 2 s after that fill",
-    "target": "first fill price + 1.5 x (first fill price - stop). Sold only when the displayed bid is at or above it",
+    "target": "first fill price + 1.5 x (first fill price - stop). Sold only when the displayed bid is at or above it. From the stop's trigger on, no sale at the target is credited",
     "time": "20 minutes after the first fill",
     "first_of_the_three": "a tie on the same timestamp counts as the stop",
     "halt_or_overnight": "as in stocks-in-play"
@@ -93,7 +93,7 @@
     "stop_too_far": "none; the size shrinks instead"
   },
   "size": {
-    "shares": "smallest of 0.02% of equity / stop distance, 5% of equity / limit price, 1% of the mean IEX-window volume measured on the SIP over the previous 20 sessions",
+    "shares": "smallest of 0.02% of equity / (limit - stop), 5% of equity / limit, 1% of the mean SIP volume of 09:30-10:00 over the previous 20 sessions",
     "simultaneous_signals": "sent in the order of the selection rank. Twenty stocks at 5% cannot exceed 100% of equity, so none is cut",
     "with_another_strategy": "own book here. A joint limit belongs to the portfolio stage and is fixed before it"
   },
@@ -124,5 +124,30 @@
     "engine extended with target and time exit, with attack tests",
     "locked by SHA-256 before any outcome of stocks-in-play is read"
   ],
-  "if_it_fails": "the hypothesis closes. If stocks-in-play has failed too, the research cycle stops and the owner is told"
+  "if_it_fails": "the hypothesis closes. If stocks-in-play has failed too, the research cycle stops and the owner is told",
+  "constants": {
+    "LOOKBACK": 20,
+    "MIN_DAYS": 15,
+    "MIN_RVOL": 2.0,
+    "TOP": 20,
+    "FALL": 0.02,
+    "MORNING": 1800.0,
+    "SELECT_AT": 1805.0,
+    "FIRST_END": 1860.0,
+    "LAST_END": 7200.0,
+    "VOLUME_X": 2.0,
+    "VOLUME_MINUTES": 20,
+    "SEND_AFTER": 5.0,
+    "LIMIT_UP": 0.002,
+    "WORK": 30.0,
+    "STOP_BARS": 5,
+    "TICK": 0.01,
+    "MIN_STOP": 0.003,
+    "TARGET_R": 1.5,
+    "HOLD": 1200.0,
+    "RISK": 0.0002,
+    "MAX_WEIGHT": 0.05,
+    "MAX_VOLUME": 0.01
+  },
+  "code": "trading/vwap_reclaim.py on the engine of trading/inplay.py; attacks in tests/trading/test_vwap_reclaim.py. Where words and code differ, the difference is a bug to report before the lock"
 }

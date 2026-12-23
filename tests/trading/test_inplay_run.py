@@ -281,6 +281,36 @@ class Judge(unittest.TestCase):
             self.assertEqual(set(r["records"]["B"]["variants"]), {"quiet"})
             self.assertIn("also_quiet", E.evaluate(r["records"]["B"], R.EQUITY, n_trials=10)["profitability"]["gates"])
 
+    def test_a_missing_reading_stops_the_judgement(self):
+        data, cal = self.study(12)
+        del data["B"][-1]["quiet"]
+        with self.assertRaises(KeyError):
+            R.judge(data, cal, draws=50)
+        data, cal = self.study(12)
+        r = R.judge(data, cal, draws=50)["records"]["B"]
+        r.pop("variants")
+        e = E.evaluate(r, R.EQUITY, n_trials=10)["profitability"]
+        self.assertEqual(e["gates"]["also_quiet"]["result"], "missing")
+        self.assertNotEqual(e["verdict"], "met")
+
+    def test_an_official_halt_holds_under_both_readings(self):
+        """The tape trades on every second; only the list knows of the halt."""
+        t = np.arange(0.0, 23400.0, 1.0)
+        n = len(t)
+        k = I.Tape(t, np.where(t < 400, 10.0, 10.2), np.full(n, 100.0), t, np.where(t < 400, 9.99, 10.19), np.where(t < 400, 10.0, 10.2), np.full(n, 1e5), np.full(n, 1e5))
+        o = I.Order("A", 305.0, 10.1, 10.3, 2.0, 100, ())
+        fee = FEES.on("2024-03-25")
+        for halts, first in (((), 401.0), ([(380.0, 900.0)], 900.0)):
+            for r in R.both(o, k, fee, I.CLOSE, None, halts):
+                self.assertGreaterEqual(r.entry[0][0], first)
+                self.assertLess(r.entry[0][0], first + 3)
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "h.json")
+            with open(p, "w") as f:
+                json.dump({"halts": {"2024-03-25": {"A": [[380, 900]]}}}, f)
+            self.assertEqual((R.official("2024-03-25", "A", p), R.official("2024-03-26", "A", p)), ([(380.0, 900.0)], []))
+        self.assertEqual(R.official("2024-03-25", "A"), [])
+
     def test_every_session_exactly_once(self):
         cal = [d for d in ("2020-08-17", "2023-01-03", "2024-01-02", "2026-12-21")]
         part = lambda days, v="BC", dry=False: {"dry": dry, "versions": v, "days": days, "orders": {x: [] for x in v}}  # noqa: E731

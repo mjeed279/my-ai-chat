@@ -1,0 +1,5 @@
+{
+ "source": null,
+ "note": "official trading halts {day: {ticker: [[from, to] in seconds after 09:30 New York]}}. No official list has been obtained yet. Whatever is here applies under both readings of a silence",
+ "halts": {}
+}

@@ -61,8 +61,8 @@ def reviewed(lock: dict, registration: str) -> None:
         raise NotLocked("not locked: the approval is not for these files")
 
 
-def create_ref(repo: str, token: str, ref: str, sha: str) -> int:
-    q = urllib.request.Request(f"https://api.github.com/repos/{repo}/git/refs", json.dumps({"ref": ref, "sha": sha}).encode(),
+def create_ref(token: str, ref: str, sha: str) -> int:
+    q = urllib.request.Request(f"https://api.github.com/repos/{REPO}/git/refs", json.dumps({"ref": ref, "sha": sha}).encode(),
                                {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}, method="POST")
     try:
         with urllib.request.urlopen(q, timeout=30) as r:
@@ -74,10 +74,10 @@ def create_ref(repo: str, token: str, ref: str, sha: str) -> int:
 def claim(registration: str) -> None:
     """Takes the only permission to judge. A lost answer counts as taken."""
     repo, token, sha = (os.environ.get(k, "") for k in ("GITHUB_REPOSITORY", "GITHUB_TOKEN", "GITHUB_SHA"))
-    if not (repo and token and sha):
-        raise NotLocked("a judgement runs only on GitHub, where its tag can be taken")
+    if repo != REPO or not (token and sha):                     # a copy of the repository has no tags of its own to take
+        raise NotLocked(f"a judgement runs only on GitHub in {REPO}, where its tag can be taken")
     try:
-        code = create_ref(repo, token, f"refs/tags/judged-{registration}", sha)
+        code = create_ref(token, f"refs/tags/judged-{registration}", sha)
     except OSError as e:
         raise NotLocked(f"the tag could not be confirmed ({type(e).__name__}): not judged") from None
     if code != 201:

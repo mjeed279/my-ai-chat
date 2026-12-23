@@ -37,7 +37,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PREREG = os.path.join(ROOT, "trading", "prereg")
 FROZEN = ("trading/inplay.py", "trading/inplay_data.py", "trading/inplay_run.py", "trading/scanner_data.py", "trading/flow.py", "trading/opportunity.py", "trading/alpaca_data.py",
           "trading/guard.py", "trading/requirements-ml.txt", "trading/prereg/stocks-in-play.json", "trading/prereg/fees.json", "trading/prereg/stocks-in-play.delay.json",
-          "trading/prereg/unnamed.json", "trading/gate.py", "trading/evidence.py", "trading/confirm.py", "trading/metrics.py", "trading/research.py",
+          "trading/prereg/unnamed.json", "trading/prereg/halts.json", "trading/gate.py", "trading/evidence.py", "trading/confirm.py", "trading/metrics.py", "trading/research.py",
           "trading/sizing.py", "trading/prereg/nyse-2016-2026.json")
 EQUITY = 100_000.0
 SENT_B = I.WINDOW + 5.0            # IEX bars of 21 stocks had arrived 3.0 s after the window on 2026-12-22
@@ -186,24 +186,29 @@ def orders(src: Source, day: str, version: str, delay: float | None, equity: flo
     return out, no, {"eligible": len(names), "with_volume": sum(now[s] > 0 for s in names), "unnamed": sorted(set(names) & src.unnamed), "no": dict(Counter(r["reason"] for r in no))}
 
 
-def both(o: I.Order, k: I.Tape, fee, close: float, nxt=None) -> tuple[I.Result, I.Result]:
+def official(day: str, symbol: str, path: str = os.path.join(PREREG, "halts.json")) -> list[tuple[float, float]]:
+    with open(path, encoding="utf-8") as f:
+        return [(float(a), float(b)) for a, b in json.load(f)["halts"].get(day, {}).get(symbol, [])]
+
+
+def both(o: I.Order, k: I.Tape, fee, close: float, nxt=None, halts=()) -> tuple[I.Result, I.Result]:
     """The order twice: a long silence of the tape is a halt, and it is a quiet open market. The
-    tape cannot tell them apart, so the registration must hold under both."""
-    return tuple(I.simulate(o, k, fee, close=close, next_day=nxt, infer=halt) for halt in (True, False))
+    tape cannot tell them apart, so the registration must hold under both. An official halt is one in both."""
+    return tuple(I.simulate(o, k, fee, halts, close=close, next_day=nxt, infer=halt) for halt in (True, False))
 
 
 def play(src: Source, day: str, os_: list[I.Order], fee) -> list[tuple[I.Result, I.Result]]:
     def one(o):
         k, close = src.tape(day, o.symbol, 0, src.close[day]), src.close[day]
         try:
-            return both(o, k, fee, close)
+            return both(o, k, fee, close, halts=official(day, o.symbol))
         except I.MissingData as e:
             if "next session is unknown" not in str(e):
                 raise
         nxt = src.next_day(day, o.symbol)
         if nxt is None:
             raise I.MissingData(f"{day} {o.symbol}: held overnight and no trade the next session: decide by hand whether it was worthless, and register it")
-        return both(o, k, fee, close, nxt)
+        return both(o, k, fee, close, nxt, official(day, o.symbol))
     return src.fan(os_, one)
 
 
@@ -285,6 +290,8 @@ def judge(data: dict, calendar: list[str], draws: int = 10_000) -> dict:
         for k, (s, chosen) in I.scores(X(tr), np.array([r["bps"] for r in tr]), X(te)).items():
             r = I.rank_test(s, chosen, y, day, len(days), W)
             tests[f"{v}:{k}"], info[f"{v}:{k}" + tag] = r["p"], r
+        if not all(math.isfinite(q) for q in tests.values()):
+            raise I.MissingData(f"{v}{tag}: a test without a number")
         p |= {k: max(q, p.get(k, 0.0)) for k, q in tests.items()}   # a test is as good as its worse assumption
         value = sum(n * q for r in te for _, n, q, _ in r["entry"])
         info[v + tag] = {"trained_on": len(tr), "trades": len(te), "net_bps_of_value": float(usd.sum() / value * 1e4), "without": I.without(np.array(days), [r["symbol"] for r in te], daily * EQUITY, usd)}

@@ -9,6 +9,7 @@
 <title>MY AI Studio</title>
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/svg+xml" href="./icon.svg">
+<link rel="apple-touch-icon" href="./apple-touch-icon.png">
 <meta name="apple-mobile-web-app-title" content="MY AI">
 <style>
 :root{color-scheme:dark;--bg:#111318;--panel:#191c23;--line:#2a2f39;--text:#f3f4f6;--muted:#9ca3af;--accent:#8b9cff;--user:#28334b}
@@ -1927,7 +1928,12 @@ main{background:none}
       if(!state){accessToken="";setStatus("تعذر الاتصال. بيانات الدخول محفوظة، أعد تحميل الصفحة عند عودة الاتصال.");return}
       if(!state.authenticated){
         accessToken="";
-        if(state.configured&&!invite&&!$("pairDialog").open){openAccessDialog();return}
+        if(state.configured){
+          $("textModelSelect").innerHTML='<option value="">سجّل دخولك لعرض النماذج</option>';
+          $("modelCatalogStatus").textContent=$("ouStatus").textContent="سجّل دخولك من قسم الحساب لعرض النماذج.";
+          if(!invite&&!$("pairDialog").open)openAccessDialog();
+          return
+        }
       }
       if(state.authenticated)weightLanding();
       loadModels();loadImageModels();
@@ -2243,9 +2249,6 @@ main{background:none}
     if(!specialty&&accessToken&&!catalogModels.length){setStatus("بانتظار النماذج. إذا تأخر التحميل، حدّث القائمة من الإعدادات.");return}
     if(!specialty&&selectedModel===ou1214Id){
       if(hasImages){setStatus("DeepSeek يدعم الملفات النصية المستخرجة وليس الصور مباشرة.");return}
-      const autoWeb=deepSeekNeedsWeb(text);
-      const usesWeb=webSearchEnabled||autoWeb;
-      if(!confirm("هذا طلب مدفوع. سيُرسل النص وسجل المحادثة"+(pendingDocument?" والنص المستخرج من الملف":"")+" إلى OpenUncensored. "+(usesWeb?"سيُرسل سؤال البحث وروابطه إلى Tavily أولًا. ":"")+"قد تُخصم رسوم من رصيدك. متابعة؟"))return;
     }
     if(specialty&&(hasImages||webSearchEnabled)){setStatus("اختر دردشة للصور والبحث أو أوقف البحث وأزل الصورة.");return}
     const engPrefix=specialty==="design"?uiGuide(current()?.engineering?.ui):engPrepare(userText);
@@ -2256,7 +2259,7 @@ main{background:none}
     const chat=current();
     const request={chatId:chat.id,specialty,review:!!specialty&&!!chat.secondPass,model:specialty?"openai/gpt-oss-120b":chooseModel(userText),webSearch:webSearchEnabled||(!specialty&&selectedModel===ou1214Id&&deepSeekNeedsWeb(text)),hasImages,images,userText,document,voice:voiceMode,allowFallback:!specialty&&fallbackEnabled,personalMemory:!hasImages&&!webSearchEnabled&&!/(colab|كولاب|python|بايثون|execute|نفذ|نفّذ|شغل|شغّل|اختبر|run|test|احسب|ارسم|compute|calculate|plot)/i.test(userText)?personalMemory:"",preferences:{...preferences},messages:recentMessages(chat.messages)};
     if(engPrefix){request.engineeringMode=chat.engineering?.mode;request.messages.at(-1).content=engPrefix+request.messages.at(-1).content;$("engExcerpt").value="";request.allowFallback=false;}
-    await runRequest(request,request.model===ou1214Id);
+    await runRequest(request);
   }
   function showLiveReply(){
     if(!liveReply||liveReply.chatId!==activeId)return;
@@ -2302,8 +2305,23 @@ main{background:none}
       return answer;
     }finally{try{await reader.cancel()}catch{}reader.releaseLock()}
   }
-  async function runRequest(request,paidConfirmed=false){
-    if(request.model===ou1214Id&&!paidConfirmed&&!confirm("إعادة الإرسال إلى OpenUncensored طلب مدفوع يشمل سجل المحادثة"+(request.document?" والنص المستخرج من الملف":"")+(request.webSearch?" وسؤال البحث إلى Tavily":"")+". متابعة؟"))return;
+  // Web answers are saved without citation marks or a source list, unless the owner asks for sources or links.
+  function hideSources(text,asked=""){
+    if(/مصدر|مصادر|مراجع|رابط|روابط|موقع|مواقع|\b(?:sources?|links?|urls?|references?|cite|citations?|websites?|sites?)\b/i.test(asked))return text;
+    const heading=/^[\s#*_>-]*(?:روابط\s+)?(?:(?:ال)?(?:مصادر|مراجع|مصدر)|sources?|references?)(?:\s+(?:الويب|المستخدمة|التي تم جلبها)){0,3}[\s*_]*[:：]?[\s*_]*$/i;
+    const entry=/https?:\/\/|^\s*(?:[-*•]|\[\d+\]|【|\d+[.)])/;
+    const lines=text.replace(/\n+مصادر الويب التي تم جلبها:\n(?:\[\d+\][^\n]*(?:\n|$))+/g,"\n").split("\n");
+    const at=lines.findLastIndex(l=>heading.test(l));
+    if(at>0&&lines.slice(at+1).every(l=>!l.trim()||entry.test(l)))lines.length=at;
+    const clean=lines.join("\n").split(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)/).map((part,i)=>i%2?part:part
+      .replace(/^[\s*_-]*(?:المصدر|المصادر|sources?)[\s*_]*[:：][\s*_]*(?:\[[^\]\n]*\]\()?https?:\/\/\S+[ \t]*$/gim,"")
+      .replace(/[ \t]*【[^】\n]*】/g,"")
+      .replace(/[ \t]*\(\[[^\]\n]+\]\(https?:\/\/[^)\s]+\)\)/g,"")
+      .replace(/[ \t]*\[{1,2}\d+(?:\s*[,،]\s*\d+)*\]{1,2}(?:\(https?:\/\/[^)\s]+\))?/g,"")
+    ).join("").replace(/\n{3,}/g,"\n\n").trim();
+    return clean||text;
+  }
+  async function runRequest(request){
     if(busy)return;
     if(!chats.some(c=>c.id===request.chatId)){failedRequest=null;updateRequestActions();setStatus("المحادثة الأصلية غير موجودة.");return}
     busy=true;failedRequest=null;activeRequest=new AbortController();
@@ -2358,6 +2376,7 @@ main{background:none}
       if(controller.signal.aborted)throw new Error("انتهى الانتظار");
       liveReply=null;
       if(typeof answer!=="string"||!answer.trim())throw new Error("وصل رد فارغ من المزوّد.");
+      if(request.webSearch)answer=hideSources(answer,request.userText);
       const target=chats.find(c=>c.id===request.chatId);
       if(target){target.messages.push({role:"assistant",content:answer.trim(),engineeringMode:request.engineeringMode});save();if(activeId===target.id)render()}
       const seconds=((performance.now()-started)/1000).toFixed(1);$("monitorLatency").textContent="آخر إجابة: "+seconds+" ثانية.";

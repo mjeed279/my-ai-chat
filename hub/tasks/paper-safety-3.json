@@ -1,9 +1,0 @@
-{
-  "id": "paper-safety-3",
-  "title": "Paper runner, third review (ChatGPT): risk enforced every minute with flatten; intraday equity curve replayed through RiskManager (peaks and latched halts survive restarts and days); deterministic client order ids so concurrent flattens dedupe at Alpaca; failed protection blocks entries and liquidates; paginated order history that raises when incomplete; cap checked against the actual fill; partial-fill timestamps, fractional quantities, stale working entries, fresh broker price and stale-mark block",
-  "kind": "code",
-  "tier": "strong",
-  "prefer": "claude",
-  "files": ["trading/paper.py", "trading/paper.json", "tests/trading/test_paper.py"],
-  "max_attempts": 3
-}

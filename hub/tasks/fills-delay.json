@@ -1,9 +1,0 @@
-{
-  "id": "fills-delay",
-  "title": "Paper fill audit: keep the bar request outside the free plan's 15-minute SIP delay (HTTP 403 in run 51183251870)",
-  "kind": "code",
-  "tier": "strong",
-  "prefer": "claude",
-  "files": ["trading/fills.py", "tests/trading/test_fills.py"],
-  "max_attempts": 3
-}

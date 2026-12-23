@@ -1,9 +1,0 @@
-{
-  "id": "deflated-sharpe",
-  "title": "Deflated Sharpe في حكم research.py: تصحيح أثر عدد الاستراتيجيات والإعدادات المجرَّبة على نفس الفترة، مع سجل للتجارب",
-  "kind": "code",
-  "tier": "strong",
-  "prefer": "claude",
-  "files": ["trading/metrics.py", "trading/research.py", "trading/trials.json", "tests/trading/test_dsr.py"],
-  "max_attempts": 3
-}

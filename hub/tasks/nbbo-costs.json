@@ -1,9 +1,0 @@
-{
-  "id": "nbbo-costs",
-  "title": "NBBO cost model from the SIP-quote calibration (run 50943440042) in trading/costs.py; strategy evaluator and workflow get --costs nbbo; re-judge the paper strategy (noise_momentum) with it, trial entry first",
-  "kind": "code",
-  "tier": "strong",
-  "prefer": "claude",
-  "files": ["trading/costs.py", "trading/strategies/evaluate.py", ".github/workflows/strategy-eval.yml", "tests/trading/test_costs_dynamic.py", "trading/trials.json"],
-  "max_attempts": 3
-}

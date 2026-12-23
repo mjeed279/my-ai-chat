@@ -1,9 +1,0 @@
-{
-  "id": "regime-select",
-  "title": "Market regime detection (volatility x efficiency ratio) and dynamic strategy selection across momentum, reversal, VWAP reversion/trend and opening-range breakout, walk-forward; leverage by simulation only on the resulting daily results",
-  "kind": "code",
-  "tier": "strong",
-  "prefer": "claude",
-  "files": ["trading/regime.py", "trading/leverage.py", "tests/trading/test_regime.py", ".github/workflows/research-study.yml", "trading/trials.json"],
-  "max_attempts": 3
-}

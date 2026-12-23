@@ -1,9 +1,0 @@
-{
-  "id": "flow-report",
-  "title": "Order-flow study report shows t, Sharpe and deflated Sharpe per model; extend the dataset to 120 days",
-  "kind": "code",
-  "tier": "strong",
-  "prefer": "claude",
-  "files": ["trading/flow.py", ".github/workflows/flow-study.yml"],
-  "max_attempts": 3
-}

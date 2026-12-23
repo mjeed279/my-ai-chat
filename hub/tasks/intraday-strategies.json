@@ -1,9 +1,0 @@
-{
-  "id": "intraday-strategies",
-  "title": "استراتيجيات سكالبينغ وتداول يومي فوق trading/strategy.py، تُقيَّم بـ trading/research.py خارج العينة",
-  "kind": "code",
-  "tier": "strong",
-  "prefer": "chatgpt",
-  "files": ["trading/strategies/", "tests/trading/strategies/"],
-  "max_attempts": 3
-}

@@ -1,9 +1,0 @@
-{
-  "id": "local-llm",
-  "title": "Agent frameworks on a local open-weight model at no cost: Ollama + Qwen2.5 on the free runner, speed and headline-labelling accuracy, Haystack / LiteLLM (google-adk) / CAMEL connectivity; REPOS.md updated",
-  "kind": "code",
-  "tier": "strong",
-  "prefer": "claude",
-  "files": ["trading/local_llm.py", "trading/fixtures/headlines.json", "tests/trading/test_local_llm.py", ".github/workflows/local-llm.yml", "coordination/REPOS.md"],
-  "max_attempts": 3
-}

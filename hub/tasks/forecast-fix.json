@@ -1,9 +1,0 @@
-{
-  "id": "forecast-fix",
-  "title": "tsfresh windows map back to their rows when short days are skipped (crash in run 50985188653); regime study results in the trial ledger",
-  "kind": "code",
-  "tier": "strong",
-  "prefer": "claude",
-  "files": ["trading/forecast.py", "tests/trading/test_forecast.py", "trading/trials.json"],
-  "max_attempts": 3
-}

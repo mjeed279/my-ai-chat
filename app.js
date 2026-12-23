@@ -640,24 +640,48 @@
     }
   }
   let studioRefs=[],studioPending=false;
+  const threadEl=()=>$("imageThread");
+  function scrollThread(){const t=threadEl();requestAnimationFrame(()=>{t.scrollTop=t.scrollHeight})}
+  function addTurn(role){
+    const hint=threadEl().querySelector(".imgchat-empty");if(hint)hint.remove();
+    const d=document.createElement("div");d.className="imgmsg "+role;threadEl().append(d);scrollThread();return d;
+  }
+  function userTurn(prompt,refs){
+    const d=addTurn("user");
+    if(refs.length){
+      const row=document.createElement("div");row.className="imgmsg-refs";
+      refs.forEach((src,i)=>{const img=new Image();img.src=src;img.alt="صورة "+(i+1);row.append(img)});
+      d.append(row);
+    }
+    const p=document.createElement("p");p.textContent=prompt;d.append(p);
+  }
+  function resultTurn(dataUrl,model){
+    const d=addTurn("bot");
+    const img=new Image();img.src=dataUrl;img.alt="الصورة التي أنشأها MY AI";img.className="imgmsg-image";
+    const bar=document.createElement("div");bar.className="imgmsg-actions";
+    const download=document.createElement("button");download.type="button";download.textContent="تنزيل";
+    download.onclick=()=>{const a=document.createElement("a");a.href=dataUrl;a.download=dataUrl.startsWith("data:image/jpeg")?"my-ai-image.jpg":"my-ai-image.png";document.body.append(a);a.click();a.remove()};
+    const edit=document.createElement("button");edit.type="button";edit.textContent="عدّل هذه الصورة";
+    edit.onclick=()=>useAsReference(dataUrl);
+    const caption=document.createElement("small");caption.textContent=model;
+    bar.append(download,edit,caption);d.append(img,bar);
+  }
   function drawStudioRefs(){
     const area=$("studioRefs");
     area.replaceChildren();
     studioRefs.forEach((src,i)=>{
       const b=document.createElement("button"),img=new Image();
-      img.src=src;img.alt="صورة "+(i+1);
-      b.append(img,document.createTextNode("حذف "+(i+1)+" ×"));
+      img.src=src;img.alt="صورة "+(i+1);b.type="button";b.setAttribute("aria-label","حذف الصورة "+(i+1));
+      b.append(img,document.createTextNode("×"));
       b.disabled=studioPending;
       b.onclick=()=>{studioRefs.splice(i,1);drawStudioRefs()};
       area.append(b);
     });
-    $("generateImage").textContent=studioRefs.length?"تنفيذ التعديل":"إنشاء الصورة";
-    $("imagePrompt").placeholder=studioRefs.length?"مثلاً غيّر الخلفية إلى شاطئ وقت الغروب وحافظ على ملامح الوجه":"اكتب وصف الصورة التي تريد إنشاءها…";
+    const send=$("generateImage");
+    send.setAttribute("aria-label",studioRefs.length?"تنفيذ التعديل":"إنشاء الصورة");
+    $("imagePrompt").placeholder=studioRefs.length?"مثلاً غيّر الخلفية إلى شاطئ وقت الغروب":"اكتب وصف الصورة التي تريد إنشاءها...";
     $("studioAttach").disabled=studioPending||studioRefs.length>=4;
-    $("generateImage").disabled=studioPending;
-    $("reuseGenerated").hidden=!generatedImageData;
-    $("reuseGenerated").disabled=$("clearGeneratedImage").disabled=studioPending;
-    $("downloadGeneratedImage").disabled=!generatedImageData;
+    send.disabled=studioPending;
   }
   async function addStudioRefs(files,replace=false){
     if(studioPending||!files.length)return;
@@ -673,62 +697,63 @@
         items.push(ref);
       }
       studioRefs=replace?items:studioRefs.concat(items);
-      if(replace)$("imagePrompt").value="";
-      $("imageStudioStatus").textContent="اكتب التعديل المطلوب واختر أحد نموذجي FLUX.2.";
-      $("imagePrompt").scrollIntoView({block:"center"});
+      $("imageStudioStatus").textContent="";
+      $("imagePrompt").focus();
     }catch{$("imageStudioStatus").textContent="تعذر تجهيز الصورة. جرّب JPEG أو PNG أصغر من 25 ميغابايت."}
     finally{studioPending=false;drawStudioRefs()}
   }
+  async function useAsReference(dataUrl){
+    if(studioPending)return;
+    try{await addStudioRefs([await (await fetch(dataUrl)).blob()],true)}
+    catch{$("imageStudioStatus").textContent="تعذر فتح النتيجة للتعديل."}
+  }
   $("studioAttach").onclick=()=>$("studioPicker").click();
   $("studioPicker").onchange=e=>{const files=Array.from(e.target.files);e.target.value="";addStudioRefs(files)};
-  $("reuseGenerated").onclick=async()=>{
-    if(!generatedImageData||studioPending)return;
-    try{await addStudioRefs([await (await fetch(generatedImageData)).blob()],true)}
-    catch{$("imageStudioStatus").textContent="تعذر فتح النتيجة للتعديل."}
-  };
+  $("imagePrompt").addEventListener("input",()=>{const t=$("imagePrompt");t.style.height="auto";t.style.height=Math.min(t.scrollHeight,160)+"px"});
   async function createImage(){
     if(studioPending)return;
     const prompt=$("imagePrompt").value.trim();
     const model=$("imageModelSelect").value;
+    const refs=studioRefs.slice();
     if(!prompt){$("imageStudioStatus").textContent="اكتب وصف الصورة أولًا.";return}
     if(!model){$("imageStudioStatus").textContent="اختر مولّد صور متاحًا.";return}
-    if(studioRefs.length&&!["flux-klein-4b","flux-2-dev"].includes(model)){$("imageStudioStatus").textContent="اختر FLUX.2 لتعديل الصور.";return}
+    if(refs.length&&!["flux-klein-4b","flux-2-dev"].includes(model)){$("imageStudioStatus").textContent="اختر FLUX.2 لتعديل الصور.";return}
     const lucid=model==="lucid-origin",seed=lucid&&$("artSeed").value!==""?Number($("artSeed").value):undefined;
     if(lucid&&!$("artSeed").checkValidity()){$("imageStudioStatus").textContent="اختر عددًا صحيحًا من صفر إلى 2147483647.";return}
-    if(!confirm("قد يُخصم من حصة المزوّد أو رصيدك حسب الخطة. توليد صورة واحدة؟"))return;
-    studioPending=true;drawStudioRefs();
-    const button=$("generateImage");
-    button.disabled=true;
-    $("downloadGeneratedImage").disabled=true;
-    $("imageStudioStatus").textContent="يجري إنشاء الصورة؛ قد يستغرق ذلك بعض الوقت...";
+    studioPending=true;
+    $("imagePrompt").value="";$("imagePrompt").style.height="";studioRefs=[];
+    userTurn(prompt,refs);
+    const pending=addTurn("bot pending");pending.textContent="جارٍ إنشاء الصورة…";
+    drawStudioRefs();
+    $("imageStudioStatus").textContent="";
     try{
       const response=await apiFetch(API_URL.replace("/api/chat","/api/image"),{
         method:"POST",
         headers:{"Content-Type":"application/json"},
-        body:JSON.stringify({prompt,model,seed,detail:lucid&&$("artDetail").checked,references:studioRefs,size:$("imageSizeSelect").value})
+        body:JSON.stringify({prompt,model,seed,detail:lucid&&$("artDetail").checked,references:refs,size:$("imageSizeSelect").value})
       });
       const data=await response.json().catch(()=>({}));
       if(!response.ok)throw new Error(data.error||("HTTP "+response.status));
       if(typeof data.imageData!=="string"||!data.imageData.startsWith("data:image/"))throw new Error("لم تصل صورة صالحة من المزوّد.");
       generatedImageData=data.imageData;
-      $("generatedImage").src=generatedImageData;
-      $("generatedImage").hidden=false;
-      $("downloadGeneratedImage").disabled=false;
-      $("imageStudioStatus").textContent="تم إنشاء الصورة بنجاح · "+model;
+      pending.remove();
+      resultTurn(generatedImageData,model);
     }catch(error){
-      $("imageStudioStatus").textContent="تعذر إنشاء الصورة: "+(error.message||"خطأ غير معروف");
+      pending.classList.add("error");
+      pending.textContent="تعذر إنشاء الصورة: "+(error.message||"خطأ غير معروف");
+      if(!$("imagePrompt").value){$("imagePrompt").value=prompt}
+      studioRefs=refs;
     }finally{studioPending=false;drawStudioRefs()}
   }
   $("imageStudioOpen").addEventListener("click",()=>{$("imageStudioDialog").showModal()});
   $("closeImageStudio").addEventListener("click",()=>$("imageStudioDialog").close());
+  $("clearThread").addEventListener("click",()=>{
+    if(studioPending)return;
+    threadEl().replaceChildren();
+    const hint=document.createElement("p");hint.className="imgchat-empty";hint.textContent="اكتب وصف صورة، أو أضف صورًا (حتى ٤) واكتب التعديل المطلوب.";
+    threadEl().append(hint);
+  });
   $("generateImage").addEventListener("click",createImage);
-  $("downloadGeneratedImage").addEventListener("click",()=>{
-    if(!generatedImageData)return;
-    const link=document.createElement("a");link.href=generatedImageData;link.download=generatedImageData.startsWith("data:image/jpeg")?"my-ai-image.jpg":"my-ai-image.png";document.body.appendChild(link);link.click();link.remove();
-  });
-  $("clearGeneratedImage").addEventListener("click",()=>{
-    generatedImageData="";drawStudioRefs();$("generatedImage").removeAttribute("src");$("generatedImage").hidden=true;$("downloadGeneratedImage").disabled=true;$("imageStudioStatus").textContent="تم مسح نتيجة التوليد.";
-  });
   async function refreshColabStatus(){
     const el=$("colabConnectionStatus");
     if(!el)return;

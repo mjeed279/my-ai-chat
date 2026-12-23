@@ -40,17 +40,6 @@ input{width:100%;border:1px solid var(--line);border-radius:12px;background:#101
 .primary{background:var(--accent);color:#10131b;border:0;font-weight:700}
 .small{font-size:12px;color:var(--muted)}
 #imageStudioDialog [hidden]{display:none!important}
-#studioRefs{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;margin:10px 0}
-#studioRefs button{padding:4px;font-size:12px}
-#studioRefs img{width:100%;aspect-ratio:1;object-fit:cover;border-radius:8px}
-#imageStudioDialog{width:min(94vw,560px);max-height:90dvh;overflow:auto}
-#imageStudioDialog textarea{display:block;width:100%;min-height:120px;max-height:240px;margin-top:6px;direction:rtl;text-align:right}
-#imageStudioDialog select{width:100%;border:1px solid var(--line);border-radius:12px;background:#101218;color:var(--text);padding:12px;font:inherit}
-#imageStudioDialog .studio-field{margin:12px 0}
-#imageStudioDialog #generatedImage{display:block;width:100%;max-height:58dvh;object-fit:contain;border-radius:14px;border:1px solid var(--line);background:#101218;margin-top:12px}
-#imageStudioDialog .studio-buttons{display:flex;gap:8px;margin-top:12px}
-#imageStudioDialog .studio-buttons button{flex:1}
-#imageStudioDialog #imageStudioStatus{min-height:22px;color:var(--muted);font-size:12px}
 @media(min-width:700px){main{padding-top:28px}.msg{max-width:78%}}
 
 /* Organized navigation and history */
@@ -133,7 +122,7 @@ main{padding:24px 16px;overscroll-behavior:contain}
 #status{font-size:12px;overflow-wrap:anywhere;max-width:760px}
 dialog{background:var(--panel);border-color:var(--line);max-height:86dvh;overflow:auto}
 .option-card,.settings-chat{background:var(--field);border-color:var(--line)}
-input,textarea,#textModelSelect,#imageStudioDialog select,#imageStudioDialog #generatedImage{background:var(--field);color:var(--text);border-color:var(--line)}
+input,textarea,#textModelSelect,#imageStudioDialog select{background:var(--field);color:var(--text);border-color:var(--line)}
 #textModelSelect{background:var(--field)!important;color:var(--text)!important}
 [hidden]{display:none!important}
 @media(min-width:850px){#sideClose{display:none}.msg.user{max-width:78%}}

@@ -1,7 +1,7 @@
 {
   "id": "stocks-in-play-2024-2026",
-  "status": "DRAFT 4 for independent review (rounds 15 and 16 applied). Not locked, not merged, not run on the judged period. No profit has been computed on market data.",
-  "drafted": "2026-12-22; draft 4 on 2026-12-23",
+  "status": "DRAFT 5 for independent review (rounds 15 and 16 applied; data facts of 2026-12-23). Not locked, not merged, not run on the judged period. No profit has been computed on market data.",
+  "drafted": "2026-12-22; draft 4 on 2026-12-23; draft 5 the same day",
   "base_document": "coordination/DESIGN-stocks-in-play.md (proposed specification of 2026-12-22). This file wins where they differ.",
   "roles": {
     "developer": "Claude",
@@ -16,7 +16,12 @@
     "judge_once": [
       "2024-01-02",
       "2026-12-21"
-    ]
+    ],
+    "training_of_B": [
+      "2020-08-17",
+      "2023-12-29"
+    ],
+    "why_B_is_shorter": "the free IEX history begins on 2020-07-27 (read from the source on 2026-12-23) and 14 earlier sessions are needed. C keeps 2016-2023. B and C are therefore trained on different eras: their scores may not be compared with each other as if only the feed differed"
   },
   "versions": {
     "A": "SIP selection, sent 09:35 + 2 s. Theoretical reference, never judged",
@@ -40,7 +45,8 @@
       "below_it": "no test is run",
       "missing_names": "published by name and number of days, before the test"
     },
-    "no_leak": "FINRA posts a day's file that evening. It only audits coverage after the fact. If a roster is ever needed for a decision, roster_before() returns the newest file published before that day and refuses the day's own"
+    "no_leak": "FINRA posts a day's file that evening. It only audits coverage after the fact. If a roster is ever needed for a decision, roster_before() returns the newest file published before that day and refuses the day's own",
+    "quote_sizes": "SIP sizes are round lots of 100 shares through 2025-10-31 and shares from 2025-11-03 (the source's notice, confirmed on F: 467 against 10,500). They are converted to shares before the 10% rule. Without it the displayed size before that day would be 100 times too small"
   },
   "entry": {
     "selection": "top 20 by relative volume of 09:30-09:35 (>= 1, ties by ticker), then rising first candles only, no replacement; long only; no re-entry",
@@ -130,7 +136,7 @@
       "scale": "training mean and standard deviation after clipping",
       "ridge": "target: the outcome, L2 penalty 10",
       "logistic": "target: top 20% of training trades by the outcome, L2 penalty 10, no calibration (only the order matters)",
-      "training": "2016-2023 trades of the same version, fitted once, frozen for 2024-2026, no refit",
+      "training": "2016-2023 trades of the same version (version B: from 2020-08-17), fitted once, frozen for 2024-2026, no refit",
       "tuning": "none on any period",
       "overlap": "no position crosses a session; the training ends before the judged period"
     },
@@ -180,9 +186,9 @@
   "if_it_fails": "this hypothesis closes; no variant is retried on 2024-2026",
   "blocking_before_lock": [
     "downloader and runner that feed decide() and simulate() (trading/inplay.py has no network code)",
-    "units of historical quote sizes (round lots or shares) verified over the whole period",
+    "units of historical quote sizes: the change of 2025-11-03 is verified; stocks whose round lot was not 100 shares before it are still to be listed",
     "FINRA files reachable from the runner, then the coverage check",
-    "IEX history back to 2016 verified; if shorter, B's training period is shortened here first",
+    "DONE 2026-12-23: IEX history begins on 2020-07-27; B's training period shortened",
     "delay probe extended to per-symbol arrival and kept scheduled past two sessions",
     "tickers without a name classified in a fixed file",
     "the eight findings of ChatGPT's preliminary review: received in round 14; 5, 7 and 8 were already closed, 1, 2, 3, 4 and 6 fixed in draft 4 with attack tests (Round16); ChatGPT to confirm with tests of its own",

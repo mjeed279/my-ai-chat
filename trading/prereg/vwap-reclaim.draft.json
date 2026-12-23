@@ -1,6 +1,6 @@
 {
   "id": "vwap-reclaim-2020-2026",
-  "status": "DRAFT 2 for independent review. Not locked. No outcome of this rule has been computed on market data.",
+  "status": "DRAFT 3 for independent review (R-REV-07, 08). Not locked. No outcome of this rule has been computed on market data.",
   "drafted": "2026-12-23",
   "roles": {
     "author": "Claude, from ChatGPT's hypothesis of round 14 and the terms agreed in rounds 15 and 16 (owner's order of 2026-12-23 moved the writing to Claude)",
@@ -89,8 +89,9 @@
     "halt_or_overnight": "as in stocks-in-play"
   },
   "refused_entries": {
-    "stop_too_close": "distance from signal close to stop below 0.30% of the price: five times an assumed round trip of 6 bps. The assumption is checked against quoted spreads, without outcomes, before the lock",
-    "stop_too_far": "none; the size shrinks instead"
+    "stop_too_close": "distance from signal close to stop below 0.30% of the price. Fixed; it does not move with any result",
+    "stop_too_far": "none; the size shrinks instead",
+    "spread_too_wide_or_unknown": "the last IEX quote before the order leaves (at most 60 s back) has ask - bid above 20% of the distance from signal close to stop, an empty side, or does not exist. IEX because it is all the live bot sees at that moment"
   },
   "size": {
     "shares": "smallest of 0.02% of equity / (limit - stop), 5% of equity / limit, 1% of the mean SIP volume of 09:30-10:00 over the previous 20 sessions",
@@ -120,7 +121,7 @@
     "ChatGPT's review of this text",
     "IEX minute bars with vw for delisted tickers and for stocks with few IEX trades (the history itself was checked: from 2020-07-27)",
     "count, without any outcome, how many signals a year the rule gives; below 40 a year it cannot reach 200 trades in the first period and is withdrawn",
-    "quoted spreads of the candidates against the 6 bps assumption",
+    "count of accepted signals and of the spreads, IEX and SIP, just before sending; the numbers may stop the study, they may not tune it",
     "engine extended with target and time exit, with attack tests",
     "locked by SHA-256 before any outcome of stocks-in-play is read"
   ],
@@ -147,7 +148,16 @@
     "HOLD": 1200.0,
     "RISK": 0.0002,
     "MAX_WEIGHT": 0.05,
-    "MAX_VOLUME": 0.01
+    "MAX_VOLUME": 0.01,
+    "MAX_SPREAD": 0.2
   },
-  "code": "trading/vwap_reclaim.py on the engine of trading/inplay.py; attacks in tests/trading/test_vwap_reclaim.py. Where words and code differ, the difference is a bug to report before the lock"
+  "code": "trading/vwap_reclaim.py on the engine of trading/inplay.py; attacks in tests/trading/test_vwap_reclaim.py. Where words and code differ, the difference is a bug to report before the lock",
+  "cost_model": {
+    "replaces": "the assumed 6 bps round trip of draft 2",
+    "entry": "the displayed SIP ask when the order arrives, plus 1 bp",
+    "exit": "the displayed SIP bid at that later moment, plus 1 bp; never the entry spread copied",
+    "fees": "dated SEC and TAF rates of trading/prereg/fees.json",
+    "doubled": "the same fills; the half spread, the slippage and the fees of every fill are debited a second time",
+    "fixed": "spread rule, stop, target and costs are part of the locked files. After the lock a change is a new hypothesis with a new trial and new data"
+  }
 }

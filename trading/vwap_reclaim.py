@@ -24,6 +24,7 @@ SEND_AFTER = 5.0                 # from the end of the signal bar
 LIMIT_UP = 0.002
 WORK = 30.0                      # life of the entry order
 STOP_BARS, TICK, MIN_STOP = 5, 0.01, 0.003
+MAX_SPREAD = 0.20                # of the distance from the signal close to the stop
 TARGET_R, HOLD = 1.5, 1200.0
 RISK, MAX_WEIGHT, MAX_VOLUME = 0.0002, 0.05, 0.01
 
@@ -136,9 +137,16 @@ def signal(b: Bars) -> tuple[int, float] | None:
     return None
 
 
-def decide(day: dict[str, Candidate], equity: float) -> tuple[list[Reclaim], list[dict]]:
+def affordable(quote: tuple[float, float] | None, close: float, stop: float) -> bool:
+    """Is the spread we can see when the order leaves small against the risk? ``quote``: the last
+    IEX (bid, ask) that had arrived. An empty side or no quote refuses: unknown is not small."""
+    return quote is not None and quote[1] > quote[0] > 0 and quote[1] - quote[0] <= MAX_SPREAD * (close - stop) + 1e-9
+
+
+def decide(day: dict[str, Candidate], equity: float, quote) -> tuple[list[Reclaim], list[dict]]:
     """Every order of the session in sending order, and every refusal. A later bar never changes
-    an earlier order: each stock is read bar by bar and stops at its first signal."""
+    an earlier order: each stock is read bar by bar and stops at its first signal.
+    ``quote(symbol, sent)``: the last IEX (bid, ask) that had arrived by then, or None."""
     if not (math.isfinite(equity) and equity > 0):
         raise I.MissingData("no equity")
     watched, no = select(day)
@@ -155,6 +163,9 @@ def decide(day: dict[str, Candidate], equity: float) -> tuple[list[Reclaim], lis
         limit = math.floor(close * (1 + LIMIT_UP) * 100 + 1e-6) / 100
         if stop <= 0 or (close - stop) / close < MIN_STOP:
             no.append({"symbol": s, "reason": "stop_too_close"})
+            continue
+        if not affordable(quote(s, float(b.t[i]) + 60 + SEND_AFTER), close, stop):
+            no.append({"symbol": s, "reason": "spread_too_wide_or_unknown"})
             continue
         if limit < close - 1e-9:
             no.append({"symbol": s, "reason": "no_room_for_the_limit"})

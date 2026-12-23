@@ -39,6 +39,9 @@ def cand(b, past=None, dollars=1e8, sip=1e7):
     return V.Candidate([1000.0 * 10] * 20 if past is None else past, dollars, sip, b if isinstance(b, V.Bars) else bars(b))
 
 
+TIGHT = lambda s, sent: (99.99, 100.0)  # noqa: E731
+
+
 class Selection(unittest.TestCase):
     def reasons(self, day, now=V.SELECT_AT):
         got, no = V.select(day, now)
@@ -78,7 +81,7 @@ class Selection(unittest.TestCase):
 
 class Signals(unittest.TestCase):
     def test_the_plain_case(self):
-        o = V.decide({"A": cand(good())}, 1e5)[0][0]
+        o = V.decide({"A": cand(good())}, 1e5, TIGHT)[0][0]
         self.assertEqual((o.sent, o.limit, o.stop, o.signal_close), (46 * 60 + 5, 99.69, 96.94, 99.5))
         self.assertEqual(o.qty, int(20 / (99.69 - 96.94)))    # 0.02% of 100,000 over the distance from the limit
 
@@ -107,7 +110,7 @@ class Signals(unittest.TestCase):
     def test_only_the_first_signal_counts_even_if_refused(self):
         tight = fell() + [(i, 98.4, 98.41, 98.39, 98.4, 1000) for i in range(30, 60)] + [(60, 98.4, 98.6, 98.4, 98.6, 9000, 98.6)]
         later = tight + [(i, 97, 97.1, 96.9, 97, 1000) for i in range(61, 70)] + [(70, 97, 99.9, 96.9, 99.9, 9000, 99.9)]
-        got, no = V.decide({"A": cand(later)}, 1e5)
+        got, no = V.decide({"A": cand(later)}, 1e5, TIGHT)
         self.assertEqual((got, no), ([], [{"symbol": "A", "reason": "stop_too_close"}]))
 
     def test_a_late_bar_is_not_acted_on(self):
@@ -125,13 +128,13 @@ class Signals(unittest.TestCase):
             v = rng.lognormal(7, .8, n)
             rows = [(i, o[i], max(o[i], c[i]) * 1.0005, min(o[i], c[i]) * .9995, c[i], v[i], (o[i] + c[i]) / 2) for i in range(n) if rng.random() < .93]
             day = {"A": cand(rows, past=[1.0] * 20)}
-            full = V.decide(day, 1e5)[0]
+            full = V.decide(day, 1e5, TIGHT)[0]
             if not full:
                 continue
             orders += 1
             cut = [r for r in rows if r[0] * 60 + 60 <= full[0].sent]
             junk = [(i, 1, 900, 1, 1, 1e9, 1) for i in range(int(cut[-1][0]) + 1, 160)]
-            self.assertEqual(V.decide({"A": cand(cut + junk, past=[1.0] * 20)}, 1e5)[0], full)
+            self.assertEqual(V.decide({"A": cand(cut + junk, past=[1.0] * 20)}, 1e5, TIGHT)[0], full)
         self.assertGreater(orders, 40)
 
     def test_bars_that_cannot_exist_stop_the_run(self):
@@ -144,9 +147,9 @@ class Signals(unittest.TestCase):
 
     def test_sending_order_and_exposure(self):
         day = {f"S{i:02d}": cand(good(), past=[1000.0 + i] * 20) for i in range(20)}
-        out, _ = V.decide(day, 1e9)
+        out, _ = V.decide(day, 1e9, TIGHT)
         self.assertEqual([o.symbol for o in out], sorted(day))                                        # same second: by rank
-        self.assertLessEqual(sum(o.qty * o.limit for o in V.decide(day, 1e5)[0]), 1e5)
+        self.assertLessEqual(sum(o.qty * o.limit for o in V.decide(day, 1e5, TIGHT)[0]), 1e5)
 
 
 O = V.Reclaim("A", 3000.0, 100.20, 99.0, 100, 0, 100.0)
@@ -243,6 +246,15 @@ class Registration(unittest.TestCase):
         self.assertEqual(d["constants"], {k: getattr(V, k) for k in d["constants"]})
         named = {k for k in vars(V) if k.isupper() and len(k) > 1}
         self.assertEqual(set(d["constants"]), named)
+
+
+class Spread(unittest.TestCase):
+    def test_the_rule_is_asked_at_the_sending_and_unknown_refuses(self):
+        asked = []
+        for q, n in (((99.99, 100.0), 1), (None, 0), ((99.99, 0.0), 0), ((0.0, 100.0), 0), ((100.0, 99.99), 0), ((50.0, 100.0), 0)):
+            got, no = V.decide({"A": cand(good())}, 1e5, lambda s, sent, q=q: (asked.append((s, sent)), q)[1])
+            self.assertEqual((len(got), sum(x["reason"] == "spread_too_wide_or_unknown" for x in no)), (n, 1 - n))
+        self.assertEqual(asked, [("A", V.decide({"A": cand(good())}, 1e5, TIGHT)[0][0].sent)] * 6)
 
 
 if __name__ == "__main__":

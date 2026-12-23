@@ -13,7 +13,7 @@ DAY, SENT = DAYS[-2], 46 * 60 + V.SEND_AFTER                     # the signal is
 CLOSE = 99.5
 
 
-def market(after, wide=None, one_sided=False):
+def market(after, wide=None, one_sided=False, feeds=("iex", "sip")):
     """One stock with one signal. ``after``: the price of everything later than the sending."""
     class Fake:
         requests = 0
@@ -27,10 +27,10 @@ def market(after, wide=None, one_sided=False):
                 return {"corporate_actions": {}}
             if u.path.endswith("/quotes"):
                 rows = [(t, 99.49, 99.51) for t in range(int(SENT) - 50, int(SENT) + 1, 5)] + [(SENT + x, after, after + 1) for x in (.001, .5, .999, 1.0, 5)]
-                if wide:
-                    rows[10] = (SENT, 99.49, 99.49 + wide)
+                if wide and q["feed"] in feeds:
+                    rows[10] = (SENT - .001, 99.49, 99.49 + wide)
                 if one_sided:
-                    rows[10] = (SENT, 99.49, 0)
+                    rows[10] = (SENT - .001, 99.49, 0)
                 a, b = D.seconds(d, [q["start"]])[0], D.seconds(d, [q["end"]])[0]
                 return {"quotes": {"AAA": [{"t": D.rfc(d, t), "bp": x, "ap": y, "bs": 1, "as": 1} for t, x, y in rows if a <= t <= b]}}
             if q["timeframe"] == "1Day":
@@ -71,6 +71,9 @@ class Reviewer(unittest.TestCase):
         limit = V.MAX_SPREAD * ok["stop_distance_pct"] / 100 * CLOSE
         self.assertTrue(count(after=50.0, wide=round(limit - .02, 2))[0]["kept"])
         self.assertFalse(count(after=50.0, wide=round(limit + .02, 2))[0]["kept"])
+        far = round(limit + .02, 2)                             # only what the live bot can see decides
+        self.assertFalse(count(after=50.0, wide=far, feeds=("iex",))[0]["kept"])
+        self.assertTrue(count(after=50.0, wide=far, feeds=("sip",))[0]["kept"])
         self.assertFalse(count(after=50.0, one_sided=True)[0]["kept"])      # an unknown spread is not a small one
 
 

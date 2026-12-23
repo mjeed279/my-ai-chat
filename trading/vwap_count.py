@@ -3,7 +3,7 @@
 It stops at the signal: no fill, no later price, no profit of any kind is read or computed.
 It answers three questions of trading/prereg/vwap-reclaim.draft.json: are there enough
 signals a year, how often is a minute missing on IEX, and is the assumed cost of 6 bps for
-the round trip close to the spreads quoted at the moment of sending?
+the round trip covered by the spreads quoted just before the order leaves?
 
     python -m trading.vwap_count --start 2020-07-27 --end 2026-12-21 --out count.json
 """
@@ -123,6 +123,14 @@ def minute_bars(day: str, rs: list[dict]) -> V.Bars:
     return V.Bars(t, f("o"), f("h"), f("l"), f("c"), f("v"), f("vw"), t + 60 + ARRIVAL)
 
 
+def quote_at(client: Client, day: str, symbol: str, sent: float, feed: str) -> tuple[float, float, float] | None:
+    """(bid, ask, age) of the last quote before the order leaves, one minute back at most. Nothing
+    from the moment of sending on is asked for. IEX is what the live bot sees and is what the
+    rule uses; SIP is the cost the order will meet and is only described."""
+    r = D.rows(client, "quotes", symbol, day, sent - 60, sent, feed)
+    return (float(r[-1]["bp"]), float(r[-1]["ap"]), float(sent - D.seconds(day, [r[-1]["t"]])[0])) if r else None
+
+
 def chosen(elig: dict[str, float], now: dict, past: list[dict[str, float]]) -> tuple[list[tuple[str, int, float]], Counter]:
     """The registered selection on 30-minute bars: [(ticker, rank, relative volume)]."""
     rows, no = [], Counter()
@@ -213,12 +221,13 @@ def run(client: Client, broker_get, start: str, end: str, log=print, busy=market
             close = float(b.c[k])
             far = (close - stop) / close
             sent = float(b.t[k]) + 60 + V.SEND_AFTER
-            q = [r for r in D.rows(client, "quotes", s, d, sent - 60, sent + V.I.REACT) if r["ap"] > r["bp"] > 0]
-            spread = (q[-1]["ap"] / q[-1]["bp"] - 1) * 1e4 if q else None
-            kept = far >= V.MIN_STOP
-            c["signals" if kept else "stop_too_close"] += 1
+            iex, sip = (quote_at(client, d, s, sent, feed) for feed in ("iex", "sip"))
+            why = "stop_too_close" if far < V.MIN_STOP else "signals" if V.affordable(iex and iex[:2], close, stop) else "spread_too_wide_or_unknown"
+            c[why] += 1
+            bps = lambda q: None if q is None or not q[1] > q[0] > 0 else round((q[1] / q[0] - 1) * 1e4, 2)  # noqa: E731
             found.append({"day": d, "symbol": s, "rank": rank, "relative_volume": round(rv, 2), "minute": int(b.t[k] // 60), "stop_distance_pct": round(100 * far, 3),
-                        "spread_bps": None if spread is None else round(spread, 2), "kept": kept, "unnamed": s in unnamed})
+                        "iex_spread_bps": bps(iex), "iex_quote_age_s": iex and round(iex[2], 3), "spread_bps": bps(sip), "sip_quote_age_s": sip and round(sip[2], 3),
+                        "kept": why == "signals", "why": why, "unnamed": s in unnamed})
         return d, c, found
     out = []
     for got in fan(todo, one, busy):
@@ -247,16 +256,18 @@ def joined(parts: list[dict], start: str, end: str) -> dict:
 def summary(r: dict) -> str:
     L = [f"INCOMPLETE: not read: {', '.join(r['missing_years'])}"] if r["missing_years"] else []
     L += [f"{r['start']}..{r['end']}: {r['sessions']} sessions, {r['ever_eligible']} tickers eligible in the busiest part, {r['requests']} requests",
-         f"{'year':<6}{'sessions':>9}{'watched':>9}{'signals':>9}{'too close':>10}{'no signal':>10}{'IEX minutes present':>21}"]
+         f"{'year':<6}{'sessions':>9}{'watched':>9}{'signals':>9}{'too close':>10}{'spread':>8}{'no signal':>10}{'IEX minutes present':>21}"]
     for y, c in sorted(r["by_year"].items()):
-        L.append(f"{y:<6}{c['sessions']:>9}{c.get('watched', 0):>9}{c.get('signals', 0):>9}{c.get('stop_too_close', 0):>10}{c.get('no_signal', 0):>10}{c.get('minutes_present', 0) / max(1, c.get('minutes_expected', 0)):>21.1%}")
+        L.append(f"{y:<6}{c['sessions']:>9}{c.get('watched', 0):>9}{c.get('signals', 0):>9}{c.get('stop_too_close', 0):>10}{c.get('spread_too_wide_or_unknown', 0):>8}{c.get('no_signal', 0):>10}{c.get('minutes_present', 0) / max(1, c.get('minutes_expected', 0)):>21.1%}")
     k = [x for x in r["signals"] if x["kept"]]
     q = lambda v: "none" if not v else " / ".join(f"{np.quantile(v, p):.2f}" for p in (.1, .5, .9))  # noqa: E731
     sp = [x["spread_bps"] for x in k if x["spread_bps"] is not None]
     for name, a, b in (("judge", "2020-09-01", "2023-12-29"), ("confirm", "2024-01-02", "2026-12-21")):
         L.append(f"{name} {a}..{b}: {sum(a <= x['day'] <= b for x in k)} signals (200 filled trades are required)")
-    L += [f"kept signals: stop distance % p10/p50/p90 {q([x['stop_distance_pct'] for x in k])}; quoted spread bps {q(sp)}",
-          f"round trip = one spread + 2 bps slippage + fees: median {np.median(sp) + 2:.1f} bps against 6 assumed" if sp else "no spreads",
+    sip_ok = [x for x in r["signals"] if x["why"] != "stop_too_close" and x["spread_bps"] is not None and x["spread_bps"] <= V.MAX_SPREAD * x["stop_distance_pct"] * 100]
+    L += [f"kept signals: stop distance % p10/p50/p90 {q([x['stop_distance_pct'] for x in k])}; IEX spread bps {q([x['iex_spread_bps'] for x in k])}; SIP spread bps {q(sp)}",
+          f"IEX quote age s p10/p50/p90 {q([x['iex_quote_age_s'] for x in r['signals'] if x['iex_quote_age_s'] is not None])}; with the SIP spread in the same rule: {len(sip_ok)} signals instead of {len(k)}",
+          f"round trip before any price move = one SIP spread + 2 bps slippage: median {np.median(sp) + 2:.1f} bps; doubled {2 * np.median(sp) + 4:.1f}. Fees come on top" if sp else "no spreads",
           f"signals on tickers without a name: {sum(x['unnamed'] for x in k)}", "The count stops at the signal. No outcome was read or computed."]
     return "\n".join(L)
 

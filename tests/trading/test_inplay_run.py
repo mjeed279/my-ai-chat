@@ -166,8 +166,18 @@ class Lock(unittest.TestCase):
             R.locked(self.t.name)
 
     def test_fees_and_delays_must_be_proven_first(self):
-        with self.assertRaises(I.MissingData):
-            R.fees()
+        with open(os.path.join(R.PREREG, "fees.json"), encoding="utf-8") as f:
+            table = json.load(f)
+        p = os.path.join(self.t.name, "fees.json")
+        for v in (False, None, "yes", 1):
+            with open(p, "w") as f:
+                json.dump({**table, "verified": v}, f)
+            with self.assertRaises(I.MissingData):
+                R.fees(p)
+        for k in ("sec_usd_per_million", "taf_per_share"):
+            days = [x[0] for x in table[k]]
+            self.assertEqual(days, sorted(set(days)))
+        self.assertIsInstance(R.fees(), I.Fees)
         p = os.path.join(self.t.name, "d.json")
         for n, ok in ((4, False), (5, True)):
             with open(p, "w") as f:

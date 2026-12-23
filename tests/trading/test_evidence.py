@@ -103,6 +103,7 @@ class Gates(unittest.TestCase):
         cases = [
             (P, "every_registered_session", lambda r: r["daily_returns"]["values"].popitem()),
             (P, "record_agrees_with_its_trades", lambda r: r.update(stressed_costs_x2={"mean_daily_bps": 999.0})),
+            (P, "record_agrees_with_its_trades", lambda r: r["fills"][7]["exit"][0].__setitem__(2, r["fills"][7]["exit"][0][2] + .01)),
             (P, "doubled_costs", lambda r: [x.__setitem__(3, .2) for f in r["fills"] for x in f["entry"] + f["exit"]]),
             (P, "timing_cost", lambda r: ([f.update(entry_from=400.1) for f in r["fills"][:1]], r.update(timing={"mean_daily_bps": 0.0}))),
             (P, "timing_cost", lambda r: ([f.pop("exit_from") for f in r["fills"][:1]], r.update(timing={"included": True, "mean_daily_bps": -1.0}))),

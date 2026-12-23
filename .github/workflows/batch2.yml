@@ -6,8 +6,11 @@ on:
     inputs:
       study:
         type: choice
-        options: [leverage]
+        options: [leverage, inplay-probe]
         default: leverage
+      days:
+        description: Sessions to probe (inplay-probe only)
+        default: '2017-03-15,2021-02-10,2024-05-15,2026-12-16'
 permissions:
   contents: read
 concurrency:
@@ -21,6 +24,7 @@ jobs:
       ALPACA_PAPER_KEY_ID: ${{ secrets.ALPACA_PAPER_KEY_ID }}
       ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
       STUDY: ${{ inputs.study }}
+      DAYS: ${{ inputs.days }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,6 +37,7 @@ jobs:
           pip install -q -r trading/requirements-ml.txt
           python -c "import sys; from trading.flow import market_busy; sys.exit('market hours: the paper session keeps its quota' if market_busy() else 0)"
       - name: Download SIP minute bars, one year at a time (not committed)
+        if: inputs.study == 'leverage'
         run: |
           python - <<'PY'
           import os, subprocess, sys
@@ -47,7 +52,11 @@ jobs:
       - name: Study
         run: |
           set -o pipefail
-          python -m trading.batch2 "$STUDY" --csv data/cache/QQQ.csv --out result.json | tee result.txt
+          if [ "$STUDY" = inplay-probe ]; then
+            python -m trading.inplay_data probe --days "$DAYS" --out result.json | tee result.txt
+          else
+            python -m trading.batch2 "$STUDY" --csv data/cache/QQQ.csv --out result.json | tee result.txt
+          fi
           { echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v4
         with:

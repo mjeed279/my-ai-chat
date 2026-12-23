@@ -1,9 +1,0 @@
-{
-  "id": "timing-cost",
-  "title": "Timing cost kept apart from spread, slippage and fees: sweep 0/1/2/4/6 bps per side and 0/1/2 min delays on the confirmed strategy; staged calibration from paper fills (round 11, points 1-7)",
-  "kind": "code",
-  "tier": "strong",
-  "prefer": "claude",
-  "files": ["trading/timing.py", "tests/trading/test_timing.py", "trading/fills.py", "tests/trading/test_fills.py", ".github/workflows/research-study.yml"],
-  "max_attempts": 3
-}

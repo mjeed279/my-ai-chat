@@ -1,9 +1,0 @@
-{
-  "id": "research-factory",
-  "title": "Inject a strategy factory in both walk-forward phases. Keep ORB default. Enforce the trial ledger minimum for real data. Test isolation and stale fills.",
-  "kind": "code",
-  "tier": "strong",
-  "prefer": "chatgpt",
-  "files": ["trading/research.py", "tests/trading/test_factory.py"],
-  "max_attempts": 3
-}

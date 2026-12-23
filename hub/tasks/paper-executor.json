@@ -1,9 +1,0 @@
-{
-  "id": "paper-executor",
-  "title": "منفّذ أوامر ورقية على Alpaca Paper يمر عبر guard.py وrisk.py، بعد أن تحصل استراتيجية على حكم candidate_for_paper_trading",
-  "kind": "code",
-  "tier": "strong",
-  "prefer": "claude",
-  "files": ["trading/paper.py", "tests/trading/test_paper.py"],
-  "max_attempts": 3
-}

@@ -1,9 +1,0 @@
-{
-  "id": "watchdog",
-  "title": "Paper watchdog on a Cloudflare Cron Trigger (free), failure-scenario tests and matrix, HANDOFF for round 11 (points 8-12)",
-  "kind": "code",
-  "tier": "strong",
-  "prefer": "claude",
-  "files": ["trading/watchdog/worker.mjs", "trading/watchdog/wrangler.toml", "trading/watchdog/SCENARIOS.md", "tests/trading/watchdog.test.mjs", "tests/trading/test_failure_scenarios.py", ".github/workflows/trading.yml", "coordination/HANDOFF.md"],
-  "max_attempts": 3
-}

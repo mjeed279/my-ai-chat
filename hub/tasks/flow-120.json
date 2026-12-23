@@ -1,9 +1,0 @@
-{
-  "id": "flow-120",
-  "title": "Record the 40-day order-flow results; register and run the same 24 configurations on 120 trading days",
-  "kind": "code",
-  "tier": "strong",
-  "prefer": "claude",
-  "files": ["trading/trials.json"],
-  "max_attempts": 3
-}

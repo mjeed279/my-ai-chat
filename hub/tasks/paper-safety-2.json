@@ -1,9 +1,0 @@
-{
-  "id": "paper-safety-2",
-  "title": "Paper runner, second review (ChatGPT): own-orders-only book rebuilt from Alpaca (P&L today, peak, drawdown, trade count survive runs and days), fixed 5000 $ cap, exits never stale, partial fills and exact protection, protection restored on failed exit, foreign positions untouched, flatten/resume control that blocks re-entry, unreadable control blocks entries, race-safe flatten",
-  "kind": "code",
-  "tier": "strong",
-  "prefer": "claude",
-  "files": ["trading/paper.py", "trading/paper.json", "tests/trading/test_paper.py", ".github/workflows/paper-trading.yml"],
-  "max_attempts": 3
-}

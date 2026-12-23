@@ -29,7 +29,7 @@ MAX_USD = 5000.0
 
 
 class Race(Probe):
-    def __init__(self, *a, qty: int, gap: float = 0.03, rng=None, **kw):
+    def __init__(self, *a, qty: int, gap: float = 0.05, rng=None, **kw):
         super().__init__(*a, **kw)
         self.qty, self.gap, self.rng = qty, gap, rng or random.Random()
 
@@ -59,7 +59,7 @@ class Race(Probe):
         out["stop_when_acting"] = legs["stop"]["status"]
         if how == "move":
             try:
-                m = self.b.replace(legs["limit"]["id"], round(ref * .995, 2), f"{self.tag}-x-{self.n}")
+                m = self.b.replace(legs["limit"]["id"], round(max(ref * .995, _num(legs["stop"]["stop_price"], "stop price") + .01), 2), f"{self.tag}-x-{self.n}")
                 out["moved"] = self.until(m["id"], FINAL, 10)["status"]
             except RuntimeError as e:
                 out["move_refused"] = str(e)[:160]            # the stop was faster

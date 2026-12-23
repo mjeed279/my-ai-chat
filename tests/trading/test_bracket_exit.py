@@ -84,6 +84,9 @@ class BracketAlpaca(FakeAlpaca):
         old = self.order(oid)
         if self.move == "refuse" or old["status"] not in LIVE:
             raise RuntimeError("PATCH /v2/orders -> 422: order is not replaceable")
+        stop = next((float(x["stop_price"]) for x in self.group(old) if x["type"] == "stop" and x["status"] in LIVE), None)
+        if stop is not None and (limit - stop) * (1 if old["side"] == "sell" else -1) < 0.01 - 1e-9:      # seen on the paper broker, 2026-12-23
+            raise RuntimeError("PATCH /v2/orders -> 422: take_profit.limit_price must be > stop_loss.stop_price")
         if self.by_client_id(cid):
             raise RuntimeError("PATCH /v2/orders -> 422: client_order_id must be unique")
         self.n += 1
@@ -193,13 +196,25 @@ class BadAnswers(unittest.TestCase):
         for move in ("rest", "refuse"):
             with self.subTest(move):
                 r, b, _, clock = self.finish(move=move)
-                self.assertEqual([c[2] for c in calls(b, "replace")][:3], [100.09, 99.29] if move == "rest" else [])
+                self.assertEqual([c[2] for c in calls(b, "replace")][:3], [100.21] if move == "rest" else [])
                 self.assertEqual(len(calls(b, "exit")), 1)
                 self.assertGreaterEqual(calls(b, "exit")[0][1], utc(15, 59))        # nobody took the stop away before
                 self.assertLess(calls(b, "exit")[0][1], utc(16, 0))
                 self.assertIn("unsafe_exit", kinds(r))
                 self.assertTrue(r.failed)
                 self.assertLessEqual(exposure.report(b.orders_, PREFIX, clock.now())["worst_no_stop_s"], 5)
+
+    def test_the_moved_target_never_crosses_the_stop(self):
+        """Alpaca refuses that (paper, 2026-12-23). Long and short, one cent on the right side of the stop."""
+        down = lambda m: 100.0 if m < 29 else (99.3 if m < 89 else 99.7)      # noqa: E731
+        for path in (None, down):
+            r, b, _, _ = run(path=path)
+            r.run(max_minutes=80)
+            stop = next(float(x["stop_price"]) for x in b._all() if x["type"] == "stop")
+            side = calls(b, "entry")[0][3]
+            self.assertEqual(side, 1 if path is None else -1)
+            self.assertEqual([c[2] for c in calls(b, "replace")], [round(stop + .01 * side, 2)])
+            self.assertEqual((held(b), calls(b, "exit")), (0, []), kinds(r))
 
     def test_the_owners_emergency_stop_does_not_wait_for_the_close(self):
         r, b, _, clock = run(path=hold, move="rest")

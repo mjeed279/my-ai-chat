@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -17,27 +18,44 @@ with open(QQQ, encoding="utf-8") as f:
     REAL = json.load(f)
 
 
-def good(mean=0.0012, sd=0.005, n=600, seed=1):
+FEES = {"verified": True, "verified_through": "2026-12-31", "sec_usd_per_million": [["2016-01-01", 20.0]], "taf_per_share": [["2016-01-01", .0001]]}
+DAYS = E.expected_sessions({"first": "2018-01-02", "last": "2020-05-20"})
+
+
+def setUpModule():
+    for p in (mock.patch.dict(E.PERIODS, {k: {"first": DAYS[0], "last": DAYS[-1]} for k in ("invented", "other")}), mock.patch.object(E, "fee_table", lambda: FEES)):
+        p.start()
+        unittest.addModuleCleanup(p.stop)
+
+
+def good(mean=0.0012, sd=0.005, seed=1):
     """An invented record that meets every criterion."""
-    x = np.random.default_rng(seed).normal(0, sd, n)
+    x = np.random.default_rng(seed).normal(0, sd, len(DAYS))
     x = x - x.mean() + mean
-    eq, values, trades = 1e5, {}, []
-    for i, r in enumerate(x):
-        d = f"{2018 + i // 250}-{1 + (i % 250) // 25:02d}-{1 + (i % 250) % 25:02d}"
+    eq, values, trades, fills, n = 1e5, {}, [], [], 1000
+    for d, r in zip(DAYS, x):
         a = float(r) * eq
         for part in (a * .5 + 40, a * .5 - 40):
-            trades.append([f"{d}T10:00:00", f"{d}T11:00:00", 1, 1, 1.0, 1.0, part, 0.0, "x"])
+            out = (part + 100.0 * n + n * .0001) / n / (1 - 20 / 1e6)
+            fills.append({"entry": [[401.0, n, 100.0, .005]], "exit": [[801.0, n, out, .005]], "entry_from": 400.0, "exit_from": 800.0})
+            trades.append([f"{d}T10:00:00", f"{d}T11:00:00", 1, n, 100.0, out, part, 0.0, "x"])
         values[d] = float(r)
         eq *= 1 + float(r)
     pnl, daily = [t[6] for t in trades], list(values.values())
+    m = E.ratios(daily, pnl)
     paper = {"daily": daily[:100], "trades": pnl[:200] * 3, "strategies": {"a": 300, "b": 300}, "duplicate_orders": 0, "risk_breaches": 0,
              "unprotected_s": [0.01, 4.9]}
-    return {"id": "invented", "daily_returns": {"values": values}, "trades": trades, "main": {}, "stressed_costs_x2": {"mean_daily_bps": 3.0},
-            "timing": {"bps_per_side": 2.0, "mean_daily_bps": 2.0}, "recomputed_by": {"agent": "chatgpt", "agrees": True, "evidence": "url"},
-            "portfolio": {"daily": daily, "trades": [30.0, 30.0, -20.0]}, "paper": paper, "match": {"signals": 600, "unexplained": 0, "cost_gap_ok": True}}
+    return {"id": "invented", "daily_returns": {"values": values}, "trades": trades, "fills": fills, "main": {},
+            "recomputed_by": {"agent": "chatgpt", "evidence": "https://x", "numbers": m},
+            "portfolio": {"members": [{"weight": 1.0, "record": "self"}]}, "paper": paper, "match": {"signals": 600, "unexplained": 0, "cost_gap_ok": True}}
 
 
 GOOD = good()
+
+
+def weak():
+    """A member that loses about what the good one earns."""
+    return {**good(-.0012, seed=2), "id": "other", "portfolio": None}
 
 
 class Reproduction(unittest.TestCase):
@@ -71,7 +89,7 @@ class Gates(unittest.TestCase):
         self.assertEqual((r["real_money"]["verdict"], r["engineering"]["verdict"]), ("not_granted", "not_judged_here"))
 
     def test_missing_evidence_never_passes(self):
-        for part, keys in (("profitability", ("stressed_costs_x2", "timing", "recomputed_by", "portfolio")), ("paper", ("paper", "match"))):
+        for part, keys in (("profitability", ("fills", "recomputed_by", "portfolio")), ("paper", ("paper", "match"))):
             for k in keys:
                 with self.subTest(k):
                     self.assertEqual(self.result(lambda r: r.pop(k))[part]["verdict"], "incomplete")
@@ -83,14 +101,21 @@ class Gates(unittest.TestCase):
     def test_each_gate_closes_alone(self):
         P, Q = "profitability", "paper"
         cases = [
-            (P, "doubled_costs", lambda r: r["stressed_costs_x2"].update(mean_daily_bps=0.0)),
-            (P, "timing_cost", lambda r: r["timing"].update(mean_daily_bps=0.0)),
-            (P, "timing_cost", lambda r: r["timing"].update(bps_per_side=1.9)),
-            (P, "independent_recomputation", lambda r: r["recomputed_by"].update(agrees=False)),
+            (P, "every_registered_session", lambda r: r["daily_returns"]["values"].popitem()),
+            (P, "record_agrees_with_its_trades", lambda r: r.update(stressed_costs_x2={"mean_daily_bps": 999.0})),
+            (P, "doubled_costs", lambda r: [x.__setitem__(3, .2) for f in r["fills"] for x in f["entry"] + f["exit"]]),
+            (P, "timing_cost", lambda r: ([f.update(entry_from=400.1) for f in r["fills"][:1]], r.update(timing={"mean_daily_bps": 0.0}))),
+            (P, "timing_cost", lambda r: ([f.pop("exit_from") for f in r["fills"][:1]], r.update(timing={"included": True, "mean_daily_bps": -1.0}))),
+            (P, "independent_recomputation", lambda r: r["recomputed_by"].update(agrees=True, numbers={})),
+            (P, "independent_recomputation", lambda r: r["recomputed_by"]["numbers"].update(sharpe=r["recomputed_by"]["numbers"]["sharpe"] * 1.01)),
             (P, "independent_recomputation", lambda r: r["recomputed_by"].update(agent="claude")),
+            (P, "independent_recomputation", lambda r: r["recomputed_by"].update(agent="somebody")),
             (P, "independent_recomputation", lambda r: r["recomputed_by"].update(evidence="")),
-            (P, "portfolio_profit_factor", lambda r: r["portfolio"].update(trades=[29.0, -20.0])),
-            (P, "portfolio_sharpe", lambda r: r["portfolio"].update(daily=[.01, -.0095] * 300)),
+            (P, "portfolio_sharpe", lambda r: r["portfolio"].update(members=[{"weight": .5, "record": "self"}, {"weight": .5, "record": weak()}])),
+            (P, "portfolio_profit_factor", lambda r: r["portfolio"].update(members=[{"weight": .5, "record": "self"}, {"weight": .5, "record": weak()}])),
+            (P, "portfolio_sharpe", lambda r: r["portfolio"].update(members=[{"weight": 1.01, "record": "self"}])),
+            (P, "portfolio_sharpe", lambda r: r["portfolio"].update(members=[{"weight": .5, "record": "self"}, {"weight": .5, "record": "self"}])),
+            (P, "portfolio_sharpe", lambda r: r.update(portfolio={"daily": [.01, .011], "trades": [5.0, -1.0]})),
             (Q, "sessions", lambda r: r["paper"].update(daily=r["paper"]["daily"][:89])),
             (Q, "trades", lambda r: r["paper"].update(trades=r["paper"]["trades"][:499])),
             (Q, "trades_per_strategy", lambda r: r["paper"].update(strategies={"a": 401, "b": 199})),
@@ -137,9 +162,8 @@ class Gates(unittest.TestCase):
 
     def test_numbers_that_are_not_numbers_stop_the_report(self):
         with self.assertRaises(ValueError):
-            self.result(lambda r: r["portfolio"].update(daily=[math.nan]))
-        with self.assertRaises(ValueError):
-            self.result(lambda r: r["portfolio"].update(trades=[math.inf]))
+            self.result(lambda r: r["trades"][0].__setitem__(6, math.nan))
+        self.assertEqual(self.result(lambda r: r["fills"][0]["entry"][0].__setitem__(2, math.nan))["profitability"]["verdict"], "not_met")
         with self.assertRaises(ValueError):
             E.ratios([], [])
 

@@ -6,17 +6,23 @@ trades, and compares it with the acceptance criteria agreed by the owner, ChatGP
 
 Rules:
 - A criterion without evidence FAILS as ``missing``. Nothing is assumed to be fine.
-- Numbers claimed by the record are recomputed; a difference fails the record itself.
+- An attached number never opens a gate. Doubled costs, timing and the portfolio are rebuilt
+  here from trades and fills; an attached figure can only add a contradiction, which fails.
+- The period and the excluded sessions come from ``PERIODS`` below, never from the record. Every
+  exchange session of the period must be there: a missing day fails, whoever removed it.
 - Three verdicts, never derived from one another: profitability, engineering, and real money.
   This report never grants the third.
+- What it cannot prove: that the raw fills themselves are true. That is what the other agent's
+  recomputation from the source data is for, and ``recomputed_by`` is its word, not a proof.
 
     python -m trading.evidence --record trading/prereg/qqq-2016-2023.result.json --equity 100000 --out report.json
 
-A record is the result file of a registered run (``daily_returns.values``, ``trades``, ``main``,
-``stressed_costs_x2``), plus, once they exist: ``timing`` {bps_per_side, mean_daily_bps} or
-{included: true}, ``recomputed_by`` {agent, agrees, evidence}, ``portfolio`` {daily, trades,
-strategies}, ``paper`` {daily, trades, strategies, duplicate_orders, risk_breaches,
-unprotected_s} and ``match`` {signals, unexplained, cost_gap_ok}.
+A record is the result file of a registered run (``daily_returns.values``, ``trades``, ``main``),
+plus ``fills``: one entry per trade {entry, exit: [[seconds, shares, price, half spread]],
+entry_from, exit_from: the moment each decision was made}. Later evidence: ``recomputed_by`` {agent, evidence,
+numbers}, ``portfolio`` {members: [{weight, record}]} (the record itself is "self"), ``paper``
+{daily, trades, strategies, duplicate_orders, risk_breaches, unprotected_s} and ``match``
+{signals, unexplained, cost_gap_ok}.
 """
 
 from __future__ import annotations
@@ -24,6 +30,8 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
+from datetime import date, timedelta
 
 import numpy as np
 
@@ -35,6 +43,11 @@ from .sizing import draw_index
 YEAR = 252
 LIMITS = {"dsr": 0.95, "sharpe": 1.5, "profit_factor": 1.5, "drawdown": 0.05, "sessions": 90, "trades": 500,
           "trades_per_strategy": 200, "timing_bps": 2.0, "unprotected_s": 5.0}
+REACTION_S, SLIP = 1.0, 1e-4      # the least delay from a decision to a fill, and the slippage a side
+REVIEWERS = ("chatgpt",)
+PREREG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prereg")
+# The judged sessions of each registration, and those its own data rule excluded before the result.
+PERIODS = {"qqq-2016-2023": {"first": "2016-02-02", "last": "2023-12-29", "excluded": ("2016-02-22",)}}
 BOOT = {"block": 10, "draws": 10_000, "seed": 20261222}
 
 
@@ -94,35 +107,155 @@ def gate(value, ok: bool | None, need: str) -> dict:
     return {"value": value, "need": need, "result": "missing" if ok is None else "pass" if ok else "fail"}
 
 
+def expected_sessions(period: dict) -> list[str]:
+    """Every session of the exchange in the registered period, from the calendar in the repository."""
+    with open(os.path.join(PREREG, "nyse-2016-2026.json"), encoding="utf-8") as f:
+        off = set(json.load(f)["holidays"]) | set(period.get("excluded", ()))
+    d, last, out = date.fromisoformat(period["first"]), date.fromisoformat(period["last"]), []
+    while d <= last:
+        if d.weekday() < 5 and d.isoformat() not in off:
+            out.append(d.isoformat())
+        d += timedelta(days=1)
+    return out
+
+
+def session_gaps(rec: dict) -> list[str] | None:
+    """What separates the record's days from the registered ones; None when nothing is registered."""
+    period = PERIODS.get(rec.get("id"))
+    if period is None:
+        return None
+    want, have = set(expected_sessions(period)), {d for d, v in rec["daily_returns"]["values"].items() if v is not None}
+    return [f"{d}: no result" for d in sorted(want - have)] + [f"{d}: not a registered session" for d in sorted(have - want)]
+
+
+def equity_on(values: dict, equity: float, compounding: bool) -> dict[str, float]:
+    out, eq = {}, equity
+    for d in sorted(values):
+        out[d] = eq
+        eq *= 1 + (values[d] or 0.0) if compounding else 1
+    return out
+
+
+def daily_after(rec: dict, equity: float, extra: list[float]) -> float:
+    """Mean daily bps once ``extra`` dollars are taken from each trade."""
+    values, by = rec["daily_returns"]["values"], {}
+    eq = equity_on(values, equity, rec.get("equity_basis") != "constant")
+    for t, x in zip(rec["trades"], extra):
+        by[t[0][:10]] = by.get(t[0][:10], 0.0) + x
+    return float(np.mean([v - by.get(d, 0.0) / eq[d] for d, v in values.items() if v is not None]) * 1e4)
+
+
+def sale_fee(table: dict, day: str, lots) -> float:
+    if table.get("verified") is not True or day > table["verified_through"]:
+        raise ValueError(f"no verified fees for {day}")
+    sec, taf = (max(x for x in table[k] if x[0] <= day)[1] for k in ("sec_usd_per_million", "taf_per_share"))
+    return sum(n * p * sec / 1e6 + n * taf for _, n, p, _ in lots)
+
+
+def from_fills(rec: dict, table: dict | None) -> tuple[list[float] | None, list[str], bool]:
+    """(what doubled costs would take from each trade, contradictions, every fill late enough).
+    None without fills, or without the verified fee table."""
+    fills = rec.get("fills")
+    if not fills or table is None:
+        return None, [], False
+    if len(fills) != len(rec["trades"]):
+        return None, [f"{len(fills)} fills for {len(rec['trades'])} trades"], False
+    out, bad, late = [], [], True
+    for i, (t, f) in enumerate(zip(rec["trades"], fills)):
+        side, (a, b) = t[2], (f["entry"], f["exit"])
+        if not a or not b or any(not math.isfinite(v) for x in a + b for v in x) or any(n <= 0 or p < 0 or h < 0 for _, n, p, h in a + b):
+            bad.append(f"trade {i}: a fill that cannot exist")
+            continue
+        fee = sale_fee(table, t[0][:10], b if side > 0 else a)
+        pnl = side * (sum(n * p for _, n, p, _ in b) - sum(n * p for _, n, p, _ in a)) - fee
+        if sum(x[1] for x in a) != t[3] or sum(x[1] for x in b) != t[3] or abs(pnl - t[6]) > .02 + 1e-6 * t[3] * len(a + b):
+            bad.append(f"trade {i}: fills give {pnl:.2f}, record says {t[6]:.2f}")
+        out.append(sum(n * (h + p * SLIP) for _, n, p, h in a + b) + fee)
+        late &= all(min(x[0] for x in lots) >= f.get(k, math.inf) + REACTION_S - 1e-6 for lots, k in ((a, "entry_from"), (b, "exit_from")))
+    return (None if bad else out), bad, late
+
+
+def fee_table() -> dict | None:
+    path = os.path.join(PREREG, "fees.json")
+    if not os.path.exists(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def problems(rec: dict, equity: float, table: dict | None) -> list[str]:
+    return consistent(rec["daily_returns"]["values"], rec["trades"], equity, compounding=rec.get("equity_basis") != "constant") + from_fills(rec, table)[1]
+
+
+def portfolio(rec: dict, equity: float, table: dict | None) -> tuple[dict | None, list[str]]:
+    """The book rebuilt from its members' own records. Weights are shares of equity, at most 1 together."""
+    p = rec.get("portfolio")
+    if not p:
+        return None, []
+    members = p.get("members")
+    if not members:
+        return None, ["a portfolio without its members' records"]
+    if not all(m["weight"] > 0 for m in members) or sum(m["weight"] for m in members) > 1 + 1e-9:
+        return None, ["weights that are not positive or need leverage"]
+    recs, bad = [rec if m["record"] == "self" else m["record"] for m in members], []
+    if len({r["id"] for r in recs}) != len(recs):
+        bad.append("a member counted twice")
+    for r in recs:
+        gaps = session_gaps(r)
+        bad += [f"{r['id']}: {x}" for x in ((["nothing registered"] if gaps is None else gaps) + problems(r, equity, table))[:3]]
+    days = [sorted(d for d, v in r["daily_returns"]["values"].items() if v is not None) for r in recs]
+    if any(d != days[0] for d in days):
+        bad.append("members with different sessions")
+    if bad:
+        return None, bad
+    daily = [sum(m["weight"] * r["daily_returns"]["values"][d] for m, r in zip(members, recs)) for d in days[0]]
+    return ratios(daily, [m["weight"] * t[6] for m, r in zip(members, recs) for t in r["trades"]]), []
+
+
+def recomputed(by: dict | None, m: dict, developer: str) -> tuple[object, bool | None]:
+    """The other agent's own numbers against ours. ``agrees`` is worked out here, not read."""
+    if not by:
+        return by, None
+    n, keys = by.get("numbers") or {}, ("sessions", "trades", "mean_daily_bps", "sharpe", "profit_factor", "max_drawdown", "net_pnl")
+    wrong = [k for k in keys if not isinstance(n.get(k), (int, float)) or m[k] is None or abs(n[k] - m[k]) > 1e-3 * max(1e-6, abs(m[k]))]
+    return {**by, "differs": wrong}, not wrong and by.get("agent") in REVIEWERS and by["agent"] != developer and str(by.get("evidence", "")).startswith("https://")
+
+
 def profitability(rec: dict, equity: float, n_trials: int) -> dict:
-    values = rec["daily_returns"]["values"]
+    values, table = rec["daily_returns"]["values"], fee_table()
     daily, pnl = [v for d, v in sorted(values.items()) if v is not None], [t[6] for t in rec["trades"]]
     m, b = ratios(daily, pnl), bootstrap(np.asarray(daily), **BOOT)
-    dsr, best = deflated_sharpe(daily, n_trials), without_best(pnl, .01)
-    stress, timing, by = rec.get("stressed_costs_x2"), rec.get("timing"), rec.get("recomputed_by")
-    wrong = consistent(values, rec["trades"], equity, compounding=rec.get("equity_basis") != "constant")
+    dsr, best, gaps = deflated_sharpe(daily, n_trials), without_best(pnl, .01), session_gaps(rec)
+    extra, _, late = from_fills(rec, table)
+    wrong = problems(rec, equity, table)
     claims = {k: rec["main"][k] for k in ("sessions", "trades", "mean_daily_bps", "sharpe", "total_return", "max_drawdown", "profit_factor")
               if rec.get("main", {}).get(k) is not None}
     wrong += [f"{k}: recomputed {m[k]:.5f}, record says {v}" for k, v in claims.items()
               if abs(m[k] - v) > .5 * 10 ** -(len(str(v).split(".")[1]) if "." in str(v) else 0) + 1e-9]
+    stress = None if extra is None else daily_after(rec, equity, extra)
+    claimed = (rec.get("stressed_costs_x2") or {}).get("mean_daily_bps")
+    if stress is not None and claimed is not None and abs(stress - claimed) > .01 + 1e-3 * abs(stress):
+        wrong.append(f"doubled costs: recomputed {stress:.4f} bps, record says {claimed}")
+    slow = daily_after(rec, equity, [LIMITS["timing_bps"] * 1e-4 * t[3] * (t[4] + t[5]) for t in rec["trades"]])
+    said = (rec.get("timing") or {}).get("mean_daily_bps")      # a measured delay may only lower our estimate
+    slow = slow if said is None else min(slow, said)
+    book, book_wrong = portfolio(rec, equity, table)
+    by, same = recomputed(rec.get("recomputed_by"), m, rec.get("developer", "claude"))
     g = {
+        "every_registered_session": gate(gaps if gaps is None else gaps[:5], None if gaps is None else not gaps, "every exchange session of the registered period"),
         "record_agrees_with_its_trades": gate(wrong[:5], not wrong, "every day and every headline number rebuilt from raw trades"),
         "daily_mean_p05": gate(b["mean_daily_bps_p05"], b["mean_daily_bps_p05"] > 0, "> 0 bps, block bootstrap"),
         "deflated_sharpe": gate(dsr, None if dsr is None else dsr >= LIMITS["dsr"], f">= {LIMITS['dsr']} over {n_trials} trials"),
         "without_best_1pct": gate(best, best["net_pnl_left"] > 0, "> 0 dollars"),
-        "doubled_costs": gate(stress and stress["mean_daily_bps"], None if not stress else stress["mean_daily_bps"] > 0, "> 0 bps"),
-        "timing_cost": gate(timing, None if not timing else True if timing.get("included") is True else
-                            timing["bps_per_side"] >= LIMITS["timing_bps"] and timing["mean_daily_bps"] > 0,
-                            f"> 0 bps at >= {LIMITS['timing_bps']} bps a side, or already inside a quote-level engine"),
+        "doubled_costs": gate(stress, None if stress is None else stress > 0, "> 0 bps, rebuilt from fills"),
+        "timing_cost": gate("inside the fills" if extra is not None and late else slow, extra is not None and late or slow > 0,
+                            f"> 0 bps after {LIMITS['timing_bps']} bps a side, or every fill at least {REACTION_S} s after its decision"),
         "drawdown": gate(m["max_drawdown"], m["max_drawdown"] < LIMITS["drawdown"], f"< {LIMITS['drawdown']:.0%}"),
-        "independent_recomputation": gate(by, None if not by else by.get("agrees") is True and by.get("agent") not in (None, rec.get("developer", "claude"))
-                                          and bool(by.get("evidence")), "by the other agent, own code, with evidence"),
+        "independent_recomputation": gate(by, same, "the other agent's own numbers, equal to ours, with evidence"),
     }
-    p = rec.get("portfolio")
-    q = ratios(p["daily"], p["trades"]) if p else None
-    g["portfolio_sharpe"] = gate(q and q["sharpe"], None if not q or q["sharpe"] is None else q["sharpe"] >= LIMITS["sharpe"], f">= {LIMITS['sharpe']} out of sample")
-    g["portfolio_profit_factor"] = gate(q and q["profit_factor"], None if not q or q["profit_factor"] is None else q["profit_factor"] >= LIMITS["profit_factor"],
-                                        f">= {LIMITS['profit_factor']} out of sample")
+    for k, name in (("sharpe", "portfolio_sharpe"), ("profit_factor", "portfolio_profit_factor")):
+        v = book and book[k]
+        g[name] = gate(book_wrong[:5] or v, False if book_wrong else None if v is None else v >= LIMITS[k], f">= {LIMITS[k]} out of sample, rebuilt from the members")
     years = {}
     for d, v in sorted(values.items()):
         if v is not None:

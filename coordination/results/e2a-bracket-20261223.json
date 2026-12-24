@@ -49,7 +49,7 @@
    },
    "orders": [
     {
-     "id": "f934ec87-d22e-4ea1-9d66-a429bb28731b",
+     "id": "id-1",
      "client_order_id": "myai-probe-20261223143940-e-1",
      "type": "market",
      "side": "buy",
@@ -69,7 +69,7 @@
      "replaces": null,
      "legs": [
       {
-       "id": "188184b5-83fd-4d7d-b4f0-498deab16e23",
+       "id": "id-2",
        "client_order_id": "myai-probe-20261223143940-x-1",
        "type": "limit",
        "side": "sell",
@@ -86,12 +86,12 @@
        "canceled_at": null,
        "replaced_at": null,
        "replaced_by": null,
-       "replaces": "e2fea13f-c332-4641-a275-00fc1c11770c",
+       "replaces": "id-3",
        "legs": []
       },
       {
-       "id": "b2125b71-4fa8-45d7-a905-833373949940",
-       "client_order_id": "939612fa-b66f-402a-9100-0c2703f05739",
+       "id": "id-4",
+       "client_order_id": "id-5",
        "type": "stop",
        "side": "sell",
        "status": "canceled",
@@ -113,7 +113,7 @@
      ]
     },
     {
-     "id": "d42e59ac-ab6a-46dc-999c-135490c8422e",
+     "id": "id-6",
      "client_order_id": "myai-probe-20261223143940-e-2",
      "type": "market",
      "side": "buy",
@@ -133,7 +133,7 @@
      "replaces": null,
      "legs": [
       {
-       "id": "386ac0e6-99f5-438c-a1c4-fa57c92a682d",
+       "id": "id-7",
        "client_order_id": "myai-probe-20261223143940-x-2",
        "type": "limit",
        "side": "sell",
@@ -150,12 +150,12 @@
        "canceled_at": "2026-12-23T14:39:47.766274Z",
        "replaced_at": null,
        "replaced_by": null,
-       "replaces": "37b14756-37dd-47de-9f3d-cb1454303cc5",
+       "replaces": "id-8",
        "legs": []
       },
       {
-       "id": "bb879a27-81ff-45fa-b2e9-5c34b2a7e639",
-       "client_order_id": "9b62db60-62dd-4abd-acd2-aacb7fec0014",
+       "id": "id-9",
+       "client_order_id": "id-10",
        "type": "stop",
        "side": "sell",
        "status": "canceled",
@@ -177,7 +177,7 @@
      ]
     },
     {
-     "id": "881169f1-d16e-4ded-bffa-d0c285dc3894",
+     "id": "id-11",
      "client_order_id": "myai-probe-20261223143940-x-close1",
      "type": "market",
      "side": "sell",
@@ -300,7 +300,7 @@
    },
    "orders": [
     {
-     "id": "e172126a-d7a9-4d12-b065-679ee2638147",
+     "id": "id-12",
      "client_order_id": "myai-probe-20261223150934-e-1",
      "type": "market",
      "side": "buy",
@@ -320,7 +320,7 @@
      "replaces": null,
      "legs": [
       {
-       "id": "f37a2a36-5b78-4184-bf34-02371780f379",
+       "id": "id-13",
        "client_order_id": "myai-probe-20261223150934-x-1",
        "type": "limit",
        "side": "sell",
@@ -337,12 +337,12 @@
        "canceled_at": null,
        "replaced_at": null,
        "replaced_by": null,
-       "replaces": "2bb9b02e-dc65-4294-b62b-995ca9b336e2",
+       "replaces": "id-14",
        "legs": []
       },
       {
-       "id": "80c772c3-eca7-46be-9444-97a3a39e9a2e",
-       "client_order_id": "e6829612-893a-4c71-9f92-8c44a30ff16c",
+       "id": "id-15",
+       "client_order_id": "id-16",
        "type": "stop",
        "side": "sell",
        "status": "canceled",
@@ -364,7 +364,7 @@
      ]
     },
     {
-     "id": "3cfc0f1e-8d52-455c-bc6b-183dc603a434",
+     "id": "id-17",
      "client_order_id": "myai-probe-20261223150934-e-2",
      "type": "market",
      "side": "buy",
@@ -384,7 +384,7 @@
      "replaces": null,
      "legs": [
       {
-       "id": "79941fc4-ec35-4ef9-a953-7cb483d1aaa3",
+       "id": "id-18",
        "client_order_id": "myai-probe-20261223150934-x-2",
        "type": "limit",
        "side": "sell",
@@ -401,12 +401,12 @@
        "canceled_at": "2026-12-23T15:09:42.11884Z",
        "replaced_at": null,
        "replaced_by": null,
-       "replaces": "c5d8a09f-da99-4bbe-80ac-2d0dc791ee11",
+       "replaces": "id-19",
        "legs": []
       },
       {
-       "id": "425c8090-fb09-458a-bea2-5a20026ed650",
-       "client_order_id": "812c6f3e-6e4c-4b9e-a5db-984521b4017f",
+       "id": "id-20",
+       "client_order_id": "id-21",
        "type": "stop",
        "side": "sell",
        "status": "canceled",
@@ -428,7 +428,7 @@
      ]
     },
     {
-     "id": "fcf573e3-545b-48f1-9851-2f9742ec989a",
+     "id": "id-22",
      "client_order_id": "myai-probe-20261223150934-x-close1",
      "type": "market",
      "side": "sell",
@@ -449,7 +449,7 @@
      "legs": []
     },
     {
-     "id": "578214d5-4ece-4f1b-866d-7e3d1a3942b7",
+     "id": "id-23",
      "client_order_id": "myai-probe-20261223150934-e-3",
      "type": "market",
      "side": "buy",
@@ -469,8 +469,8 @@
      "replaces": null,
      "legs": [
       {
-       "id": "6db8fd4b-aeb9-436a-b500-b38d35551d50",
-       "client_order_id": "3ced0287-5888-4a5c-9b5a-0ddbadbd5432",
+       "id": "id-24",
+       "client_order_id": "id-25",
        "type": "limit",
        "side": "sell",
        "status": "canceled",
@@ -490,8 +490,8 @@
        "legs": []
       },
       {
-       "id": "a64dabbb-40e3-473a-86b9-e2d46e84e215",
-       "client_order_id": "22fdaf4b-64fd-4e30-bc2a-59a2de1c98a4",
+       "id": "id-26",
+       "client_order_id": "id-27",
        "type": "stop",
        "side": "sell",
        "status": "filled",
@@ -513,7 +513,7 @@
      ]
     },
     {
-     "id": "8971063d-6e97-47f5-ae36-41caec04952f",
+     "id": "id-28",
      "client_order_id": "myai-probe-20261223150934-e-4",
      "type": "market",
      "side": "buy",
@@ -533,8 +533,8 @@
      "replaces": null,
      "legs": [
       {
-       "id": "291ee3a9-f067-42c9-aabf-8a930c72dcdf",
-       "client_order_id": "51905553-7a75-422a-8029-79a01be3aff9",
+       "id": "id-29",
+       "client_order_id": "id-30",
        "type": "limit",
        "side": "sell",
        "status": "canceled",
@@ -554,8 +554,8 @@
        "legs": []
       },
       {
-       "id": "2df582ac-c3d0-41b3-88f4-9d29a07e40f6",
-       "client_order_id": "77e588af-200d-437d-b79a-3179ee60ba13",
+       "id": "id-31",
+       "client_order_id": "id-32",
        "type": "stop",
        "side": "sell",
        "status": "canceled",
@@ -577,7 +577,7 @@
      ]
     },
     {
-     "id": "c78fde76-0d8d-4511-afb8-476a570b9c1c",
+     "id": "id-33",
      "client_order_id": "myai-probe-20261223150934-x-close2",
      "type": "market",
      "side": "sell",

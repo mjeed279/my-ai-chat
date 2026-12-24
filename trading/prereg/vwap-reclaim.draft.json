@@ -161,5 +161,33 @@
     "fixed": "spread rule, stop, target and costs are part of the locked files. After the lock a change is a new hypothesis with a new trial and new data"
   },
   "silences": "as in stocks-in-play draft 7: every order is computed twice, with a long silence of the tape read as a halt and as a quiet open market. Every condition must hold under both; neither may be chosen later",
-  "silences_limit": "no official list of halts for the judged years has been obtained; trading/prereg/halts.json is empty. That is not evidence that there were none. A halt shorter than 290 s, or one with trades printed inside it, is not seen under either reading, so some fills may be counted that were impossible. Both readings must pass; a list obtained before the lock is applied under both"
+  "silences_limit": "no official list of halts for the judged years has been obtained; trading/prereg/halts.json is empty. That is not evidence that there were none. A halt shorter than 290 s, or one with trades printed inside it, is not seen under either reading, so some fills may be counted that were impossible. Both readings must pass; a list obtained before the lock is applied under both",
+  "count_2026_12_24": {
+    "run": "https://github.com/mjeed279/my-ai-chat/actions/runs/51444238208",
+    "complete": [
+      "2020 from 2020-08-24",
+      "2021",
+      "2022"
+    ],
+    "missing": [
+      "2023",
+      "2024",
+      "2025",
+      "2026"
+    ],
+    "why_missing": "the job reached its limit of three hours",
+    "signals": 571,
+    "accepted": 43,
+    "accepted_by_year": {
+      "2020": 5,
+      "2021": 19,
+      "2022": 19
+    },
+    "refused": {
+      "stop_too_close": 36,
+      "spread_too_wide_or_unknown": 492
+    },
+    "with_sip_spread_in_the_same_rule": 296,
+    "reading": "about 18 accepted signals a year. By the rule above (below 40 a year) the hypothesis is withdrawn. The IEX quote is too wide to stand for the market's spread, and the live bot sees no other. No outcome was read, and no number here was changed to rescue it"
+  }
 }

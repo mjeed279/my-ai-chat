@@ -47,7 +47,7 @@ TARGETS = {
     # what decides about protection; the long sessions around it have their own tests (storm.py)
     "trading/paper.py": (["_num", "flag", "way", "AlpacaPaper.slow", "build_book", "own_fills", "Runner.owns", "Runner.covered", "Runner.cancel_and_settle", "Runner.wrong_price", "Runner.not_ours_to_protect",
                           "Runner.ensure_protection", "Runner.cover_part", "Runner._flatten"],
-                         ["test_mutants.PaperHelpers", "test_repairs.Answers", "test_repairs.Protection", "test_bundle.Ownership", "test_paper.Races", "test_stop_exit.Records", "test_reviewer.Evidence", "test_paper.Faults", "test_part_together"]),
+                         ["test_mutants.PaperHelpers", "test_mutants.Protect", "test_repairs.Answers", "test_repairs.Protection", "test_bundle.Ownership", "test_paper.Races"]),
 }
 CMP = {ast.Lt: ast.LtE, ast.LtE: ast.Lt, ast.Gt: ast.GtE, ast.GtE: ast.Gt, ast.Eq: ast.NotEq, ast.NotEq: ast.Eq,
        ast.In: ast.NotIn, ast.NotIn: ast.In, ast.Is: ast.IsNot, ast.IsNot: ast.Is}

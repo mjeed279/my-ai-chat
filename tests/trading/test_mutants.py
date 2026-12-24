@@ -244,5 +244,125 @@ class PaperHelpers(unittest.TestCase):
         self.assertEqual((b.qty, b.cuts), (5, []))
 
 
+class Protect(unittest.TestCase):
+    """``ensure_protection`` and ``cover_part`` beside a broker of a few lines: what is sent, what is claimed."""
+
+    def runner(self, answer=None, **k):
+        r = object.__new__(paper.Runner)
+        t = T.replace(tzinfo=timezone.utc)
+        self.log, self.sent, self.closed = [], [], []
+
+        def stop(sym, qty, side, price, cid):
+            self.sent.append((qty, side, round(price, 2), cid))
+            got = {"id": "n", "status": "new", "qty": str(qty), "filled_qty": "0", **(answer or {})}
+            if isinstance(got["status"], Exception):
+                raise got["status"]
+            return got
+        r.__dict__.update(prefix="t", sym="QQQ", failed=False, exposed=None, unsure=False, safe_at=None, restoring=None, _flattening=False, planned={}, stop_hint=None, hist=[], confirmed={}, reads=3, blocks={}, cancelled=set(),
+                          broker=SimpleNamespace(submit_stop=stop, cancel=lambda i: None, position=lambda s: {"qty": "3"}), now=lambda: t, log=lambda kind, **kw: self.log.append(kind),
+                          block=lambda why, **kw: r.blocks.update({why: True}), flatten=lambda why: self.closed.append(why), not_ours_to_protect=lambda b, covered=False: None,
+                          _wait=lambda oid, **kw: {"id": oid, "status": "new", "qty": self.sent[-1][0] if self.sent else "0", "filled_qty": "0", **(answer or {})})
+        r.__dict__.update(k)
+        return r
+
+    def book(self, qty=5, *orders, **k):
+        rows = [{"id": str(i), "client_order_id": "leg", "type": "stop", "side": "sell" if qty > 0 else "buy", "qty": "5", "filled_qty": "0", "status": "new", "stop_price": "99" if qty > 0 else "101", **o} for i, o in enumerate(orders)]
+        return paper.Book(**{"qty": qty, "open_ours": rows, "key": "k", "entry_price": 100.0, "last_stop": 99.0, **k})
+
+    def test_what_is_there_and_right_is_left_alone(self):
+        for b in (self.book(0), self.book(5, {}), self.book(-5, {}), self.book(5, {"qty": "7", "filled_qty": "2"})):
+            r = self.runner()
+            self.assertIs(r.ensure_protection(b), True)
+            self.assertEqual((self.sent, r.failed, r.safe_at), ([], False, r.now()))
+        r = self.runner(restoring="c")
+        self.assertTrue(r.ensure_protection(self.book(5, {})))
+        self.assertEqual((self.log, r.restoring), (["protection_restored"], None))
+        r = self.runner()
+        self.assertTrue(r.ensure_protection(self.book(5, {})))
+        self.assertEqual(self.log, [])
+        r = self.runner(restoring="c")                                        # being cancelled: the right size, and no claim
+        self.assertIs(r.ensure_protection(self.book(5, {"status": "pending_cancel"})), False)
+        self.assertEqual((r.exposed, r.safe_at, self.log, self.sent), (True, None, [], []))
+
+    def test_a_missing_one_is_placed_at_its_price(self):
+        for b, k, want in ((self.book(5), {}, (5, -1, 99.0, "t-s-k-0")), (self.book(-5, last_stop=101.0, n_stops=2), {}, (5, 1, 101.0, "t-s-k-2")), (self.book(.5, key=None, last_stop=None), {"stop_hint": 98.0}, (.5, -1, 98.0, "t-s-none-0")),
+                           (self.book(5, last_stop=None), {}, (5, -1, 99.0, "t-s-k-0")), (self.book(-.5, last_stop=None), {}, (.5, 1, 101.0, "t-s-k-0")), (self.book(5, last_stop=None, entry_price=None), {"hist": [SimpleNamespace(close=200.0)]}, (5, -1, 198.0, "t-s-k-0"))):
+            r = self.runner(**k)
+            self.assertIs(r.ensure_protection(b), True)
+            self.assertEqual((self.sent, r.exposed, r.failed, self.log), ([want], False, False, ["order_confirmed", "protection_restored"]))
+        r = self.runner()
+        r.ensure_protection(self.book(5, last_stop=None, entry_price=None), 50.0)
+        self.assertEqual(self.sent[0][2], 49.5)
+
+    def test_what_the_broker_does_with_it(self):
+        r = self.runner({"status": "pending_new"})
+        self.assertIs(r.ensure_protection(self.book(5)), False)
+        self.assertEqual((r.exposed, r.restoring, r.failed, self.closed), (True, "t-s-k-0", False, []))
+        r = self.runner({"status": RuntimeError("client_order_id must be unique")})
+        self.assertIs(r.ensure_protection(self.book(5)), False)
+        self.assertEqual((r.exposed, r.failed, self.closed), (True, False, []))
+        for bad in ({"status": "rejected"}, {"qty": "4"}, {"filled_qty": "1"}, {"status": RuntimeError("503")}):
+            for closing in (False, True):                                       # an exit that is under way already is not begun again
+                r = self.runner(bad, _flattening=closing)
+                self.assertIs(r.ensure_protection(self.book(5)), False, bad)
+                self.assertEqual((r.exposed, r.failed, r.blocks, self.closed), (True, True, {"protection_failed": True}, [] if closing else ["protection_failed"]))
+
+    def test_when_it_must_not_be_placed(self):
+        for why, red in (("unknown", False), ("bare_too_long", True)):
+            r = self.runner()
+            r.not_ours_to_protect = lambda b, covered=False: why  # noqa: B023
+            self.assertIs(r.ensure_protection(self.book(5)), False)
+            self.assertEqual((self.sent, r.failed, self.closed, r.exposed), ([], red, [why] if red else [], True))
+        r = self.runner(_flattening=True)
+        r.not_ours_to_protect = lambda b, covered=False: "never asked"
+        self.assertTrue(r.ensure_protection(self.book(5)))
+        for kind, closed in (("market", []), ("limit", ["unfinished_exit"])):    # an exit of ours works without a stop behind it
+            r = self.runner()
+            self.assertIs(r.ensure_protection(self.book(5, {"type": kind}, pending_exit=True)), False)
+            self.assertEqual((self.sent, r.exposed, self.closed), ([], True, closed))
+        r = self.runner(_flattening=True)
+        self.assertIs(r.ensure_protection(self.book(5, {"type": "limit"}, pending_exit=True)), False)
+        self.assertEqual(self.closed, [])
+        self.assertTrue(self.runner().ensure_protection(self.book(5, {}, pending_exit=True)))
+
+    def test_one_of_the_wrong_size_or_price_goes_first(self):
+        after = self.book(4)
+        for stop, plan in (({"qty": "3"}, {}), ({"stop_price": "95"}, {"k": 99.0})):
+            r = self.runner(planned=plan, safe_book=lambda: after)
+            seen = []
+            r.not_ours_to_protect = lambda b, covered=False: seen.append(covered)  # noqa: B023
+            r.cancel_and_settle = lambda rows, **k: True
+            self.assertTrue(r.ensure_protection(self.book(5, {"stop_price": "99", **stop})))
+            self.assertEqual((self.sent[0][:3], r.failed, seen), ((4, -1, 99.0), bool(plan), [bool(plan)]))
+        for settled, then in ((False, after), (True, None), (True, self.book(4, pending_exit=True)), (True, self.book(0)), (True, self.book(-4))):
+            r = self.runner(safe_book=lambda: then)  # noqa: B023
+            r.cancel_and_settle = lambda rows, **k: settled  # noqa: B023
+            self.assertIs(r.ensure_protection(self.book(5, {"qty": "3", "stop_price": "99"})), False)
+            self.assertEqual((self.sent, r.exposed), ([], True))
+
+    def test_the_part_of_an_entry(self):
+        sig = SimpleNamespace(side=1, stop=98.0)
+        part = {"status": "canceled", "filled_qty": "3", "legs": [{"id": "l", "status": "canceled", "filled_qty": "0"}]}
+
+        def cover(entry, held="3", s=sig, answer=None, leg=None):
+            r = self.runner(answer)
+            r.broker.position = lambda _: {"qty": held}
+            r.cancel, asked = (lambda i: True), []
+            r._wait = lambda i, **k: asked.append(i) or leg
+            r.cover_part({**part, **entry}, s, "t-e-k")
+            return self.sent, self.log
+        self.assertEqual(cover({}), ([(3, -1, 98.0, "t-s-k-0")], ["order_confirmed", "part_covered"]))
+        self.assertEqual(cover({}, "8")[0], [(3, -1, 98.0, "t-s-k-0")])
+        self.assertEqual(cover({"filled_qty": ".3"}, ".3")[0], [(.3, -1, 98.0, "t-s-k-0")])
+        self.assertEqual(cover({}, "-3", SimpleNamespace(side=-1, stop=102.0))[0], [(3, 1, 102.0, "t-s-k-0")])
+        self.assertEqual(cover({}, answer={"status": "pending_new"})[1], ["order_confirmed", "part_stop_sent"])
+        self.assertEqual(cover({}, "2"), ([], ["part_gone"]))
+        for nothing in ({"status": "filled"}, {"status": "partially_filled"}, {"filled_qty": "0"}, {"legs": [{"id": "l", "status": "filled", "filled_qty": "3"}]}):
+            self.assertEqual(cover(nothing), ([], []), nothing)
+        live = {"legs": [{"id": "l", "status": "held", "filled_qty": "0"}]}
+        self.assertEqual(len(cover(live, leg={"status": "canceled", "filled_qty": "0"})[0]), 1)
+        self.assertEqual(cover(live, leg={"status": "pending_cancel", "filled_qty": "0"})[0], [])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,3 @@
+# Research only (local-llm.yml), in its own environment: camel-ai 0.2.90 imports mcp.server.FastMCP, gone in mcp 2.
+camel-ai==0.2.90
+mcp<2

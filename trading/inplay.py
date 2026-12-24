@@ -187,20 +187,22 @@ def after_halt(t: float, halts) -> float:
 
 
 def take(side: int, start: float, end: float, qty: int, k: Tape, halts=(), limit: float = math.inf, share: float = TAKE,
-         lots=None, max_age: float = MAX_QUOTE_AGE) -> list[tuple[float, int, float, float]]:
+         lots=None, max_age: float = MAX_QUOTE_AGE, floor: float = 0.0, used: dict | None = None) -> list[tuple[float, int, float, float]]:
     """[(time, shares, price, half spread)] against the displayed size from ``start`` to ``end``.
 
     What we took at a price stays taken for ``REFILL`` seconds: neither a repeated quote nor a
     price that flickers away and back gives the same shares twice. A quote older than ``max_age``
     or from before a halt fills nothing: we wait for the next one.
-    ``lots``: [(time, shares)] when parts of ``qty`` may only trade from a later moment."""
+    ``lots``: [(time, shares)] when parts of ``qty`` may only trade from a later moment.
+    ``limit`` is the highest price of a buy, ``floor`` the lowest of a sale, both after slippage.
+    ``used`` carries what we took at each price from one call to the next."""
     if not 0 < share <= 1:
         raise ValueError("share of the displayed size")
     due = sorted((max(start, t), n) for t, n in (lots or [(start, qty)]))
     if sum(n for _, n in due) != qty:
         raise ValueError("the lots do not add up to the order")
     fills, sold = [], 0
-    used: dict[float, list[tuple[float, int]]] = {}
+    used = {} if used is None else used
     px, sz = (k.ask, k.as_) if side > 0 else (k.bid, k.bs)
     i, e = int(np.searchsorted(k.qt, start, "right")), 0
     while sold < qty:                                           # each new quote, and each moment a lot is released
@@ -215,7 +217,7 @@ def take(side: int, start: float, end: float, qty: int, k: Tape, halts=(), limit
         if j < 0 or any(a <= t < b for a, b in halts) or t - k.qt[j] > max_age or k.qt[j] < max((b for _, b in halts if b <= t), default=-math.inf):
             continue
         p, price = float(px[j]), float(px[j]) * (1 + side * SLIP)
-        if k.bid[j] > 0 and k.ask[j] > k.bid[j] and (side < 0 or price <= limit):
+        if k.bid[j] > 0 and k.ask[j] > k.bid[j] and (price <= limit if side > 0 else price >= floor):
             gone = sum(n for u, n in used.get(p, ()) if u > t - REFILL)
             n = min(sum(n for _, n in due[:e]) - sold, int(share * sz[j] + 1e-9) - gone)
             if n > 0:
@@ -315,7 +317,13 @@ def simulate(o: Order, k: Tape, fee, halts=(), close: float = CLOSE, next_day: "
         start = flat
     qty = sum(b[1] for b in buys)
     sells = take(-1, start, close, qty, k, halts, share=share, lots=[(t + PROTECT, n) for t, n, *_ in buys], max_age=max_age)
-    left, reason, carried = qty - sum(b[1] for b in sells), "close" if ts is None else "stop", 0.0
+    return settle(o, k, fee, halts, buys, sells, "close" if ts is None else "stop", qty * STOP_ATR * o.atr, close, next_day, share, react, infer, max_age)
+
+
+def settle(o, k: Tape, fee, halts, buys, sells, reason: str, risk: float, close: float, next_day, share, react, infer, max_age) -> Result:
+    """Books a finished trade: what is left goes to the next session's bids, then fees and costs."""
+    qty = sum(b[1] for b in buys)
+    left, carried = qty - sum(b[1] for b in sells), 0.0
     if left:
         if next_day is None:
             raise MissingData(f"{o.symbol}: {left} shares could not be sold and the next session is unknown")
@@ -336,7 +344,7 @@ def simulate(o: Order, k: Tape, fee, halts=(), close: float = CLOSE, next_day: "
     cost = sum(n * (h + p * SLIP) for _, n, p, h in buys + sells)
     return Result(o.symbol, "filled" if qty == o.qty else "partial", qty,
                   sum(n * p for _, n, p, _ in sells) - sum(n * p for _, n, p, _ in buys) - fees,
-                  cost + fees, qty * STOP_ATR * o.atr, o.qty * o.limit, unprotected(buys, k, halts), reason, carried, buys, sells)
+                  cost + fees, risk, o.qty * o.limit, unprotected(buys, k, halts), reason, carried, buys, sells)
 
 
 # ---------------------------------------------------------------- models, fixed on the training years

@@ -239,6 +239,11 @@ class PaperHelpers(unittest.TestCase):
         b = paper.build_book([self.order("e", "t-e-k", "sell", .5, .5, at=T0.format(5)), self.order("z", "z", "buy", .2, .2, at=T0.format(6)), self.order("x", "t-x-k-0", "buy", .3, 0)], "t", date(2026, 1, 20))
         self.assertAlmostEqual(b.qty, -.3)
         self.assertEqual((b.entry_side, b.pending_exit, b.n_exits), (-1, True, 1))
+        # shorts, parts of a share, and others who trade the same way or before us
+        b = paper.build_book([self.order("e", "t-e-k", "sell", .5, .5, at=T0.format(5)), self.order("z", "z", "buy", .8, .8, at=T0.format(6))], "t", date(2026, 1, 20))
+        self.assertEqual((b.qty, [round(q, 6) for _, q in b.cuts]), (0, [.5]))
+        b = paper.build_book([self.order("z", "z", "buy", 4, 4, at=T0.format(4)), self.order("e", "t-e-k", "buy", 5, 5, at=T0.format(5)), self.order("z1", "z1", "buy", .5, .5, at=T0.format(6)), self.order("z2", "z2", "sell", .5, .5, at=T0.format(7))], "t", date(2026, 1, 20))
+        self.assertEqual((b.qty, b.cuts), (5, []))
         # the other client bought before and sells no more than that: ours stays whole
         b = paper.build_book([self.order("z", "z", "buy", 4, 4, at=T0.format(4)), self.order("e", "t-e-k", "buy", 5, 5, at=T0.format(5)), self.order("z1", "z1", "sell", 4, 4, at=T0.format(6))], "t", date(2026, 1, 20))
         self.assertEqual((b.qty, b.cuts), (5, []))
@@ -339,6 +344,123 @@ class Protect(unittest.TestCase):
             r.cancel_and_settle = lambda rows, **k: settled  # noqa: B023
             self.assertIs(r.ensure_protection(self.book(5, {"qty": "3", "stop_price": "99"})), False)
             self.assertEqual((self.sent, r.exposed), ([], True))
+
+    def exit_(self, books, held, settled=None, answers=None, **k):
+        """``_flatten`` in the mode that trades ("cancel"): each look at the book gives the next of ``books``, the last one again and again."""
+        books, held, sold, clock = list(books), list(held), [], [0]
+        r = self.runner(**k)
+        nxt = lambda rows: rows.pop(0) if len(rows) > 1 else rows[0]  # noqa: E731
+
+        def position():
+            q = nxt(held)
+            if isinstance(q, Exception):
+                raise q
+            return q, None
+
+        def market(sym, qty, side, cid):
+            sold.append((round(qty, 6), side > 0, cid))
+            if answers and isinstance(answers[0], Exception):
+                raise answers.pop(0)
+            return {"id": "m"}
+
+        def settle(rows, **kw):
+            r.settled = {o["id"]: {**o, **(settled or {})} for o in rows}
+            self.log.append(("settled", [o["id"] for o in rows]))
+            return (settled or {}).get("ok", True)
+        r.__dict__.update({"exit_mode": "cancel", "until": None, "close_utc": None, "exit_due": "x", "sleep": lambda s: clock.__setitem__(0, clock[0] + s), "safe_book": lambda: nxt(books), "broker_qty": position,
+                           "cancel_and_settle": settle, "ensure_protection": lambda b: self.log.append("protect"), "_wait": lambda i, **kw: {"id": i, "status": "filled"}, **k})
+        r.broker.submit_market = market
+        r.now = lambda: T.replace(tzinfo=timezone.utc) + timedelta(seconds=clock[0])
+        return r, r._flatten("why"), sold, clock[0]
+
+    def test_an_exit_sells_what_is_left_and_no_more(self):
+        flat = self.book(0)
+        for b, held, settled, want in ((self.book(5, {}), 5, None, (5, False)), (self.book(-5, {}), -5, None, (5, True)), (self.book(.5, {}), .5, None, (.5, False)), (self.book(-.5, {}), -.5, None, (.5, True)),
+                                       (self.book(5, {}), 5, {"filled_qty": "2"}, (3, False)), (self.book(-5, {}), -5, {"filled_qty": "2"}, (3, True)), (self.book(3, {"filled_qty": "2"}), 3, {"filled_qty": "3"}, (2, False))):
+            now = held - (float(settled["filled_qty"]) - (2 if held == 3 else 0)) * (1 if held > 0 else -1) if settled else held
+            r, ok, sold, _ = self.exit_([b, flat], [held, now, 0], settled)
+            self.assertEqual((ok, sold, r.exposed, r.failed, r.exit_due), (True, [(*want, "t-x-k-0")], False, False, None))
+        for whole in ("5", "7"):                                                # the stop sold all of it, or more, while it was cancelled
+            r, ok, sold, _ = self.exit_([self.book(5, {}), flat], [5, 0], {"filled_qty": whole})
+            self.assertEqual((ok, sold), (True, []))
+        r, ok, sold, _ = self.exit_([self.book(5, {}, key=None), flat], [5, 5, 0])
+        self.assertEqual(sold, [(5, False, "t-x-none-0")])
+
+    def test_shares_that_somebody_else_sold_meanwhile_are_not_sold_again(self):
+        flat, lost = self.book(0), RuntimeError("503")
+        for b, held in ((self.book(5, {}), [5, 4]), (self.book(-5, {}), [-5, -4]), (self.book(5, {}), [5, 0])):
+            r, ok, sold, _ = self.exit_([b, flat], [*held, 0])
+            self.assertEqual((ok, sold, "flatten_recount" in self.log), (True, [], True))
+        for b, held in ((self.book(5, {}), [5, 5]), (self.book(5, {}), [5, 6]), (self.book(-5, {}), [-5, -6])):      # as many or more does not stop it
+            self.assertEqual(len(self.exit_([b, flat], [*held, 0])[2]), 1)
+        # the position cannot be read: the history decides, and when that cannot be read either the exit goes out
+        for then, n in ((self.book(5), 1), (self.book(4), 0), (None, 1)):
+            self.assertEqual(len(self.exit_([self.book(5, {}), then, flat], [5, lost, 0])[2]), n)
+
+    def test_an_exit_that_cannot_be_done_is_red_and_puts_the_stop_back(self):
+        r, ok, sold, took = self.exit_([self.book(5)], [9])
+        self.assertEqual((ok, sold, r.failed, r.blocks, took), (False, [], True, {"foreign_position": True}, 2))
+        r, ok, sold, took = self.exit_([self.book(5), self.book(5), self.book(0)], [9, 5, 0])                     # a fill in flight: once is no proof
+        self.assertEqual((ok, len(sold), r.failed), (True, 1, False))
+        for books, held in (([self.book(5)], [RuntimeError("503")]), ([self.book(5, {})], [5])):
+            r, ok, sold, took = self.exit_(books, held, {"ok": False})
+            self.assertEqual((ok, sold, r.failed, r.blocks, self.log[-1]), (False, [], True, {"exit_failed": True}, "protect"))
+        r, ok, sold, took = self.exit_([None], [5])
+        self.assertEqual((ok, took, r.failed, self.log), (False, 10, True, ["flatten_failed"]))                   # five looks, two seconds apart
+        r, ok, sold, took = self.exit_([self.book(5)], [5], None, [RuntimeError("503")] * 9)
+        self.assertEqual((ok, len(sold), took, r.exposed), (False, 5, 10, True))
+        r, ok, sold, took = self.exit_([self.book(5), self.book(0)], [5, 0], None, [RuntimeError("client_order_id must be unique")])
+        self.assertEqual((ok, took, self.log[0]), (True, 0, "flatten_dedup"))
+        late = T.replace(tzinfo=timezone.utc)
+        self.assertEqual(self.exit_([self.book(5)], [5], until=late)[2], [])                                      # no time left: nothing begins
+        r, ok, sold, _ = self.exit_([self.book(5), self.book(-2), self.book(0)], [5, -2, 0])
+        self.assertEqual((ok, r.failed, r.blocks, [s[:2] for s in sold]), (True, True, {"position_flipped": True}, [(5, False), (2, True)]))
+
+    def test_an_exit_waits_for_what_works_already(self):
+        entry = self.book(5, {"client_order_id": "t-e-k", "type": "market"})
+        r, ok, sold, _ = self.exit_([entry, self.book(7), self.book(0)], [5, 7, 0])
+        self.assertEqual((ok, sold), (True, [(7, False, "t-x-k-0")]))
+        ours = self.book(5, {"client_order_id": "t-x-k-0", "type": "market"}, pending_exit=True, n_exits=1)
+        r, ok, sold, took = self.exit_([ours, ours, None, self.book(0)], [5, 0])
+        self.assertEqual((ok, sold, took), (True, [], 6))
+        r, ok, sold, took = self.exit_([ours, ours, self.book(5, n_exits=1), self.book(5, n_exits=1), self.book(0)], [5, 5, 0])
+        self.assertEqual((ok, sold), (True, [(5, False, "t-x-k-1")]))
+        # flat, and an order left behind filled while it was cancelled: not flat, look again
+        r, ok, sold, _ = self.exit_([self.book(0, {}), self.book(-1), self.book(0)], [0, -1, 0], {"filled_qty": "1"})
+        self.assertEqual((ok, [s[:2] for s in sold]), (True, [(1, True)]))
+        # at the end our own working exit is cancelled, not the stop
+        r, ok, sold, _ = self.exit_([self.book(5, {}, {"client_order_id": "t-x-k-0", "type": "market"}, pending_exit=True)], [5])
+        self.assertEqual((ok, self.log[-3][1]), (False, ["1"]))
+
+    def test_whose_business_a_bare_position_is(self):
+        t0 = T.replace(tzinfo=paper.NY)
+
+        def ask(orders=(), at=t0, covered=False, open_=True, rep=None, **k):
+            r = self.runner(**k)
+            del r.__dict__["not_ours_to_protect"]
+            r.now, r._local, r.orders_seen, r.own_executions = (lambda: at), (lambda t: t.replace(tzinfo=None)), list(orders), dict
+            r.broker.clock = lambda: {"is_open": open_}
+            with mock.patch.object(paper.exposure, "report", return_value=rep or {"status": "ok", "positions": []}):
+                return r.not_ours_to_protect(self.book(5), covered), r
+        stop = {"id": "s", "client_order_id": "t-s-k-0", "type": "stop", "status": "canceled"}
+        leg = {"id": "l", "client_order_id": "leg", "type": "stop", "status": "canceled"}
+        entry = {"id": "e", "client_order_id": "t-e-k", "type": "market", "status": "filled", "legs": [leg]}
+        for o, gone, why in (([stop], (), "stop_cancelled_elsewhere"), ([entry], (), "stop_cancelled_elsewhere"), ([{**stop, "status": "pending_cancel"}], (), "stop_cancelled_elsewhere"), ([stop], ("s",), None), ([entry], ("l",), None),
+                             ([entry], ("e",), None), ([{**entry, "status": "canceled"}], (), None), ([{**stop, "status": "expired"}], (), None), ([{**stop, "client_order_id": "t-s-old-0"}], (), None), ([{**stop, "type": "market"}], (), None)):
+            self.assertEqual(ask(o, cancelled=set(gone))[0], why, (o, gone))
+        self.assertIsNone(ask([stop], open_=False)[0])
+        s = lambda x: timedelta(seconds=x)  # noqa: E731
+        bare = lambda n, **k: {"status": "ok", "positions": [{"bare_now_s": 99}, {"bare_now_s": n, "still_open": True, **k}, {"bare_now_s": 0, "still_open": True}]}  # noqa: E731
+        limit = paper.RESTORE_S
+        self.assertEqual([ask(safe_at=t0 - s(x), rep=bare(50))[0] for x in (0, limit, limit + 1)], [None, None, "bare_too_long"])
+        self.assertEqual([ask(rep=bare(x))[0] for x in (0, limit, limit + 1)], [None, None, "bare_too_long"])
+        self.assertIsNone(ask(rep=bare(50), covered=True)[0])
+        why, r = ask(rep={"status": "unknown"})
+        self.assertEqual((why, r.unsure), ("unknown", True))
+        self.assertEqual(ask(rep={"status": "unknown"}, unsure=True)[0], "bare_unknown")
+        self.assertIs(ask(unsure=True)[1].unsure, False)
+        day = lambda h, m, us=0: t0.replace(hour=h, minute=m) - timedelta(microseconds=us)  # noqa: E731
+        self.assertEqual([ask([stop], at=x)[0] for x in (day(9, 30, 1), day(9, 30), day(16, 0, 1), day(16, 0))], [None, "stop_cancelled_elsewhere", "stop_cancelled_elsewhere", None])
 
     def test_the_part_of_an_entry(self):
         sig = SimpleNamespace(side=1, stop=98.0)

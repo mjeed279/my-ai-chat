@@ -10,6 +10,9 @@ start when a hash differs or a result already exists.
 afterwards, so ``check`` now names the changed files; ``git show 82e29f1:trading/<file>`` or a
 checkout of that commit is the code that reproduces the stored result.
 
+``qqq-2016-2023-r2`` and ``qqq-2024-2026-r2`` are the same rules computed again with the repaired engine
+(2026-12-24). They are recalculations: both periods had been looked at before, so neither is new proof.
+
     python -m trading.confirm lock --id qqq-2016-2023                 # write the lock (before)
     python -m trading.confirm check --id qqq-2016-2023                # verify it
     python -m trading.confirm run --id qqq-2016-2023 --csv data/cache/QQQ.csv --out result.json
@@ -41,7 +44,8 @@ PREREG = os.path.join(ROOT, "trading", "prereg")
 FROZEN = ("trading/__init__.py", "trading/strategies/__init__.py", "trading/strategies/noise.py", "trading/strategy.py",
           "trading/models.py", "trading/backtest.py", "trading/risk.py", "trading/costs.py", "trading/data.py",
           "trading/guard.py", "trading/alpaca_data.py", "trading/fetch.py", "trading/confirm.py",
-          "trading/requirements-ml.txt", "trading/prereg/nyse-2016-2023.json", ".github/workflows/confirm-qqq.yml")
+          "trading/requirements-ml.txt", "trading/prereg/nyse-2016-2023.json", "trading/prereg/nyse-2016-2026.json",
+          "trading/hours.py", "trading/atomic.py", ".github/workflows/confirm-qqq.yml")
 YEAR = 252
 
 
@@ -369,7 +373,7 @@ def main(argv=None) -> int:
     if os.path.exists(done):
         raise SystemExit("this registration has already been run")
     cfg = load_prereg(a.id)
-    with open(os.path.join(PREREG, "nyse-2016-2023.json"), encoding="utf-8") as f:
+    with open(os.path.join(PREREG, cfg["data"].get("calendar", "nyse-2016-2023.json")), encoding="utf-8") as f:
         cal = json.load(f)
     res = run(load_csv(a.csv, cfg["data"]["symbol"]), cfg, cal)
     res = {"id": a.id, "data_sha256": sha256(a.csv), "lock_sha256": sha256(lock), "python": platform.python_version(),

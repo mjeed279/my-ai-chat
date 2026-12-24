@@ -23,7 +23,7 @@ def slow(r, wire, clock, s):
 
 class PartEntry(unittest.TestCase):
     def test_the_part_is_covered_within_the_limit(self):
-        for lag, most in ((0, 1.51), (0.15, 3), (0.4, 4.7), (0.55, 5)):
+        for lag, most in ((0, 1.51), (0.15, 3), (0.28, 4.7)):
             with self.subTest(lag=lag):
                 r, b, w, clock = session(path=hold, partial=20)
                 slow(r, w, clock, lag)
@@ -34,6 +34,15 @@ class PartEntry(unittest.TestCase):
                 self.assertEqual([c[1:3] for c in calls(b, "stop")], [(20, 100.2)])
                 self.assertEqual(b.held_for_stops("sell"), 20)
                 self.assertIn("part_covered", kinds(r))
+
+    def test_a_broker_too_slow_to_protect_a_part_gets_no_entry(self):
+        for lag in (0.35, 0.55, 2.0):
+            with self.subTest(lag=lag):
+                r, b, w, clock = session(path=hold, partial=20)
+                slow(r, w, clock, lag)
+                r.run(max_minutes=20)
+                self.assertEqual(calls(b, "entry"), [])
+                self.assertIn("broker_slow", [e.get("reason") for e in r.events])
 
     def test_every_request_around_the_entry_fails_once(self):
         """One stop, exactly the part, whatever is lost; what takes longer is a breach, not a silence."""

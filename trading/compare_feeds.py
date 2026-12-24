@@ -66,12 +66,13 @@ def compare(iex, sip) -> dict:
 
 def main(argv=None) -> dict:
     from .data import load_csv
+    from .hours import regular
     ap = argparse.ArgumentParser()
     ap.add_argument("--iex-dir", required=True)
     ap.add_argument("--sip-dir", required=True)
     ap.add_argument("--symbols", default="SPY")
     a = ap.parse_args(argv)
-    out = {s: compare(load_csv(os.path.join(a.iex_dir, f"{s}.csv"), s), load_csv(os.path.join(a.sip_dir, f"{s}.csv"), s))
+    out = {s: compare(regular(load_csv(os.path.join(a.iex_dir, f"{s}.csv"), s)), regular(load_csv(os.path.join(a.sip_dir, f"{s}.csv"), s)))
            for s in a.symbols.split(",")}
     print(json.dumps(out, indent=1))
     return out

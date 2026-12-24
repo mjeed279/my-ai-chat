@@ -18,6 +18,7 @@ from collections import defaultdict
 from ..backtest import Backtester, Result
 from ..costs import DYNAMIC, NBBO, CostModel
 from ..data import load_csv, synthetic
+from ..hours import regular
 from ..metrics import summarize
 from ..research import by_day, trials_total, verdict
 from ..risk import RiskLimits
@@ -52,7 +53,7 @@ def evaluate(bars, strategy="noise_momentum", allow_short=False, costs=None, fro
         exits[t.exit_reason] += 1
     return {"strategy": strategy, "allow_short": allow_short, "from": str(start),
             "summary": {k: s.get(k) for k in KEYS}, "by_year": by_year, "exits": dict(exits),
-            "rejections": dict(res.rejections), "verdict": verdict(s)}
+            "rejections": dict(res.rejections), "verdict": verdict(s, costs in (DYNAMIC, NBBO))}
 
 
 def main(argv=None) -> dict:
@@ -72,11 +73,11 @@ def main(argv=None) -> dict:
     costs = {"dynamic": DYNAMIC, "fixed": CostModel(), "nbbo": NBBO, "zero": ZERO}[a.costs]
     report = {}
     for i, sym in enumerate(a.symbols.split(",")):
-        bars = (load_csv(os.path.join(a.csv_dir, f"{sym}.csv"), sym) if a.csv_dir
+        bars = (regular(load_csv(os.path.join(a.csv_dir, f"{sym}.csv"), sym)) if a.csv_dir
                 else synthetic(a.synthetic, symbol=sym, seed=i))
         report[sym] = {"costs": a.costs, **evaluate(bars, a.strategy, a.allow_short, costs, a.from_day,
                                                      n_trials=n_trials)}
-        if a.costs == "zero" and report[sym]["verdict"] == "candidate_for_paper_trading":
+        if a.costs == "zero" and report[sym]["verdict"] in ("candidate_for_paper_trading", "fixed_costs_only"):
             report[sym]["verdict"] = "gross_edge_only"
     text = json.dumps(report, indent=1, default=str)
     if a.out:

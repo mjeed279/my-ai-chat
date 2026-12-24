@@ -28,7 +28,8 @@ import os
 import time as _time
 from datetime import datetime, timedelta, timezone
 
-from .paper import AlpacaPaper, Runner, _http
+from . import public, pulse
+from .paper import AlpacaPaper, Runner, _http, at_work, iex_quote
 
 GRACE = timedelta(seconds=45)       # longer than any exit or entry of a living runner
 ALONE = timedelta(minutes=5)        # longer than the hand-over from one job to the next
@@ -39,12 +40,26 @@ MARK = timedelta(seconds=20)        # how often the log proves that it still see
 
 
 def runner_at_work(repo: str, token: str, http=_http) -> bool:
-    """Is a paper session running now? Raises when GitHub does not say."""
-    url = f"https://api.github.com/repos/{repo}/actions/workflows/paper-trading.yml/runs?status=in_progress&per_page=20"
-    status, data = http("GET", url, {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"})
-    if status != 200 or not isinstance(data, dict) or not isinstance(data.get("workflow_runs"), list):
-        raise RuntimeError(f"GET runs -> {status}")
-    return any(r.get("display_title") in ("run", "scheduled") for r in data["workflow_runs"])
+    """Is a paper session at work now? Raises when GitHub does not say. A run without any heartbeat counts:
+    its position is closed only on proof that nobody looks after it."""
+    return at_work(repo, token, "paper-trading.yml", False, http)
+
+
+def every(seconds: float, fn, clock=_time.monotonic):
+    """``fn`` asked at most so often (GitHub allows a repository's jobs 1000 requests an hour together). An
+    error too is kept so long: asking a failing GitHub every ten seconds would use up what it allows."""
+    last: list = []
+
+    def ask():
+        if not last or clock() - last[0] >= seconds:
+            try:
+                last[:] = [clock(), fn(), None]
+            except Exception as e:
+                last[:] = [clock(), None, e]
+        if last[2] is not None:
+            raise last[2]
+        return last[1]
+    return ask
 
 
 class Closer:
@@ -180,18 +195,23 @@ def main(argv=None) -> int:
     with open(a.config, encoding="utf-8") as f:
         cfg = json.load(f)
     if cfg.get("exit_mode", "cancel") != "cancel":
-        raise SystemExit("exit_mode replace has no approval of its own yet (room thread plan-16)")
-    broker = AlpacaPaper(os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", ""))
+        raise SystemExit("exit_mode has no approval of its own but for cancel yet (room thread plan-16)")
+    key, secret = os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", "")
+    broker = AlpacaPaper(key, secret)
     repo, token = os.environ.get("GITHUB_REPOSITORY"), os.environ.get("GITHUB_TOKEN")
     if not repo or not token:
         raise SystemExit("the closer needs GITHUB_REPOSITORY and GITHUB_TOKEN to see the runner")
     with open(a.log, "a", encoding="utf-8") as out:
         def log(line):
-            print(line, flush=True)
+            public.show(line)
             out.write(line + "\n")
             out.flush()
-        r = Runner(cfg, broker, lambda *x: [], log=log, sleep_fn=_time.sleep)
-        return 0 if Closer(r, lambda: runner_at_work(repo, token)).run(a.max_minutes) else 1
+        beat = pulse.Pulse("paper-closer").start()
+        try:
+            r = Runner(cfg, broker, lambda *x: [], log=log, sleep_fn=beat.sleep, quote_fn=lambda s: iex_quote(s, key, secret))
+            return 0 if Closer(r, every(30, lambda: runner_at_work(repo, token))).run(a.max_minutes) else 1
+        finally:
+            beat.stop()
 
 
 if __name__ == "__main__":

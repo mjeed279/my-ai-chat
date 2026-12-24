@@ -83,11 +83,11 @@ def audit(orders: list[dict], prefix: str, quote_at, bar_open_at) -> list[dict]:
     -> float | None`` supply market data."""
     rows = []
     for o in flatten(orders, prefix):
-        if o.get("status") not in ("filled", "partially_filled") or not o.get("filled_avg_price"):
+        if not float(o.get("filled_qty") or 0) or not o.get("filled_avg_price"):      # a cancelled order may have filled in part
             continue
         side = 1 if o["side"] == "buy" else -1
         px = float(o["filled_avg_price"])
-        sub, fil = _ts(o.get("submitted_at")), _ts(o.get("filled_at") or o.get("updated_at"))
+        sub, fil = _ts(o.get("submitted_at")), _ts(o.get("filled_at"))       # none on a part: no other time says when it filled
         k = kind(o, prefix)
         ref_t = fil if k == "stop" else sub              # a stop is sent long before it triggers
         r = {"client_order_id": o.get("client_order_id"), "kind": k, "side": o["side"], "qty": float(o["filled_qty"]),

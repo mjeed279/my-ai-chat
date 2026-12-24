@@ -2,7 +2,7 @@
 
     python -m trading.halts --first 2020-08-17 --last 2026-12-21 --out halts.json
 
-One request a session. What cannot be verified is UNKNOWN, never "no halts": a day whose answer is
+One request a session and, as Nasdaq asks, never two within a minute. What cannot be verified is UNKNOWN, never "no halts": a day whose answer is
 missing, damaged, about another day, or empty (there are halts somewhere on every session).
 ``Halts.of`` raises on an unknown day, so nothing can be simulated there.
 """
@@ -20,6 +20,7 @@ from datetime import date, datetime, time, timedelta
 FEED = "https://www.nasdaqtrader.com/rss.aspx?feed=tradehalts&haltdate={:%m%d%Y}"
 FIELDS = ("IssueSymbol", "HaltDate", "HaltTime", "ReasonCode", "Market", "ResumptionDate", "ResumptionTradeTime")
 CLOSE = 23400.0
+EVERY = 61.0             # "Please do not query the data more than once a minute"
 
 
 class UnknownDay(ValueError):
@@ -43,8 +44,9 @@ def parse(text: str, day: str) -> list[dict]:
     out = []
     for it in items:
         r = {c.tag.rsplit("}", 1)[-1]: (c.text or "").strip() for c in it}
-        if any(k not in r for k in FIELDS) or not r["IssueSymbol"] or not r["HaltTime"]:
-            raise UnknownDay("a row without its fields")
+        bad = [k for k in FIELDS if k not in r] + [k for k in ("IssueSymbol", "HaltDate", "HaltTime") if not r.get(k)]
+        if bad:
+            raise UnknownDay(f"a row without {', '.join(bad)}: {json.dumps(r)[:300]}")
         if datetime.strptime(r["HaltDate"], "%m/%d/%Y").date().isoformat() != day:
             raise UnknownDay(f"a row of {r['HaltDate']}")
         end = datetime.strptime(r["ResumptionDate"], "%m/%d/%Y").date().isoformat() if r["ResumptionDate"] else None
@@ -62,15 +64,21 @@ def fetch(day: str, get=None, tries: int = 3, sleep=_time.sleep) -> list[dict]:
             return parse(get(FEED.format(date.fromisoformat(day))), day)
         except (OSError, ValueError) as e:
             why = e
-            sleep(5 * (i + 1))
-    raise UnknownDay(f"{type(why).__name__}: {why}"[:160])
+            if i + 1 < tries:
+                sleep(EVERY)
+    raise UnknownDay(f"{type(why).__name__}: {why}"[:500])
 
 
-def build(days: list[str], get=None, sleep=_time.sleep, log=print) -> dict:
+def build(days: list[str], get=None, sleep=_time.sleep, log=print, save=None) -> dict:
     """{day: {ticker: [[from, to, reason]]}}. A halt over several sessions covers each of them. One
     without a resumption lasts to the end of its day; a stock that never came back has no later prices."""
     known, halts = {}, {d: {} for d in days}
-    for d in days:
+    out = lambda: {"source": "Nasdaq Trader trade halts feed, by halt date", "days": known, "halts": {d: {s: sorted(v, key=lambda x: x[0]) for s, v in sorted(h.items())} for d, h in halts.items() if h}}  # noqa: E731
+    for n, d in enumerate(days):
+        if n:
+            sleep(EVERY)
+        if save and n % 20 == 0:
+            save(out())
         try:
             rows = fetch(d, get, sleep=sleep)
             known[d] = len(rows)
@@ -89,8 +97,7 @@ def build(days: list[str], get=None, sleep=_time.sleep, log=print) -> dict:
             if r["until_day"] and r["until_day"] > d:
                 for x in (x for x in days if d < x <= r["until_day"]):
                     put(x, -34200.0, r["to"] if x == r["until_day"] else None)
-        sleep(0.5)
-    return {"source": "Nasdaq Trader trade halts feed, by halt date", "days": known, "halts": {d: {s: sorted(v, key=lambda x: x[0]) for s, v in sorted(h.items())} for d, h in halts.items() if h}}
+    return out()
 
 
 class Halts:
@@ -128,9 +135,11 @@ def main(argv=None) -> int:
         if d.weekday() < 5 and d.isoformat() not in off:
             days.append(d.isoformat())
         d += timedelta(days=1)
-    r = build(days)
-    with open(a.out, "w", encoding="utf-8") as f:
-        json.dump(r, f, separators=(",", ":"))
+    def save(r):
+        with open(a.out, "w", encoding="utf-8") as f:
+            json.dump(r, f, separators=(",", ":"))
+    r = build(days, save=save)
+    save(r)
     ok = [n for n in r["days"].values() if type(n) is int]
     every = [(x[1] - x[0], x[2]) for h in r["halts"].values() for v in h.values() for x in v if x[1] is not None and x[0] >= 0 and x[1] <= CLOSE]
     long = sorted(s for s, _ in every)

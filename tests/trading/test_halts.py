@@ -57,6 +57,16 @@ class Feed(unittest.TestCase):
         with self.assertRaises(H.UnknownDay):
             H.Halts({"days": {}, "halts": {}}).of("2024-01-10", "A")
 
+    def test_never_two_requests_within_a_minute(self):
+        now, asked, saved = [0.0], [], []
+
+        def get(url):
+            asked.append(now[0])
+            return "<html>" if len(asked) in (2, 3) else OTHER
+        H.build(DAYS, get, sleep=lambda s: now.__setitem__(0, now[0] + s), log=lambda *a, **k: None, save=saved.append)
+        self.assertGreaterEqual(min(b - a for a, b in zip(asked, asked[1:])), 60)
+        self.assertTrue(saved)
+
     def test_an_unknown_day_cannot_be_simulated(self):
         R.HALTS = None
         self.addCleanup(setattr, R, "HALTS", None)

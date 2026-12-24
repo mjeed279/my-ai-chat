@@ -17,7 +17,37 @@ concurrency:
   group: ${{ inputs.study == 'inplay-halts' && 'halts' || 'confirm' }}   # the halt list needs no quota of ours
   cancel-in-progress: false
 jobs:
+  halts:              # one request a minute, as the source asks: parts of under six hours, one after another
+    if: inputs.study == 'inplay-halts'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 358
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(inputs.days == 'try' && '["2020-08-17,2020-08-18"]' || '["2024-01-02,2025-04-15", "2025-04-16,2026-07-31", "2026-08-03,2026-12-21", "2020-08-17,2021-11-30", "2021-12-01,2023-03-15", "2023-03-16,2023-12-29"]') }}
+    env:
+      PART: ${{ matrix.part }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          pip install -q -r trading/requirements-ml.txt
+          set -o pipefail
+          python -m trading.halts --first "${PART%,*}" --last "${PART#*,}" --out result.json | tee result.txt
+          { echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: halts-${{ matrix.part }}
+          path: result.*
+          retention-days: 90
   study:
+    if: inputs.study != 'inplay-halts'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -56,8 +86,6 @@ jobs:
             python -m trading.inplay_data probe --days "$DAYS" --out result.json | tee result.txt
           elif [ "$STUDY" = inplay-coverage ] || [ "$STUDY" = inplay-quote-age ]; then
             python -m trading.inplay_checks "${STUDY#inplay-}" --out result.json | tee result.txt
-          elif [ "$STUDY" = inplay-halts ]; then
-            python -m trading.halts --first 2020-08-17 --last 2026-12-21 --out result.json | tee result.txt
           elif [ "$STUDY" = inplay-dry ]; then
             python -m trading.inplay_run dry --first "${DAYS%,*}" --last "${DAYS#*,}" --out result.json | tee result.txt
           else

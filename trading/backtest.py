@@ -104,6 +104,10 @@ class Backtester:
                 if why and sym in self._pos:
                     p = self._pos[sym]
                     self._exit(sym, self._today.market_fill(-p.side, bar.open, self._prev.get(sym), p.qty), ts, why, res)
+                elif sym in self._pos:              # a gap over the stop or the target is a fill at the open too
+                    hit = self._exit_hit(self._pos[sym], bar, self._prev.get(sym))
+                    if hit and hit[1].endswith("_gap"):
+                        self._exit(sym, hit[0], ts, hit[1], res)
             if pending:
                 risk.update(self._equity())             # a loss just taken counts before the next entry
             for bar in group:

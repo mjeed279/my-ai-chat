@@ -1,0 +1,7 @@
+{"rule": "Changes that no test notices, reviewed one by one (tests/trading/mutate.py). kind: same = the change gives the same result, no test can tell; text = only a log text or a shown number changes; gap = a test is missing.",
+ "reviewed": [
+  {"file": "trading/risk.py", "in": "RiskManager.size", "line": "dist = (price - signal.stop) * signal.side", "change": "Mult->Div", "kind": "same", "why": "side is +1 or -1 here (bad_side is refused above), so the change gives the same result"},
+  {"file": "trading/risk.py", "in": "RiskManager.size", "line": "if signal.side < 0 and not lim.allow_short:", "change": "Lt->LtE", "kind": "same", "why": "side is +1 or -1 here (bad_side is refused above), so the change gives the same result"},
+  {"file": "trading/risk.py", "in": "RiskManager.size", "line": "if signal.side < 0 and not lim.allow_short:", "change": "0->1", "kind": "same", "why": "side is +1 or -1 here (bad_side is refused above), so the change gives the same result"},
+  {"file": "trading/risk.py", "in": "RiskManager.size", "line": "if signal.target is not None and (signal.target - price) * signal.side <= 0:", "change": "Mult->Div", "kind": "same", "why": "side is +1 or -1 here (bad_side is refused above), so the change gives the same result"}
+]}

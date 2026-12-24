@@ -36,10 +36,13 @@ jobs:
         with:
           python-version: '3.12'
       - run: |
-          pip install -q -r trading/requirements-ml.txt
+          pip install -q --require-hashes --only-binary :all: -r trading/requirements-ml.lock.txt
           set -o pipefail
           python -m trading.halts --first "${PART%,*}" --last "${PART#*,}" --out result.json | tee result.txt
-          { echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Summary, also of a run that failed
+        if: always()
+        run: |
+          for f in result.txt; do [ ! -s "$f" ] || { echo '```'; tail -c 200000 "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -64,7 +67,7 @@ jobs:
           python-version: '3.12'
       - name: Outside market hours
         run: |
-          pip install -q -r trading/requirements-ml.txt
+          pip install -q --require-hashes --only-binary :all: -r trading/requirements-ml.lock.txt
           python -c "import sys; from trading.flow import market_busy; sys.exit('market hours: the paper session keeps its quota' if market_busy() else 0)"
       - name: Download SIP minute bars, one year at a time (not committed)
         if: inputs.study == 'leverage'
@@ -91,8 +94,12 @@ jobs:
           else
             python -m trading.batch2 "$STUDY" --csv data/cache/QQQ.csv --out result.json | tee result.txt
           fi
-          { echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Summary, also of a run that failed
+        if: always()
+        run: |
+          for f in result.txt; do [ ! -s "$f" ] || { echo '```'; tail -c 200000 "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; done
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: batch2-${{ inputs.study }}
           path: result.*

@@ -113,12 +113,17 @@ def fingerprint(path: str) -> str:
         return hashlib.sha256(f.read()).hexdigest()
 
 
-def load_csv(path: str, symbol: str | None = None) -> list[Bar]:
-    """CSV with columns timestamp,open,high,low,close[,volume][,symbol].
-    Timestamps are ISO 8601, exchange-local (naive or with offset)."""
+def known_file(path: str) -> None:
+    """Refuse a CSV that changed since its record was written. One without a record is accepted."""
     known = record(path)
     if known and known.get("sha256") != fingerprint(path):
         raise DataError(f"{path} is not the file its record describes: fetch it again")
+
+
+def load_csv(path: str, symbol: str | None = None) -> list[Bar]:
+    """CSV with columns timestamp,open,high,low,close[,volume][,symbol].
+    Timestamps are ISO 8601, exchange-local (naive or with offset)."""
+    known_file(path)
     bars = []
     with open(path, newline="") as f:
         for row in csv.DictReader(f):

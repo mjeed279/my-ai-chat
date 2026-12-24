@@ -48,7 +48,7 @@ def impact_bps(coef: float, range_bps: float, half_bps: float, qty: float, volum
     if not qty or not coef:
         return 0.0
     if volume > 0:
-        return coef * range_bps * math.sqrt(abs(qty) / volume)
+        return coef * range_bps * math.sqrt(abs(qty) / max(volume, 1.0))
     return coef * max(range_bps, 2 * half_bps) * (math.sqrt(abs(qty)) if volume == 0 else 1.0)
 
 

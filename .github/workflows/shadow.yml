@@ -29,8 +29,12 @@ jobs:
         run: |
           set -o pipefail
           python -m trading.shadow --out shadow.json | tee shadow.txt
-          { echo '```'; cat shadow.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Summary, also of a run that failed
+        if: always()
+        run: |
+          for f in shadow.txt; do [ ! -s "$f" ] || { echo '```'; tail -c 200000 "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; done
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: shadow
           path: shadow.*

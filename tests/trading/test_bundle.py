@@ -306,7 +306,7 @@ class Journal(unittest.TestCase):
             n = url.split("/runs/")[1].split("/")[0] if "/runs/" in url else None
             if url.endswith("/artifacts"):
                 return json.dumps({"artifacts": [{"id": int(n) * 10, "name": f"paper-log-{n}", "expired": False}] if int(n) in logs else []}).encode()
-            if url.endswith("/jobs"):
+            if "/jobs" in url:
                 return json.dumps({"jobs": (jobs or {}).get(int(n), [])}).encode()
             out = io.BytesIO()
             with zipfile.ZipFile(out, "w") as z:

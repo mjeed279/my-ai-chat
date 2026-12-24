@@ -12,6 +12,7 @@ Whatever happens until 15:30, when the network heals, this must hold:
 """
 import argparse
 import heapq
+import json
 import random
 import threading
 from collections import Counter
@@ -98,6 +99,7 @@ def storm(seed, closer=False):
     calm = [utc(9, 30) + timedelta(minutes=rng.uniform(0, 330)) for _ in range(2)]      # the storm blows between two moments
     lo, hi = (min(calm), max(calm)) if rng.random() < .5 else (utc(9, 0), HEAL)
     kills = sorted(utc(9, 40) + timedelta(minutes=rng.uniform(0, 330)) for _ in range(rng.choice((0, 0, 1, 3))))
+    n_kills = len(kills)
     kw = dict(partial=rng.choice((None, None, 3)), exit_delay=rng.choice((0, 0, 3, 25)), stop_leg=rng.random() > .1, price=rng.random() > .1)
     old, clock, fake, runs, sides = [], Shared(utc(9, 31)) if closer else None, None, [], []
     state = {"working": False, "watch": None}
@@ -197,6 +199,7 @@ def storm(seed, closer=False):
         sides.sort(key=lambda x: x[0])
     else:
         runner()
+    fake.faults = {"rate": p, "kinds": names, "kills": n_kills, "exit_delay": kw["exit_delay"], "partial": kw["partial"]}
     return fake, runs, sides
 
 
@@ -223,6 +226,7 @@ def flaws(seed, closer=False):
     rep = exposure.report(b.orders_, "t", b.c.now(), (), ex)
     if rep["status"] != "ok" and not any(r.failed for r in runs):
         out.append(f"{rep['status']} and no red job: {rep.get('worst_no_stop_s', rep.get('error'))}")
+    b.facts = {"entries": len(ids), "exposure": rep["status"], "worst_no_stop_s": rep.get("worst_no_stop_s"), "red": any(r.failed for r in runs), "runs": len(runs)}
     return out, runs, b, rep["status"]
 
 
@@ -230,6 +234,7 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--seeds", default="0:200")
     ap.add_argument("--closer", action="store_true")
+    ap.add_argument("--out", help="one JSON line a session")
     args = ap.parse_args()
     a, z = map(int, args.seeds.split(":"))
     bad, n, seen = 0, 0, Counter()
@@ -240,6 +245,9 @@ if __name__ == "__main__":
             f, b, st = [f"died: {type(e).__name__}: {e}"], None, "died"
         n += len(calls(b, "entry")) if b else 0
         seen[st] += 1
+        if args.out:
+            with open(args.out, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"seed": s, "closer": args.closer, "flaws": f, "faults": getattr(b, "faults", None), **(getattr(b, "facts", None) or {})}) + "\n")
         if f:
             bad += 1
             print(s, f, flush=True)

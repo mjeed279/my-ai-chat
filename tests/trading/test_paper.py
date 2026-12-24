@@ -544,7 +544,7 @@ class Control(unittest.TestCase):
             def http(method, url, headers, body):
                 if "contents/trading/paper.json" in url:
                     return 200, {"enabled": enabled}
-                return 200, {"workflow_runs": runs}
+                return 200, {"workflow_runs": [{**r, "run_number": n} for n, r in enumerate(runs, 1)][::-1]}
             return http
         f = {"display_title": "flatten", "created_at": "2026-01-20T15:00:00Z"}
         res = {"display_title": "resume", "created_at": "2026-01-20T16:00:00Z"}
@@ -555,10 +555,8 @@ class Control(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             github_control("o/r", "t", http=lambda *a: (403, {}))
 
-    def test_an_emergency_stop_is_never_buried_under_later_runs(self):
-        """A flatten, then 130 ordinary manual runs: it still holds, and later looks stay cheap."""
-        day = lambda n: f"2026-{1 + n // 28:02d}-{1 + n % 28:02d}T15:00:00Z"  # noqa: E731
-        rows = [{"display_title": "resume", "created_at": day(0)}, {"display_title": "flatten", "created_at": day(1)}, *({"display_title": "run", "created_at": day(2 + n)} for n in range(130))][::-1]
+    def listing(self, titles, gone=()):
+        """GitHub's list: run n has titles[n - 1]; the numbers in ``gone`` were deleted."""
         asked = []
 
         def http(method, url, headers, body):
@@ -566,17 +564,52 @@ class Control(unittest.TestCase):
                 return 200, {"enabled": True}
             page, size = int(url.split("&page=")[1]), int(url.split("per_page=")[1].split("&")[0])
             asked.append(page)
+            rows = [{"display_title": t, "run_number": n, "created_at": f"run {n}"} for n, t in enumerate(titles, 1) if n not in gone][::-1]
             return 200, {"workflow_runs": rows[(page - 1) * size:page * size]}
-        memory = {}
-        self.assertFalse(github_control("o/r", "t", http=http, memory=memory)[0])
-        self.assertFalse(github_control("o/r", "t", http=http, memory=memory)[0])
-        self.assertEqual(asked, [1, 2, 1])
-        rows.insert(0, {"display_title": "resume", "created_at": day(140)})
-        self.assertTrue(github_control("o/r", "t", http=http, memory=memory)[0])
-        rows[:] = [{"display_title": "run", "created_at": day(3)}] * 1100
-        with self.assertRaises(RuntimeError):                   # not known is not "no stop"
-            github_control("o/r", "t", http=http)
+        return http, asked
 
+    def test_an_emergency_stop_is_never_buried_under_later_runs(self):
+        """A flatten, then 330 ordinary runs: it still holds, and later looks stay cheap."""
+        titles, memory = ["resume", "flatten", *["run"] * 330], {}
+        http, asked = self.listing(titles)
+        self.assertFalse(github_control("o/r", "t", http=http, memory=memory)[0])
+        self.assertFalse(github_control("o/r", "t", http=http, memory=memory)[0])
+        self.assertEqual(asked, [1, 2, 3, 4, 1])
+        titles.append("resume")
+        self.assertTrue(github_control("o/r", "t", http=http, memory=memory)[0])
+
+    def test_a_flatten_between_two_looks_is_seen_however_many_follow(self):
+        titles, memory = ["run"], {}
+        http, asked = self.listing(titles)
+        self.assertTrue(github_control("o/r", "t", http=http, memory=memory)[0])
+        titles += ["flatten", *["run"] * 250]
+        self.assertFalse(github_control("o/r", "t", http=http, memory=memory)[0])
+        self.assertFalse(github_control("o/r", "t", http=http)[0])
+
+    def test_a_deleted_record_is_not_no_stop(self):
+        """Any number missing above the newest flatten or resume may have been a flatten."""
+        titles = ["run", "flatten", *["run"] * 5]
+        for gone in ((2,), (2, 3, 4), (1, 2), tuple(range(1, 8)), (7,)):
+            with self.subTest(gone), self.assertRaises(RuntimeError):
+                github_control("o/r", "t", http=self.listing(titles, gone)[0], own=7)
+        memory = {}
+        github_control("o/r", "t", http=self.listing(titles)[0], memory=memory)
+        with self.assertRaises(RuntimeError):                    # deleted between two looks: the newest is gone too
+            github_control("o/r", "t", http=self.listing(titles, (7,))[0], memory=memory)
+        http, _ = self.listing([*titles, "resume", "run"], (2, 3))
+        self.assertTrue(github_control("o/r", "t", http=http)[0])       # a new resume ends the doubt
+        self.assertFalse(github_control("o/r", "t", http=self.listing(titles, (1,))[0])[0])     # below the flatten nothing matters
+
+    def test_a_run_that_starts_while_the_pages_are_read_hides_nothing(self):
+        titles = ["run", "flatten", *["run"] * 150]
+        http, asked = self.listing(titles)
+
+        def moving(*a):
+            out = http(*a)
+            if "contents" not in a[1]:
+                titles.append("run")
+            return out
+        self.assertFalse(github_control("o/r", "t", http=moving)[0])
 
 class Races(unittest.TestCase):
     """Two processes (the session and a manual flatten run) on one account, interleaved

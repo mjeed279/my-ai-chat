@@ -516,10 +516,13 @@ class Replay:
 # ---------------------------------------------------------------------------------------
 # Control: enabled on main + latest manual flatten/resume run
 
-def github_control(repo: str, token: str, http=_http, memory: dict | None = None) -> tuple[bool, str]:
-    """(allowed, reason). Raises when it cannot be read (the runner then blocks entries). The latest
-    flatten or resume counts however many ordinary runs came after it: the list is read back to it,
-    or to its end. ``memory`` keeps what was found, so that later looks need the first page only."""
+def github_control(repo: str, token: str, http=_http, memory: dict | None = None, own: int = 0) -> tuple[bool, str]:
+    """(allowed, reason). Raises when it cannot be read or is not whole (the runner then blocks
+    entries). The latest flatten or resume counts, however many runs came after it. GitHub numbers the
+    runs of a workflow without a gap, so the list is walked down by number: to that run, to the newest
+    run of the last look (``memory``), or to run 1. A missing number is a deleted record, perhaps the
+    flatten itself: not known is not "no stop". A new ``resume`` ends that. A flatten must be a new
+    run: one started again keeps its old number. ``own``: this run's number, which the list must reach."""
     memory = {} if memory is None else memory
     h = {"Authorization": f"Bearer {token}", "X-GitHub-Api-Version": "2022-11-28"}
     status, cfg = http("GET", f"https://api.github.com/repos/{repo}/contents/trading/paper.json?ref=main",
@@ -528,21 +531,37 @@ def github_control(repo: str, token: str, http=_http, memory: dict | None = None
         raise RuntimeError(f"config read -> {status}")
     if not cfg.get("enabled", False):
         return False, "enabled is false on main"
-    found, page = memory.get("latest"), 1
+    found, top, want, page = None, None, None, 1
     while True:
-        status, runs = http("GET", f"https://api.github.com/repos/{repo}/actions/workflows/paper-trading.yml/runs"
-                                   f"?event=workflow_dispatch&per_page=100&page={page}", {**h, "Accept": "application/vnd.github+json"}, None)
+        status, runs = http("GET", f"https://api.github.com/repos/{repo}/actions/workflows/paper-trading.yml/runs?per_page=100&page={page}",
+                            {**h, "Accept": "application/vnd.github+json"}, None)
         if status != 200 or not isinstance(runs, dict) or not isinstance(runs.get("workflow_runs"), list):
             raise RuntimeError(f"runs read -> {status}")
-        rows = runs["workflow_runs"]
-        manual = [(r["created_at"], r["display_title"]) for r in rows if r.get("display_title") in ("flatten", "resume")]
-        found = max([*manual, *([found] if found else [])], default=None)
-        if manual or memory.get("whole") or len(rows) < 100:
+        rows = sorted(runs["workflow_runs"], key=lambda r: -r["run_number"])
+        done = False
+        for r in rows:
+            n = r["run_number"]
+            if top is None:
+                top = want = n
+                if n < max(own, memory.get("top", 0)):
+                    raise RuntimeError("the newest runs are missing from the list")
+            if n > want:                         # moved to this page by a run that started meanwhile
+                continue
+            if n == memory.get("top"):           # everything from here down was read before
+                found, done = memory.get("latest"), True
+                break
+            if n != want:
+                raise RuntimeError(f"run {want} is missing from the list: a flatten may be gone; run resume once")
+            if r.get("display_title") in ("flatten", "resume"):
+                found, done = (r["created_at"], r["display_title"]), True
+                break
+            want -= 1
+        if done or want == 0:
             break
+        if not rows or page >= 50:
+            raise RuntimeError(f"the list ends at run {want + 1 if want else '?'}: a flatten may be gone; run resume once")
         page += 1
-        if page > 10:                            # GitHub lists 1,000 runs at most
-            raise RuntimeError("no flatten or resume in the last 1,000 manual runs: run resume once")
-    memory.update(latest=found, whole=True)
+    memory.update(latest=found, top=top)
     if found and found[1] == "flatten":
         return False, f"manual flatten at {found[0]} (run resume to re-enable)"
     return True, "ok"
@@ -1556,7 +1575,7 @@ def main(argv=None) -> int:
 
     repo, token = os.environ.get("GITHUB_REPOSITORY"), os.environ.get("GITHUB_TOKEN")
     seen: dict = {}
-    control = (lambda: github_control(repo, token, memory=seen)) if repo and token else None
+    control = (lambda: github_control(repo, token, memory=seen, own=int(os.environ.get("GITHUB_RUN_NUMBER") or 0))) if repo and token else None
     bars = lambda s, start, end: live_bars(s, start, end, key, secret)
     run_id = os.environ.get("GITHUB_RUN_ID", "")
     earlier = (lambda day: run_journal.unresolved(repo, token, run_id, day)) if repo and token else None

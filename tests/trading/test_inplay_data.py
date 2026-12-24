@@ -118,7 +118,8 @@ class Count(unittest.TestCase):
                 if "corporate-actions" in url:
                     return {"corporate_actions": {}}
                 if u.path.endswith("/quotes"):
-                    return {"quotes": {"AAA": [{"t": q["start"], "bp": 98.9, "ap": 99.1, "bs": 1, "as": 1}]}}
+                    d = q["end"][:10]                         # two seconds old: one of a minute ago says nothing (note 131)
+                    return {"quotes": {"AAA": [{"t": D.rfc(d, D.seconds(d, [q["end"]])[0] - 2), "bp": 98.9, "ap": 99.1, "bs": 1, "as": 1}]}}
                 out = {}
                 if q["timeframe"] == "1Day":
                     out["AAA"] = [{"t": f"{d}T04:00:00Z", "o": 100, "h": 101, "l": 99, "c": 100, "v": 1e6} for d in days if q["start"] <= d <= q["end"]]

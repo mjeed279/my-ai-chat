@@ -31,6 +31,7 @@ from .paper import NY, AlpacaPaper
 GAP = timedelta(seconds=60)
 FLAT = timedelta(minutes=5)
 BRANCH = "paper-sessions"
+FIRST = "2026-12-23"              # the first kept session
 RUNNER, CLOSER = "paper-trading.yml", "paper-closer.yml"
 
 
@@ -184,25 +185,43 @@ def keep(repo: str, token: str, day: str, data: dict, folder: str = "sessions") 
         return "already kept, not replaced" if e.code == 422 and b"sha" in e.read() else f"refused ({e.code})"
 
 
+def waiting(broker: AlpacaPaper, now: datetime, done, back: int = 14) -> list[str]:
+    """The finished sessions of the last two weeks without a verdict. GitHub starts scheduled jobs
+    hours late or not at all: a job that asked only about "today" would lose the day after midnight."""
+    last = now.astimezone(NY).date()
+    rows = broker._call("GET", f"/v2/calendar?start={last - timedelta(days=back)}&end={last}", shape=(list, ()))
+    ends = {c["date"]: datetime.fromisoformat(f"{c['date']}T{c['close']}").replace(tzinfo=NY) for c in rows}
+    return sorted(d for d, end in ends.items() if d not in done and FIRST <= d and now >= end + timedelta(minutes=5))
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--day", default="")
+    ap.add_argument("--day", default="", help="one session; empty = every finished one without a verdict")
     ap.add_argument("--keep", action="store_true")
     a = ap.parse_args(argv)
     now = datetime.now(timezone.utc)
-    day = date.fromisoformat(a.day).isoformat() if a.day else now.astimezone(NY).date().isoformat()
     repo, token = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"]
-    h = hours(AlpacaPaper(os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", "")), day)
-    if h and now < h[1] + timedelta(minutes=5):
-        raise SystemExit("the session is not over")
-    runs = collect(repo, token, day, h) if h else []
-    v = judge(day, h, runs)
-    print(json.dumps(v, indent=1))
-    if a.keep and not v["no_session"]:
-        said = keep(repo, token, day, {"verdict": v, "logs": {f"{r['workflow']}:{r['id']}": r["events"] for r in runs}})
-        print(said)
-        return 0 if said in ("kept", "already kept, not replaced") else 1
-    return 0
+    broker = AlpacaPaper(os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", ""))
+    days, code = [date.fromisoformat(a.day).isoformat()] if a.day else waiting(broker, now, kept(repo, token, "sessions")), 0
+    if not days:
+        print("no finished session waits for a verdict")
+    for day in days:
+        try:
+            h = hours(broker, day)
+            if h and now < h[1] + timedelta(minutes=5):
+                raise RuntimeError("the session is not over")
+            runs = collect(repo, token, day, h) if h else []
+        except Exception as e:                       # one day that cannot be judged now does not hold up the others
+            print(f"{day}: not judged: {type(e).__name__}: {e}")
+            code = 1
+            continue
+        v = judge(day, h, runs)
+        print(json.dumps(v, indent=1))
+        if a.keep and not v["no_session"]:
+            said = keep(repo, token, day, {"verdict": v, "logs": {f"{r['workflow']}:{r['id']}": r["events"] for r in runs}})
+            print(said)
+            code |= said not in ("kept", "already kept, not replaced")
+    return code
 
 
 if __name__ == "__main__":

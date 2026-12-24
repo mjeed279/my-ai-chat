@@ -14,6 +14,11 @@ class Storm(unittest.TestCase):
             with self.subTest(seed):
                 self.assertEqual(flaws(seed)[0], [])
 
+    def test_the_runner_and_the_closer_in_the_same_storm(self):
+        for seed in range(24):
+            with self.subTest(seed):
+                self.assertEqual(flaws(seed, closer=True)[0], [])
+
     def test_a_failed_look_after_an_entry_is_repeated_in_seconds(self):
         looks, sent = [], []
 

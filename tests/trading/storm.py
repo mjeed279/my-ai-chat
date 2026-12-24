@@ -11,12 +11,16 @@ Whatever happens until 15:30, when the network heals, this must hold:
   - a session with more than five seconds without a stop is never reported as a success.
 """
 import argparse
+import heapq
+import json
 import random
+import threading
 from collections import Counter
 from datetime import timedelta
 
+from tests.trading.test_closer import beside
 from tests.trading.test_network_faults import FAULTS, Killed, boom, ours_working, session
-from tests.trading.test_paper import calls, history, utc
+from tests.trading.test_paper import Clock, FakeAlpaca, calls, history, utc
 from trading import exposure, run_journal
 
 HEAL = utc(15, 30)
@@ -33,15 +37,73 @@ def walk(rng):
     return lambda m: out[m]
 
 
-def storm(seed):
+class Shared(Clock):
+    """One clock for several processes. Each runs in its thread, one at a time: a sleep hands over to
+    whoever wakes first. So the order of everything follows from the seed alone."""
+
+    def __init__(self, start):
+        super().__init__(start)
+        self.cond, self.heap, self.turn, self.count, self.errors = threading.Condition(), [], None, 0, []
+
+    def sleep(self, s):
+        me = threading.get_ident()
+        with self.cond:
+            self.count += 1
+            heapq.heappush(self.heap, (self.t + timedelta(seconds=max(0.0, s)), self.count, me))
+            self._next()
+            self.cond.wait_for(lambda: self.turn == me)
+
+    def _next(self):
+        if self.heap:
+            t, _, self.turn = heapq.heappop(self.heap)
+            self.t = max(self.t, t)
+        else:
+            self.turn = None
+        self.cond.notify_all()
+
+    def together(self, *bodies):
+        ready = threading.Barrier(len(bodies) + 1)
+
+        def go(n, body):
+            me = threading.get_ident()
+            with self.cond:
+                heapq.heappush(self.heap, (self.t, n - len(bodies), me))
+            ready.wait()
+            with self.cond:
+                self.cond.wait_for(lambda: self.turn == me)
+            try:
+                body()
+            except BaseException as e:                            # noqa: BLE001 a process that died is a finding
+                self.errors.append(e)
+            finally:
+                with self.cond:
+                    self._next()
+        threads = [threading.Thread(target=go, args=x, daemon=True) for x in enumerate(bodies)]
+        for t in threads:
+            t.start()
+        ready.wait()
+        with self.cond:
+            self._next()
+        for t in threads:
+            t.join()
+        if self.errors:
+            raise self.errors[0]
+
+
+def storm(seed, closer=False):
+    """``closer``: the independent closer runs beside the runner, on its own connection, and the
+    runner may die for good. Every request then takes a moment, so the two meet inside each other's."""
     rng = random.Random(seed)
     data = history(walk(rng))
     p, names = rng.choice((0.002, .01, .05, .15, .4)), rng.sample(sorted(FAULTS), rng.choice((1, 3, len(FAULTS))))
     calm = [utc(9, 30) + timedelta(minutes=rng.uniform(0, 330)) for _ in range(2)]      # the storm blows between two moments
     lo, hi = (min(calm), max(calm)) if rng.random() < .5 else (utc(9, 0), HEAL)
     kills = sorted(utc(9, 40) + timedelta(minutes=rng.uniform(0, 330)) for _ in range(rng.choice((0, 0, 1, 3))))
+    n_kills = len(kills)
     kw = dict(partial=rng.choice((None, None, 3)), exit_delay=rng.choice((0, 0, 3, 25)), stop_leg=rng.random() > .1, price=rng.random() > .1)
-    old, clock, fake, runs, sides = [], None, None, [], []
+    old, clock, fake, runs, sides = [], Shared(utc(9, 31)) if closer else None, None, [], []
+    state = {"working": False, "watch": None}
+    lag = random.Random(seed + 1)
 
     def plan(i, method, path, at):
         if kills and at >= kills[0]:
@@ -51,7 +113,47 @@ def storm(seed):
         if lo <= at < min(hi, HEAL) and rng.random() < p:
             return FAULTS[rng.choice(names)], rng.choice(("before", "after"))
         return None
-    for _ in range(6):
+    def slow(wire):
+        def send(*a):
+            clock.sleep(lag.uniform(.02, .4))
+            try:
+                return wire(*a)
+            finally:
+                clock.sleep(lag.uniform(.02, .4))
+        return send
+
+    def watcher():
+        c, cr, wire = beside(fake, clock, alive, plan2)
+        cr.broker.http = slow(wire)
+        state["watch"] = c.run(max_minutes=400)
+        sides.extend(wire.signs)
+        state["closer"] = cr
+
+    def alive():
+        if clock.now() < HEAL and lag.random() < p:
+            raise RuntimeError("GitHub does not answer")
+        return state["working"]
+
+    def plan2(i, method, path, at):
+        if lo <= at < min(hi, HEAL) and lag.random() < p:
+            return FAULTS[lag.choice(names)], lag.choice(("before", "after"))
+        return None
+
+    def runner():
+        nonlocal fake
+        for n in range(6):
+            state["working"] = True
+            try:
+                if one(n):
+                    return
+            finally:
+                state["working"] = False
+            if closer and rng.random() < .3:
+                return                                            # nobody starts it again
+            clock.sleep(rng.choice((8, 40, 300)))
+
+    def one(n):
+        nonlocal fake, clock
         earlier = list(old)
         r, fake, wire, clock = session(plan, start=utc(9, 31), data=data, fake=fake, clock=clock, **({} if fake else kw))
         if not hasattr(fake, "held_at_entry"):
@@ -78,20 +180,31 @@ def storm(seed):
             lost.confirmed = frozenset(sure)
             return lost
         r.earlier_fn, r.earlier_read = unknown, False
+        if closer:
+            r.broker.http = slow(wire)
         runs.append(r)
         try:
             r.run(max_minutes=400)
-            sides += wire.signs
-            break
+            return True
         except Killed:
-            sides += wire.signs
             old.append(list(r.events))
-            clock.sleep(rng.choice((8, 40, 300)))
+            return False
+        finally:
+            sides.extend(wire.signs)
+    if closer:
+        fake = FakeAlpaca(clock, data, **kw)
+        clock.together(runner, watcher)
+        runs.append(state["closer"])
+        state["closer"].failed = state["closer"].failed or not state["watch"]
+        sides.sort(key=lambda x: x[0])
+    else:
+        runner()
+    fake.faults = {"rate": p, "kinds": names, "kills": n_kills, "exit_delay": kw["exit_delay"], "partial": kw["partial"]}
     return fake, runs, sides
 
 
-def flaws(seed):
-    b, runs, signs = storm(seed)
+def flaws(seed, closer=False):
+    b, runs, signs = storm(seed, closer)
     out, ids = [], [c[-1] for c in calls(b, "entry")]
     if len(ids) != len(set(ids)):
         out.append("an entry twice")
@@ -113,21 +226,28 @@ def flaws(seed):
     rep = exposure.report(b.orders_, "t", b.c.now(), (), ex)
     if rep["status"] != "ok" and not any(r.failed for r in runs):
         out.append(f"{rep['status']} and no red job: {rep.get('worst_no_stop_s', rep.get('error'))}")
+    b.facts = {"entries": len(ids), "exposure": rep["status"], "worst_no_stop_s": rep.get("worst_no_stop_s"), "red": any(r.failed for r in runs), "runs": len(runs)}
     return out, runs, b, rep["status"]
 
 
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--seeds", default="0:200")
-    a, z = map(int, ap.parse_args().seeds.split(":"))
+    ap.add_argument("--closer", action="store_true")
+    ap.add_argument("--out", help="one JSON line a session")
+    args = ap.parse_args()
+    a, z = map(int, args.seeds.split(":"))
     bad, n, seen = 0, 0, Counter()
     for s in range(a, z):
         try:
-            f, runs, b, st = flaws(s)
+            f, runs, b, st = flaws(s, args.closer)
         except Exception as e:                                    # the run itself died: the worst flaw
             f, b, st = [f"died: {type(e).__name__}: {e}"], None, "died"
         n += len(calls(b, "entry")) if b else 0
         seen[st] += 1
+        if args.out:
+            with open(args.out, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"seed": s, "closer": args.closer, "flaws": f, "faults": getattr(b, "faults", None), **(getattr(b, "facts", None) or {})}) + "\n")
         if f:
             bad += 1
             print(s, f, flush=True)

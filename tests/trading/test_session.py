@@ -179,6 +179,27 @@ class Collect(unittest.TestCase):
                 self.assertEqual(S.keep("o/r", "t", DAY, {}), want)
         self.assertTrue(all("sha" not in x and x["branch"] == "paper-sessions" for x in sent))
 
+    def test_a_job_that_starts_after_midnight_loses_no_day(self):
+        b = mock.Mock()
+        b._call.return_value = [{"date": d, "open": "09:30", "close": c} for d, c in (("2026-12-22", "16:00"), ("2026-12-23", "16:00"), ("2026-12-24", "13:00"), ("2026-12-28", "16:00"))]
+        at = lambda d, h, m: datetime(2026, 12, d, h, m, tzinfo=timezone.utc)  # noqa: E731
+        self.assertEqual(S.waiting(b, at(25, 6, 0), {"2026-12-23"}), ["2026-12-24"])          # 01:00 in New York, the day after
+        self.assertEqual(S.waiting(b, at(28, 21, 6), {"2026-12-23"}), ["2026-12-24", "2026-12-28"])
+        self.assertEqual(S.waiting(b, at(28, 21, 4), {"2026-12-23", "2026-12-24"}), [])       # not over yet
+
+    def test_one_day_that_cannot_be_judged_does_not_hold_up_the_next(self):
+        kept, days = [], ["2026-12-24", "2026-12-28"]
+
+        def collect(repo, token, day, h):
+            if day == days[0]:
+                raise RuntimeError("still in_progress")
+            return []
+        with mock.patch.object(S, "waiting", lambda *a: days), mock.patch.object(S, "kept", lambda *a: {}), mock.patch.object(S, "hours", lambda b, d: (OPEN - timedelta(days=9), CLOSE - timedelta(days=9))), \
+                mock.patch.object(S, "collect", collect), mock.patch.object(S, "keep", lambda r, t, d, x: (kept.append(d), "kept")[1]), mock.patch("builtins.print"), \
+                mock.patch.dict("os.environ", {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "ALPACA_PAPER_KEY_ID": "PK-test", "ALPACA_PAPER_SECRET": "s"}):
+            self.assertEqual(S.main(["--keep"]), 1)
+        self.assertEqual(kept, ["2026-12-28"])
+
     def test_kept_days_are_read_back(self):
         import base64
         blob = base64.b64encode(b'{"verdict": 1}').decode()

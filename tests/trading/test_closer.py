@@ -310,7 +310,8 @@ class Faults(unittest.TestCase):
         # GitHub says "in progress" in every line below: the heartbeat decides
         self.assertTrue(ask(beats=[(7, "alive", 100)], sure=True))
         self.assertTrue(ask(beats=[(7, "stuck", 500), (7, "alive", 100)], sure=True))
-        self.assertFalse(ask(beats=[(7, "alive", 900)]))              # hung, or its machine is gone
+        self.assertTrue(ask(beats=[(7, "alive", 900)]))               # GitHub may have refused the heartbeat; the stop still works
+        self.assertFalse(ask(beats=[(7, "alive", 1500)]))             # hung, or its machine is gone
         self.assertFalse(ask(beats=[(7, "alive", 400), (7, "stuck", 100)]))
         self.assertFalse(ask(beats=[(8, "alive", 100)], sure=True))   # another run's
         self.assertTrue(ask(started=100, sure=True))                  # it has only just begun

@@ -544,7 +544,7 @@ class Control(unittest.TestCase):
             def http(method, url, headers, body):
                 if "contents/trading/paper.json" in url:
                     return 200, {"enabled": enabled}
-                return 200, {"workflow_runs": [{**r, "run_number": n} for n, r in enumerate(runs, 1)][::-1]}
+                return 200, {"workflow_runs": [{"status": "completed", "conclusion": "success", **r, "run_number": n} for n, r in enumerate(runs, 1)][::-1]}
             return http
         f = {"display_title": "flatten", "created_at": "2026-01-20T15:00:00Z"}
         res = {"display_title": "resume", "created_at": "2026-01-20T16:00:00Z"}
@@ -564,7 +564,8 @@ class Control(unittest.TestCase):
                 return 200, {"enabled": True}
             page, size = int(url.split("&page=")[1]), int(url.split("per_page=")[1].split("&")[0])
             asked.append(page)
-            rows = [{"display_title": t, "run_number": n, "created_at": f"run {n}"} for n, t in enumerate(titles, 1) if n not in gone][::-1]
+            rows = [{"display_title": t.split(":")[0], "run_number": n, "created_at": f"run {n}", "status": "in_progress" if t.endswith(":going") else "completed",
+                     "conclusion": None if t.endswith(":going") else (t.split(":") + ["success"])[1]} for n, t in enumerate(titles, 1) if n not in gone][::-1]
             return 200, {"workflow_runs": rows[(page - 1) * size:page * size]}
         return http, asked
 
@@ -585,6 +586,29 @@ class Control(unittest.TestCase):
         titles += ["flatten", *["run"] * 250]
         self.assertFalse(github_control("o/r", "t", http=http, memory=memory)[0])
         self.assertFalse(github_control("o/r", "t", http=http)[0])
+
+    def test_only_a_finished_green_resume_allows_entries_again(self):
+        for bad in ("resume:failure", "resume:cancelled", "resume:timed_out", "resume:going"):
+            with self.subTest(bad):
+                http, _ = self.listing(["run", "flatten", "run", bad, "run"])
+                self.assertFalse(github_control("o/r", "t", http=http)[0])
+                self.assertFalse(github_control("o/r", "t", http=self.listing(["resume", "flatten", bad])[0])[0])
+        for odd in ("flatten:failure", "flatten:cancelled", "flatten:going"):      # the order to stop stands, however it ended
+            self.assertFalse(github_control("o/r", "t", http=self.listing(["resume", odd, "run"])[0])[0])
+        titles, memory = ["flatten", "resume:going", "run"], {}
+        http, _ = self.listing(titles)
+        for _ in range(3):
+            self.assertFalse(github_control("o/r", "t", http=http, memory=memory)[0])
+        titles[1:] = ["resume", "run", "run"]                    # it turned green while others started
+        self.assertTrue(github_control("o/r", "t", http=http, memory=memory)[0])
+        titles.append("flatten")
+        self.assertFalse(github_control("o/r", "t", http=http, memory=memory)[0])
+
+    def test_an_old_flatten_started_again_is_not_a_new_order(self):
+        """Known limit, written in the workflow: a second attempt keeps its number."""
+        rows = [{"display_title": t, "run_number": n, "created_at": f"run {n}", "status": "completed", "conclusion": "success", "run_attempt": 2 if t == "flatten" else 1}
+                for n, t in ((3, "run"), (2, "resume"), (1, "flatten"))]
+        self.assertTrue(github_control("o/r", "t", http=lambda m, u, h, b: (200, {"enabled": True}) if "contents" in u else (200, {"workflow_runs": rows}))[0])
 
     def test_a_deleted_record_is_not_no_stop(self):
         """Any number missing above the newest flatten or resume may have been a flatten."""

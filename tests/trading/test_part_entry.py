@@ -60,6 +60,36 @@ class PartEntry(unittest.TestCase):
                         rep = measured(r, b)
                         self.assertTrue(rep["status"] == "ok" or r.failed, rep)
 
+    def test_the_causes_found_case_by_case(self):
+        """24 stress sessions of 2026-12-24 were over 5 s at the entry. What could be removed stays removed. The broker
+        takes 0.4 s a request, and one answer after the entry goes wrong."""
+        def once(method, part, fault, when):
+            done = []
+            return lambda i, m, p, at: (FAULTS[fault], when) if box and m == method and part in p and not done.append(1) and len(done) == 1 else None
+        for name, plan in (("the cancel never arrived, but something said 200", ("DELETE", "/orders/id", "empty", "before")),
+                           ("the cancel of the sleeping stop likewise", ("DELETE", "/orders/leg", "empty", "before")),
+                           ("the position came as nonsense", ("GET", "/positions/", "wrong_shape", "after")),
+                           ("the first look failed", ("GET", "/orders/id", "timeout", "after"))):
+            with self.subTest(name):
+                box = []
+                r, b, w, clock = session(once(*plan), path=hold, partial=20)
+                send = b.submit_entry
+                b.submit_entry = lambda *a: (box.append(1), send(*a))[1]
+                slow(r, w, clock, .4)
+                r.broker.slow = lambda: None        # the live run refuses to enter with so slow a broker; what follows an entry is tested here
+                r.run(max_minutes=20)
+                self.assertLess(measured(r, b)["positions"][0]["entry_no_stop_s"], 5)
+                self.assertEqual(b.held_for_stops("sell"), 20)
+                self.assertEqual(len(calls(b, "stop")), 1)
+
+    def test_no_wait_for_the_rest_when_the_broker_is_slow(self):
+        for lag in (.42, .55, .6):                              # without any fault three of the 24 were over
+            r, b, w, clock = session(path=hold, partial=20)
+            slow(r, w, clock, lag)
+            r.broker.slow = lambda: None        # the live run refuses to enter with so slow a broker; what follows an entry is tested here
+            r.run(max_minutes=20)
+            self.assertLess(measured(r, b)["positions"][0]["entry_no_stop_s"], 5, lag)
+
     def test_a_refused_stop_goes_the_old_way(self):
         r, b, w, _ = session(path=hold, partial=20, stop_fail=True)
         r.run(max_minutes=20)

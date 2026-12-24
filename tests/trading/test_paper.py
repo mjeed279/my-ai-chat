@@ -555,6 +555,28 @@ class Control(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             github_control("o/r", "t", http=lambda *a: (403, {}))
 
+    def test_an_emergency_stop_is_never_buried_under_later_runs(self):
+        """A flatten, then 130 ordinary manual runs: it still holds, and later looks stay cheap."""
+        day = lambda n: f"2026-{1 + n // 28:02d}-{1 + n % 28:02d}T15:00:00Z"  # noqa: E731
+        rows = [{"display_title": "resume", "created_at": day(0)}, {"display_title": "flatten", "created_at": day(1)}, *({"display_title": "run", "created_at": day(2 + n)} for n in range(130))][::-1]
+        asked = []
+
+        def http(method, url, headers, body):
+            if "contents" in url:
+                return 200, {"enabled": True}
+            page, size = int(url.split("&page=")[1]), int(url.split("per_page=")[1].split("&")[0])
+            asked.append(page)
+            return 200, {"workflow_runs": rows[(page - 1) * size:page * size]}
+        memory = {}
+        self.assertFalse(github_control("o/r", "t", http=http, memory=memory)[0])
+        self.assertFalse(github_control("o/r", "t", http=http, memory=memory)[0])
+        self.assertEqual(asked, [1, 2, 1])
+        rows.insert(0, {"display_title": "resume", "created_at": day(140)})
+        self.assertTrue(github_control("o/r", "t", http=http, memory=memory)[0])
+        rows[:] = [{"display_title": "run", "created_at": day(3)}] * 1100
+        with self.assertRaises(RuntimeError):                   # not known is not "no stop"
+            github_control("o/r", "t", http=http)
+
 
 class Races(unittest.TestCase):
     """Two processes (the session and a manual flatten run) on one account, interleaved

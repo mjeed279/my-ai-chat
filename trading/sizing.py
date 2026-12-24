@@ -61,6 +61,10 @@ class Book:
             if dist <= 0:
                 continue
             q = min(math.floor(eq * self.lim.risk_per_trade * k / dist), math.floor(eq * BASE * k / px0))
+            full = c.market_fill(s, bars[e].open, ref, q)               # like the engine: size again at the price that size pays
+            if (full - stop) * s <= 0:
+                continue
+            q = min(q, math.floor(eq * self.lim.risk_per_trade * k / ((full - stop) * s)), math.floor(eq * BASE * k / full))
             if self.margin and q * px0 * MAINT[s] > eq:
                 q = math.floor(eq / MAINT[s] / px0)
                 out["capped"] += 1

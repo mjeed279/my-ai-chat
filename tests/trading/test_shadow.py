@@ -99,5 +99,19 @@ class Shadow(unittest.TestCase):
                          (paper["symbol"], paper["strategy"], paper["allow_short"], paper["client_prefix"], paper["equity_cap"], paper["start_date"]))
 
 
+
+class PassedOn(unittest.TestCase):
+    def test_the_recorder_tells_its_strategy_what_filled(self):
+        """Otherwise the opening range enters a second time after it was stopped out in the minute of its entry."""
+        from datetime import date
+
+        from trading.shadow import Recorder
+        from trading.strategy import OpeningRangeBreakout
+        inner = OpeningRangeBreakout()
+        inner.on_day(date(2026, 1, 2))
+        Recorder(inner, date(2026, 1, 1)).on_fill(type("S", (), {"symbol": "QQQ"})(), 5)
+        self.assertIn("QQQ", inner.done)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -53,6 +53,9 @@ class Recorder(Strategy):
     def on_day(self, day):
         self.inner.on_day(day)
 
+    def on_fill(self, signal, qty):
+        self.inner.on_fill(signal, qty)
+
     def on_bar(self, bar, position):
         out = []
         for s in self.inner.on_bar(bar, position) or []:

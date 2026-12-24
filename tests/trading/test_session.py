@@ -179,6 +179,19 @@ class Collect(unittest.TestCase):
                 self.assertEqual(S.keep("o/r", "t", DAY, {}), want)
         self.assertTrue(all("sha" not in x and x["branch"] == "paper-sessions" for x in sent))
 
+    def test_kept_days_are_read_back(self):
+        import base64
+        blob = base64.b64encode(b'{"verdict": 1}').decode()
+
+        def get(url, token):
+            if "/git/blobs/" in url:
+                return json.dumps({"content": blob}).encode()
+            return json.dumps([{"name": "2026-12-24.json", "sha": "s"}] if "/sessions?" in url else [{"name": "sessions"}, {"name": "README.md"}]).encode()
+        self.assertEqual(S.kept("o/r", "t", "sessions", get), {"2026-12-24": {"verdict": 1}})
+        self.assertEqual(S.kept("o/r", "t", "matching", get), {})
+        with self.assertRaises(RuntimeError):
+            S.kept("o/r", "t", "sessions", lambda u, t: json.dumps([{"name": "sessions"}] if u.endswith("contents?ref=paper-sessions") else [{"name": "x", "sha": "s"}] * 1000).encode())
+
     def test_the_calendar_gives_the_early_close(self):
         b = mock.Mock()
         b._call.return_value = [{"date": "2026-12-24", "open": "09:30", "close": "13:00"}]

@@ -156,11 +156,27 @@ def hours(broker: AlpacaPaper, day: str) -> tuple[datetime, datetime] | None:
     return tuple(datetime.fromisoformat(f"{day}T{rows[0][k]}").replace(tzinfo=NY).astimezone(timezone.utc) for k in ("open", "close"))
 
 
-def keep(repo: str, token: str, day: str, data: dict) -> str:
+def kept(repo: str, token: str, folder: str, get=run_journal._get) -> dict[str, dict]:
+    """{day: file} of one folder of the branch. A folder that does not exist yet is empty."""
+    base = f"{run_journal.API}/repos/{repo}/contents"
+    root = json.loads(get(f"{base}?ref={BRANCH}", token))
+    if folder not in {x["name"] for x in root}:
+        return {}
+    rows = json.loads(get(f"{base}/{folder}?ref={BRANCH}", token))
+    if len(rows) >= 1000:
+        raise RuntimeError("the list of kept days may be cut")
+    out = {}
+    for x in rows:
+        blob = json.loads(get(f"{run_journal.API}/repos/{repo}/git/blobs/{x['sha']}", token))
+        out[x["name"].removesuffix(".json")] = json.loads(base64.b64decode(blob["content"]))
+    return out
+
+
+def keep(repo: str, token: str, day: str, data: dict, folder: str = "sessions") -> str:
     """Creates the day's file. GitHub refuses to replace one when its hash is not given."""
-    q = urllib.request.Request(f"{run_journal.API}/repos/{repo}/contents/sessions/{day}.json", method="PUT", headers={
+    q = urllib.request.Request(f"{run_journal.API}/repos/{repo}/contents/{folder}/{day}.json", method="PUT", headers={
         "Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
-        data=json.dumps({"message": f"Paper session {day}", "branch": BRANCH, "content": base64.b64encode(json.dumps(data, indent=1).encode()).decode()}).encode())
+        data=json.dumps({"message": f"{folder}: {day}", "branch": BRANCH, "content": base64.b64encode(json.dumps(data, indent=1).encode()).decode()}).encode())
     try:
         with urllib.request.urlopen(q, timeout=30) as r:
             return "kept" if r.status == 201 else f"unexpected answer {r.status}"

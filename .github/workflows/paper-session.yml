@@ -1,7 +1,8 @@
 name: Paper session verdict
 # E4: after the close, does the session count towards approval? Reads the logs of the runner and
 # the closer (trading/session.py) and keeps the verdict and the logs in the branch paper-sessions.
-# It sends no order and the runner does not depend on it.
+# Then trading/matching.py compares each kept session with the broker's executions, in a file of its
+# own: a session counts only when both say so. It sends no order and the runner does not depend on it.
 on:
   schedule:
     - cron: '37 21 * * 1-5'
@@ -38,3 +39,8 @@ jobs:
           set -o pipefail
           python -m trading.session --day "$DAY" --keep | tee verdict.txt
           { echo '```'; cat verdict.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Match every kept session with the broker's executions
+        run: |
+          set -o pipefail
+          python -m trading.matching --keep | tee matching.txt
+          { echo '```'; cat matching.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"

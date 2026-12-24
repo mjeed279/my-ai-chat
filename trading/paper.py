@@ -578,7 +578,7 @@ class Runner:
         self._replay: Replay | None = None
         self._flattening = False
         self.warmed = False                    # risk needs the replayed bars; protection does not
-        self.exposed = False                   # our position may be without a stop right now
+        self.exposed = True                    # our position may be without a stop right now; unknown until the first look
         self.close_utc: datetime | None = None
         self.orders_seen: list[dict] | None = None     # the last order history read
         self._executions: tuple | None = None
@@ -1189,6 +1189,7 @@ class Runner:
         self.stop_hint = sig.stop
         cid = f"{self.prefix}-e-{bar.ts:%Y%m%d%H%M}{'L' if sig.side > 0 else 'S'}"
         self.log("entry_sending", order=cid)  # before the request: a run that dies here leaves a trace
+        self.exposed = True                   # until a look at the broker has shown the stop: a failed look is repeated in 5 s
         try:
             if self.exit_mode == "replace":
                 far = round(bar.close * (1 + FAR_TARGET * sig.side), 2)

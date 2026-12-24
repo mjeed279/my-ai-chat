@@ -236,7 +236,8 @@ def flaws(seed, closer=False, mode=None):
     rep = exposure.report(rows, "t", b.c.now(), (), ex)
     if rep["status"] != "ok" and not any(r.failed for r in runs):
         out.append(f"{rep['status']} and no red job: {rep.get('worst_no_stop_s', rep.get('error'))}")
-    b.facts = {"entries": len(ids), "exposure": rep["status"], "worst_no_stop_s": rep.get("worst_no_stop_s"), "red": any(r.failed for r in runs), "runs": len(runs)}
+    b.facts = {"entries": len(ids), "exposure": rep["status"], "worst_no_stop_s": rep.get("worst_no_stop_s"), "red": any(r.failed for r in runs), "runs": len(runs),
+               **({"moves": sum(c[0] == "move" for c in b.log), "near": sum(e["kind"] == "exit_near_stop" for r in runs for e in r.events)} if mode else {})}
     return out, runs, b, rep["status"]
 
 

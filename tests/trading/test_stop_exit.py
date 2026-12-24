@@ -119,10 +119,10 @@ class Moving(unittest.TestCase):
         # ``over``: working stops and exits together never exceeded the position, at any request.
         for rest in (None, "at_cancel", 0.3, 2, 9, 11, 15):
             for when in (None, "before", "after"):
-                for delay in (0, 2):
-                    with self.subTest(rest=rest, when=when, delay=delay):
+                for delay, family in ((0, False), (2, False), (0, True)):
+                    with self.subTest(rest=rest, when=when, delay=delay, family=family):
                         done = []
-                        r, b, w, _ = moving(lost(when) if when else None, partial=20, rest=rest, exit_delay=delay)
+                        r, b, w, _ = moving(lost(when) if when else None, partial=20, rest=rest, exit_delay=delay, family=family)
                         r.run(max_minutes=80)
                         self.assertIsNone(b.position("QQQ"))
                         self.assertGreaterEqual(min(q for _, q in w.signs), 0)

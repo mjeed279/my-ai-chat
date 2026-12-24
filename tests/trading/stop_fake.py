@@ -17,11 +17,13 @@ class StopAlpaca(FakeAlpaca):
     and the new one is for the rest), "loose" (in part, and the new one is wrongly for everything).
     ``rest``: with ``partial``, "at_cancel": the rest of the entry fills in the moment its cancel arrives; a number: the cancel stays
     pending and the rest fills that many seconds later all the same, and the entry's own stop begins to work.
+    ``family``: True when a cancelled entry takes its waiting stop with it. Not seen on Alpaca yet, so the
+    default is the slower case: that stop has to be cancelled too.
     ``above``: False refuses a stop on the far side of the price, as a live exchange might."""
 
-    def __init__(self, *a, parts=False, halts=(), race=None, above=True, rest=None, **kw):
+    def __init__(self, *a, parts=False, halts=(), race=None, above=True, rest=None, family=False, **kw):
         super().__init__(*a, **kw)
-        self.parts, self.halts, self.race, self.above, self.gone, self.rest = parts, halts, race, above, [], rest
+        self.parts, self.halts, self.race, self.above, self.gone, self.rest, self.family = parts, halts, race, above, [], rest, family
 
     def _all(self):
         yield from super()._all()
@@ -49,7 +51,7 @@ class StopAlpaca(FakeAlpaca):
             self.log.append(("cancel", o["client_order_id"]))
             return
         super().cancel(oid)
-        for x in (o.get("legs") or []) if o["status"] == "canceled" else ():
+        for x in (o.get("legs") or []) if self.family and o["status"] == "canceled" else ():
             if x["status"] in LIVE:                            # a parent that is cancelled takes its waiting leg with it
                 x["status"], x["canceled_at"], x["updated_at"] = "canceled", iso(self.c.now()), iso(self.c.now())
         if o["status"] == "canceled":

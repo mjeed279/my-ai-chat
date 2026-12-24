@@ -51,7 +51,8 @@ FROZEN = ("trading/inplay.py", "trading/inplay_data.py", "trading/inplay_run.py"
           "trading/guard.py", "trading/requirements-ml.txt", "trading/prereg/stocks-in-play.json", "trading/prereg/fees.json", "trading/prereg/stocks-in-play.delay.json",
           "trading/prereg/unnamed.json", "trading/prereg/halts.json", "trading/halts.py", "trading/gate.py", "trading/evidence.py", "trading/confirm.py", "trading/metrics.py", "trading/research.py",
           "trading/sizing.py", "trading/prereg/nyse-2016-2026.json", "trading/__init__.py", "trading/strategies/__init__.py", "trading/strategies/noise.py", "trading/backtest.py", "trading/costs.py", "trading/data.py",
-          "trading/fills.py", "trading/models.py", "trading/paper.py", "trading/risk.py", "trading/strategy.py", "trading/prereg/stocks-in-play.env.json", ".github/workflows/batch2.yml")
+          "trading/fills.py", "trading/models.py", "trading/paper.py", "trading/risk.py", "trading/strategy.py", "trading/prereg/stocks-in-play.env.json", ".github/workflows/batch2.yml",
+          "trading/atomic.py", "trading/exposure.py", "trading/hours.py", "trading/live_guard.py", "trading/public.py", "trading/pulse.py", "trading/run_journal.py", "trading/sealed.py")
 EQUITY = 100_000.0
 SENT_B = I.WINDOW + 5.0            # IEX bars of 21 stocks had arrived 3.0 s after the window on 2026-12-22
 BAR_B = 3.0

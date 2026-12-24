@@ -1,0 +1,180 @@
+{
+ "what": "Seeds of tests/trading/storm.py (--closer) whose partly filled entry was over 5 s without a stop, exit_mode cancel. Kept, not excused: each is a breach and disqualifies its session.",
+ "rows": [
+  {
+   "seed": 11,
+   "fault_rate": 0.4,
+   "kills": 0,
+   "entry_s_141": 5.452,
+   "entry_s_142": 5.623
+  },
+  {
+   "seed": 13,
+   "fault_rate": 0.15,
+   "kills": 3,
+   "entry_s_141": 14.473,
+   "entry_s_142": 14.845
+  },
+  {
+   "seed": 16,
+   "fault_rate": 0.05,
+   "kills": 1,
+   "entry_s_141": 4.957,
+   "entry_s_142": 5.039
+  },
+  {
+   "seed": 26,
+   "fault_rate": 0.002,
+   "kills": 1,
+   "entry_s_141": 4.567,
+   "entry_s_142": 5.051
+  },
+  {
+   "seed": 28,
+   "fault_rate": 0.15,
+   "kills": 1,
+   "entry_s_141": 4.709,
+   "entry_s_142": 5.376
+  },
+  {
+   "seed": 33,
+   "fault_rate": 0.15,
+   "kills": 1,
+   "entry_s_141": 4.167,
+   "entry_s_142": 5.608
+  },
+  {
+   "seed": 64,
+   "fault_rate": 0.002,
+   "kills": 0,
+   "entry_s_141": 3.252,
+   "entry_s_142": 5.027
+  },
+  {
+   "seed": 100,
+   "fault_rate": 0.01,
+   "kills": 3,
+   "entry_s_141": 15.132,
+   "entry_s_142": 4.222
+  },
+  {
+   "seed": 102,
+   "fault_rate": 0.4,
+   "kills": 3,
+   "entry_s_141": 5.836,
+   "entry_s_142": 5.142
+  },
+  {
+   "seed": 111,
+   "fault_rate": 0.4,
+   "kills": 3,
+   "entry_s_141": 5.199,
+   "entry_s_142": 8.075
+  },
+  {
+   "seed": 123,
+   "fault_rate": 0.15,
+   "kills": 1,
+   "entry_s_141": 6.479,
+   "entry_s_142": 5.009
+  },
+  {
+   "seed": 130,
+   "fault_rate": 0.05,
+   "kills": 3,
+   "entry_s_141": 5.351,
+   "entry_s_142": 4.669
+  },
+  {
+   "seed": 201,
+   "fault_rate": 0.002,
+   "kills": 0,
+   "entry_s_141": 5.159,
+   "entry_s_142": 4.097
+  },
+  {
+   "seed": 208,
+   "fault_rate": 0.4,
+   "kills": 0,
+   "entry_s_141": 9.077,
+   "entry_s_142": 12.519
+  },
+  {
+   "seed": 217,
+   "fault_rate": 0.4,
+   "kills": 0,
+   "entry_s_141": 5.9,
+   "entry_s_142": 5.9
+  },
+  {
+   "seed": 240,
+   "fault_rate": 0.4,
+   "kills": 0,
+   "entry_s_141": 6.336,
+   "entry_s_142": 6.923
+  },
+  {
+   "seed": 241,
+   "fault_rate": 0.4,
+   "kills": 0,
+   "entry_s_141": 5.646,
+   "entry_s_142": 6.51
+  },
+  {
+   "seed": 255,
+   "fault_rate": 0.15,
+   "kills": 0,
+   "entry_s_141": 5.034,
+   "entry_s_142": 5.081
+  },
+  {
+   "seed": 259,
+   "fault_rate": 0.15,
+   "kills": 3,
+   "entry_s_141": 5.247,
+   "entry_s_142": 5.681
+  },
+  {
+   "seed": 279,
+   "fault_rate": 0.05,
+   "kills": 3,
+   "entry_s_141": 4.662,
+   "entry_s_142": 5.418
+  },
+  {
+   "seed": 295,
+   "fault_rate": 0.05,
+   "kills": 0,
+   "entry_s_141": 4.752,
+   "entry_s_142": 5.473
+  },
+  {
+   "seed": 300,
+   "fault_rate": 0.4,
+   "kills": 0,
+   "entry_s_141": 5.508,
+   "entry_s_142": 6.548
+  },
+  {
+   "seed": 316,
+   "fault_rate": 0.4,
+   "kills": 0,
+   "entry_s_141": 5.803,
+   "entry_s_142": 7.041
+  },
+  {
+   "seed": 319,
+   "fault_rate": 0.15,
+   "kills": 0,
+   "entry_s_141": 3.139,
+   "entry_s_142": 5.67
+  },
+  {
+   "seed": 322,
+   "fault_rate": 0.15,
+   "kills": 0,
+   "entry_s_141": 4.897,
+   "entry_s_142": 5.204
+  }
+ ]
+}

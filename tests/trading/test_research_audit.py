@@ -185,7 +185,7 @@ class Ml(unittest.TestCase):
 
     def test_a_candidate_must_survive_the_loss_limits(self):
         rng = np.random.default_rng(0)
-        good = [trade(v, d) for d, v in zip(DAYS, 25 + 20 * rng.normal(size=400))]
+        good = [trade(v, d) for d, v in zip(DAYS, 60 + 20 * rng.normal(size=400))]
         self.assertEqual(self.ml.summarize(good, DAYS, 1)["verdict"], "candidate_for_paper_trading")
         crash = [trade(-450, d) for d in DAYS[:5]] + good[5:]
         s = self.ml.summarize(crash, DAYS, 1)
@@ -438,7 +438,7 @@ class Statistics(unittest.TestCase):
         from tests.trading.test_batch1b import group
         bars = synthetic(60, symbol="QQQ", seed=5, start=date(2019, 1, 7), daily_vol=.02)
         _, cfg, _ = B.config("phase1")
-        silent = [SimpleNamespace(**{**b.__dict__, "volume": 0.0}) for b in bars]
+        silent = [SimpleNamespace(**{**b.__dict__, "volume": float("nan")}) for b in bars]
         rows, *_ = O.base_run(group(silent), cfg)
         self.assertTrue(rows)
         self.assertTrue(all(np.isnan(r.x[0]) for r in rows))

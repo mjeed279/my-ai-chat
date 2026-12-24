@@ -234,8 +234,7 @@ def baseline(path=BASELINE) -> dict:
 
 
 def check(path, budget, seed, jobs, known, target=None, out=print) -> dict:
-    only, names = target or TARGETS[path]
-    names = [n if n.startswith("tests.") or "." not in n and not n.startswith("test_") else T + n for n in names]
+    only, names = target or (TARGETS[path][0], [T + n for n in TARGETS[path][1]])
     start = time.monotonic()
     with open(path, encoding="utf-8") as f:
         src = f.read()

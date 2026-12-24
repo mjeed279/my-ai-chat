@@ -116,8 +116,17 @@ class Lists(unittest.TestCase):
         self.assertEqual(both.read(), {CID})
         self.assertEqual(GitHub({2: [SENT, line("order_resolved", 9, order=CID, outcome="found")]}, attempts={2: 2}).read(), set())      # in their order
         self.assertEqual(GitHub({1: [SENT], 2: [READ, READ]}, attempts={2: 2}).read(), {CID})
+        ran = lambda n: {"run_attempt": n, "runner_id": 1, "steps": [{"name": "Run the paper session", "conclusion": "success"}]}
+        idle = {"run_attempt": 2, "runner_id": 0, "steps": []}
         with self.assertRaises(J.Broken):
-            GitHub({1: [READ], 2: [READ]}, attempts={2: 2}).read()                 # the log of the first attempt is hidden
+            GitHub({1: [READ], 2: [READ]}, attempts={2: 2}, jobs=[ran(1), ran(2)]).read()      # the log of the first attempt is hidden
+        with self.assertRaises(J.Broken):
+            GitHub({1: [READ], 2: []}, attempts={2: 2}, jobs=[ran(1), idle]).read()            # it worked, the second attempt only waited
+        self.assertEqual(GitHub({1: [READ], 2: [READ]}, attempts={2: 2}, jobs=[{**idle, "run_attempt": 1}, ran(2)]).read(), set())
+
+    def test_a_run_that_was_started_again_trusts_nothing(self):
+        with self.assertRaises(J.Broken):
+            J.unresolved("o/r", "t", "9", DAY, GitHub({1: [READ]}), attempt=2)
 
 
 if __name__ == "__main__":

@@ -46,7 +46,7 @@ import numpy as np
 import pandas as pd
 
 from .costs import DYNAMIC, CostModel
-from .data import DataError
+from .data import DataError, known_file
 from .horizon import FIXED, calibrated
 from .hours import close_time
 from .metrics import TRADING_DAYS, deflated_sharpe, probabilistic_sharpe
@@ -64,6 +64,7 @@ FEATURES = ["ret_1", "ret_5", "ret_15", "ret_30", "ret_60", "ret_open", "gap", "
 def load(path: str, symbol: str) -> pd.DataFrame:
     """The session's bars. Refuses what trading/data.py refuses: a file out of order or with two
     bars for one minute is a broken download, and sorting it would hide that."""
+    known_file(path)
     df = pd.read_csv(path, parse_dates=["timestamp"]).rename(columns={"timestamp": "ts"})
     ts = df["ts"]
     if df.empty:

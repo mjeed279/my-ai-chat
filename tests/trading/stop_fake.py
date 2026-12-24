@@ -19,15 +19,21 @@ class StopAlpaca(FakeAlpaca):
     pending and the rest fills that many seconds later all the same, and the entry's own stop begins to work.
     ``family``: True when a cancelled entry takes its waiting stop with it. Not seen on Alpaca yet, so the
     default is the slower case: that stop has to be cancelled too.
+    ``near``: the position's price is always 0.03% from its stop, so no exit may move that stop.
     ``above``: False refuses a stop on the far side of the price, as a live exchange might."""
 
-    def __init__(self, *a, parts=False, halts=(), race=None, above=True, rest=None, family=False, **kw):
+    def __init__(self, *a, parts=False, halts=(), race=None, above=True, rest=None, family=False, near=False, **kw):
         super().__init__(*a, **kw)
-        self.parts, self.halts, self.race, self.above, self.gone, self.rest, self.family = parts, halts, race, above, [], rest, family
+        self.parts, self.halts, self.race, self.above, self.gone, self.rest, self.family, self.near = parts, halts, race, above, [], rest, family, near
 
     def _all(self):
         yield from super()._all()
         yield from getattr(self, "gone", ())
+
+    def position(self, symbol):
+        p = super().position(symbol)
+        st = next((o for o in self._all() if o["type"] == "stop" and o["status"] in LIVE and not o.get("_moved")), None) if p and self.near else None
+        return {**p, "current_price": f"{float(st['stop_price']) * (1 + (.0003 if int(p['qty']) > 0 else -.0003)):.4f}"} if st else p
 
     def _add(self, o, parent=None):
         o = super()._add(o, parent)

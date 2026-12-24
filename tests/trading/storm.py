@@ -91,7 +91,7 @@ class Shared(Clock):
             raise self.errors[0]
 
 
-def storm(seed, closer=False, mode=None):
+def storm(seed, closer=False, mode=None, near=False, family=False):
     """``closer``: the independent closer runs beside the runner, on its own connection, and the
     runner may die for good. ``mode``: the exit to use, "cancel" or "stop", both on the same broker
     that can move stops, with the same faults at the same moments of the seed. Every request then takes a moment, so the two meet inside each other's."""
@@ -103,6 +103,8 @@ def storm(seed, closer=False, mode=None):
     kills = sorted(utc(9, 40) + timedelta(minutes=rng.uniform(0, 330)) for _ in range(rng.choice((0, 0, 1, 3))))
     n_kills = len(kills)
     kw = dict(partial=rng.choice((None, None, 3)), exit_delay=rng.choice((0, 0, 3, 25)), stop_leg=rng.random() > .1, price=rng.random() > .1)
+    if mode:
+        kw.update(near=near, family=family)
     old, clock, fake, runs, sides = [], Shared(utc(9, 31)) if closer else None, None, [], []
     state = {"working": False, "watch": None}
     lag = random.Random(seed + 1)
@@ -212,8 +214,8 @@ def storm(seed, closer=False, mode=None):
     return fake, runs, sides
 
 
-def flaws(seed, closer=False, mode=None):
-    b, runs, signs = storm(seed, closer, mode)
+def flaws(seed, closer=False, mode=None, **more):
+    b, runs, signs = storm(seed, closer, mode, **more)
     out, ids = [], [c[-1] for c in calls(b, "entry")]
     if len(ids) != len(set(ids)):
         out.append("an entry twice")
@@ -236,8 +238,9 @@ def flaws(seed, closer=False, mode=None):
     rep = exposure.report(rows, "t", b.c.now(), (), ex)
     if rep["status"] != "ok" and not any(r.failed for r in runs):
         out.append(f"{rep['status']} and no red job: {rep.get('worst_no_stop_s', rep.get('error'))}")
-    b.facts = {"entries": len(ids), "exposure": rep["status"], "worst_no_stop_s": rep.get("worst_no_stop_s"), "red": any(r.failed for r in runs), "runs": len(runs),
-               **({"moves": sum(c[0] == "move" for c in b.log), "near": sum(e["kind"] == "exit_near_stop" for r in runs for e in r.events)} if mode else {})}
+    longest = lambda k: max((x[f"{k}_no_stop_s"] for x in rep["positions"]), default=0.0)  # noqa: E731
+    b.facts = {**{k: longest(k) for k in ("entry", "exit", "other")}, "entries": len(ids), "exposure": rep["status"], "worst_no_stop_s": rep.get("worst_no_stop_s"), "red": any(r.failed for r in runs), "runs": len(runs),
+               **({"n_moves": sum(c[0] == "move" for c in b.log), "n_near": sum(e["kind"] == "exit_near_stop" for r in runs for e in r.events)} if mode else {})}
     return out, runs, b, rep["status"]
 
 
@@ -246,20 +249,22 @@ if __name__ == "__main__":
     ap.add_argument("--seeds", default="0:200")
     ap.add_argument("--closer", action="store_true")
     ap.add_argument("--mode", choices=["cancel", "stop"])
+    ap.add_argument("--near", action="store_true", help="every exit meets the price 0.03%% from the stop")
+    ap.add_argument("--family", action="store_true", help="the kinder broker: a cancelled entry takes its waiting stop along")
     ap.add_argument("--out", help="one JSON line a session")
     args = ap.parse_args()
     a, z = map(int, args.seeds.split(":"))
     bad, n, seen = 0, 0, Counter()
     for s in range(a, z):
         try:
-            f, runs, b, st = flaws(s, args.closer, args.mode)
+            f, runs, b, st = flaws(s, args.closer, args.mode, **({"near": args.near, "family": args.family} if args.mode else {}))
         except Exception as e:                                    # the run itself died: the worst flaw
             f, b, st = [f"died: {type(e).__name__}: {e}"], None, "died"
         n += len(calls(b, "entry")) if b else 0
         seen[st] += 1
         if args.out:
             with open(args.out, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps({"seed": s, "closer": args.closer, "mode": args.mode, "flaws": f, "faults": getattr(b, "faults", None), **(getattr(b, "facts", None) or {})}) + "\n")
+                fh.write(json.dumps({"seed": s, "closer": args.closer, "mode": args.mode, "near": args.near, "family": args.family, "flaws": f, "faults": getattr(b, "faults", None), **(getattr(b, "facts", None) or {})}) + "\n")
         if f:
             bad += 1
             print(s, f, flush=True)

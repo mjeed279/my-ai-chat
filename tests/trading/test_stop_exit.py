@@ -236,6 +236,71 @@ class Moving(unittest.TestCase):
                     self.clean(r, b, w)
 
 
+class Compound(unittest.TestCase):
+    """ChatGPT's eight points of 2026-12-24 at once: fills during the move, its answer lost and the move carried out
+    late, executions listed late, the network and the quotes gone for a while. Judged by the broker's records."""
+
+    def one(self, race=None, late=None, lag=0, out=None, **kw):
+        s = utc(11, 0, 2) + timedelta(seconds=(out or (0, 0))[0])
+        dark = lambda at: bool(out) and s <= at < s + timedelta(seconds=out[1])  # noqa: E731
+        r, b, w, clock = moving(lambda i, m, p, at: (FAULTS["timeout"], "before") if dark(at) else None, race=race, late=late, exec_lag=lag,
+                                quote_age=lambda now: None if dark(now) else 0, **kw)
+        r.run(max_minutes=80)
+        clock.sleep(30)
+        b.exec_lag = 0
+        self.assertIsNone(b.position("QQQ"))                                                             # out
+        self.assertEqual([o["id"] for o in b._all() if o["status"] in LIVE and o["client_order_id"] != "someone-else-limit"], [])   # 8: nothing left
+        self.assertGreaterEqual(min(q for _, q in w.signs), 0)
+        self.assertLessEqual(w.over, 0)
+        self.assertTrue(all(len(v) == 1 for v in b.asked.values()))                                      # 5: one stop, one id, however often it is asked
+        self.assertEqual(len(b.patched), len(set(b.patched)))
+        r.broker.http = StopWire(b)
+        r.broker.replaced.clear()
+        rep = measured(r)
+        self.assertNotEqual(rep["status"], "unknown", rep)
+        x = rep["positions"][0]
+        self.assertLessEqual(max(x["exit_no_stop_s"], x["other_no_stop_s"]), 5)                          # 6, 7
+        return r, b
+
+    def test_all_of_them_together(self):
+        for race in ("full", "part", "part_shown", "rest"):
+            for late in (None, .6, 5, 20):
+                for lag, out, d in ((0, None, 0), (4, None, 3), (1, (0, 12), 3), (4, (1, 45), 0), (1, (3, 8), 3), (4, (-1, 20), 3)):
+                    with self.subTest(race=race, late=late, lag=lag, out=out, delay=d):
+                        self.one(race, late, lag, out, exit_delay=d)
+
+    def test_without_a_fresh_quote_the_stop_stays(self):
+        start = utc(11, 0, 2)
+        for age, flat in ((lambda n: None if n < start + timedelta(seconds=30) else 0, "11:00"), (lambda n: 2.5 if n < start + timedelta(minutes=5) else 0, "11:05"), (lambda n: 1.5, "11:00")):
+            r, b, w, _ = moving(quote_age=age, exit_delay=1)
+            r.run(max_minutes=80)
+            x = measured(r)["positions"][0]
+            self.assertEqual((x["end"][11:16], x["exit_no_stop_s"], x["other_no_stop_s"]), (flat, 0.0, 0.0))
+        r, b, w, _ = moving(quote_age=lambda n: 20, exit_delay=1)           # never one: only the last minute takes the stop away
+        r.run(max_minutes=390)
+        x = measured(r)["positions"][0]
+        self.assertEqual((x["end"][11:16], x["exit_no_stop_s"], r.failed), ("15:59", 1.0, True))
+
+    def test_the_owner_s_order_to_close_does_not_wait_for_a_quote(self):
+        r, b, w, clock = moving(quote_age=lambda n: None, path=hold)
+        r.run(max_minutes=20)
+        t0 = clock.now()
+        self.assertTrue(r.close_out("manual_emergency", t0 + timedelta(minutes=5)))
+        self.assertLess((clock.now() - t0).total_seconds(), 60)
+        self.assertIsNone(b.position("QQQ"))
+
+    def test_the_price_leaves_the_stop_in_time_or_the_old_exit_comes(self):
+        start = utc(11, 0, 2)
+        r, b, w, _ = moving(exit_delay=1)
+        real = b.quote
+        b.near = True
+        r.quote_fn = lambda s: (setattr(b, "near", r.now() < start + timedelta(seconds=8)), real(s))[1]
+        r.run(max_minutes=80)
+        self.assertIn("exit_moved", kinds(r))
+        self.assertNotIn("exit_near_stop", kinds(r))
+        self.assertEqual(measured(r)["positions"][0]["no_stop_s"], 0.0)
+
+
 class Records(unittest.TestCase):
     def test_a_replaced_order_is_asked_for_by_id_and_a_strange_one_is_not_believed(self):
         r, b, w, _ = moving(exit_delay=60)

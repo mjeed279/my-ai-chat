@@ -91,7 +91,7 @@ class Shared(Clock):
             raise self.errors[0]
 
 
-def storm(seed, closer=False, mode=None, near=False, family=False):
+def storm(seed, closer=False, mode=None, near=False, family=False, hard=False):
     """``closer``: the independent closer runs beside the runner, on its own connection, and the
     runner may die for good. ``mode``: the exit to use, "cancel" or "stop", both on the same broker
     that can move stops, with the same faults at the same moments of the seed. Every request then takes a moment, so the two meet inside each other's."""
@@ -105,6 +105,11 @@ def storm(seed, closer=False, mode=None, near=False, family=False):
     kw = dict(partial=rng.choice((None, None, 3)), exit_delay=rng.choice((0, 0, 3, 25)), stop_leg=rng.random() > .1, price=rng.random() > .1)
     if mode:
         kw.update(near=near, family=family)
+    if hard:                                                     # everything seen or feared around a move, at once
+        h = random.Random(seed + 7)
+        dark = sorted(utc(9, 40) + timedelta(minutes=h.uniform(0, 330)) for _ in range(3))
+        kw.update(race=h.choice(("full", "part", "part_shown", "rest")), late=h.choice((None, .3, 1, 4, 15)), exec_lag=h.choice((0, 1, 3)), parts=h.random() < .5,
+                  quote_age=lambda now: None if any(d <= now < d + timedelta(seconds=90) for d in dark) else 0.5)
     old, clock, fake, runs, sides = [], Shared(utc(9, 31)) if closer else None, None, [], []
     state = {"working": False, "watch": None}
     lag = random.Random(seed + 1)
@@ -130,7 +135,7 @@ def storm(seed, closer=False, mode=None, near=False, family=False):
         c, cr, wire = beside(fake, clock, alive, plan2)
         if mode:
             wire = StopWire(fake, plan2)
-            cr.exit_mode = mode
+            cr.exit_mode, cr.quote_fn = mode, fake.quote
         cr.broker.http = slow(wire)
         state["watch"] = c.run(max_minutes=400)
         sides.extend(wire.signs)
@@ -233,6 +238,10 @@ def flaws(seed, closer=False, mode=None, **more):
         out.append(f"not flat: {b.position('QQQ')}")
     if ours_working(b):
         out.append(f"still working: {ours_working(b)}")
+    if mode:
+        b.exec_lag = 0                                            # by now everything is listed
+        if any(len(v) > 1 for v in b.asked.values()):
+            out.append("one stop asked to be moved under two ids")
     ex = {i: [(t.replace(tzinfo=exposure.NY), q) for t, q, _ in v] for i, v in b.executions("QQQ", "").items()}
     rows = b.orders_ if not mode else moving(fake=b, clock=b.c, data=b.bars)[0].broker.with_replaced(b.orders_)
     rep = exposure.report(rows, "t", b.c.now(), (), ex)
@@ -240,7 +249,7 @@ def flaws(seed, closer=False, mode=None, **more):
         out.append(f"{rep['status']} and no red job: {rep.get('worst_no_stop_s', rep.get('error'))}")
     longest = lambda k: max((x[f"{k}_no_stop_s"] for x in rep["positions"]), default=0.0)  # noqa: E731
     b.facts = {**{k: longest(k) for k in ("entry", "exit", "other")}, "entries": len(ids), "exposure": rep["status"], "worst_no_stop_s": rep.get("worst_no_stop_s"), "red": any(r.failed for r in runs), "runs": len(runs),
-               **({"n_moves": sum(c[0] == "move" for c in b.log), "n_near": sum(e["kind"] == "exit_near_stop" for r in runs for e in r.events)} if mode else {})}
+               **({"n_moves": sum(c[0] == "move" for c in b.log), "kinds": dict(Counter(e["kind"] for r in runs for e in r.events if e["kind"].startswith(("exit_", "unsafe", "flatten_", "position_flipped", "book_")))), "n_near": sum(e["kind"] == "exit_near_stop" for r in runs for e in r.events)} if mode else {})}
     return out, runs, b, rep["status"]
 
 
@@ -250,6 +259,7 @@ if __name__ == "__main__":
     ap.add_argument("--closer", action="store_true")
     ap.add_argument("--mode", choices=["cancel", "stop"])
     ap.add_argument("--near", action="store_true", help="every exit meets the price 0.03%% from the stop")
+    ap.add_argument("--hard", action="store_true", help="also: fills during the move, a move carried out late, executions listed late, no quotes for a while")
     ap.add_argument("--family", action="store_true", help="the kinder broker: a cancelled entry takes its waiting stop along")
     ap.add_argument("--out", help="one JSON line a session")
     args = ap.parse_args()
@@ -257,14 +267,14 @@ if __name__ == "__main__":
     bad, n, seen = 0, 0, Counter()
     for s in range(a, z):
         try:
-            f, runs, b, st = flaws(s, args.closer, args.mode, **({"near": args.near, "family": args.family} if args.mode else {}))
+            f, runs, b, st = flaws(s, args.closer, args.mode, **({"near": args.near, "family": args.family, "hard": args.hard} if args.mode else {}))
         except Exception as e:                                    # the run itself died: the worst flaw
             f, b, st = [f"died: {type(e).__name__}: {e}"], None, "died"
         n += len(calls(b, "entry")) if b else 0
         seen[st] += 1
         if args.out:
             with open(args.out, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps({"seed": s, "closer": args.closer, "mode": args.mode, "near": args.near, "family": args.family, "flaws": f, "faults": getattr(b, "faults", None), **(getattr(b, "facts", None) or {})}) + "\n")
+                fh.write(json.dumps({"seed": s, "closer": args.closer, "mode": args.mode, "near": args.near, "family": args.family, "hard": args.hard, "flaws": f, "faults": getattr(b, "faults", None), **(getattr(b, "facts", None) or {})}) + "\n")
         if f:
             bad += 1
             print(s, f, flush=True)

@@ -6,6 +6,8 @@ Rounds, in turn:
   "near"    it is moved one cent before the price;
   "twice"   (two rounds of three, because it needs an order that fills in parts) moved through the price, and moved again as soon as it has filled in part: is that refused, and
             if not, is the successor for the rest or for the whole size? (For the whole it could sell too much.)
+  "lost"    the answer to the move is thrown away: how soon is the new stop found by its id? Then the same request is
+            sent again, and one with another id: both must be refused, there may be only one successor. (Not run yet.)
   "cancel"  the old exit, for comparison at the same minutes: cancel the stop, then sell.
 What did not happen is reported as ``untested``, never as passed. It ends at once when the position turns,
 when an order could sell more than is held, or when the account cannot be read or does not add up.
@@ -98,7 +100,10 @@ class StopProbe(Race):
             out["stop"] = self.until(stop["id"], FINAL, 10)["status"]
         else:
             sent = self.now()
-            new, out["error"] = self.move(stop["id"], ref - .01 if how == "near" else ref * 1.0005, f"{self.tag}-x-{self.n}")
+            if how == "lost":
+                new = self.lose(stop["id"], ref * 1.0005, out)
+            else:
+                new, out["error"] = self.move(stop["id"], ref - .01 if how == "near" else ref * 1.0005, f"{self.tag}-x-{self.n}")
             out["window"] = self.window(ref, sent, stop["id"], _num(stop["stop_price"], "stop price"))
             if new is not None:
                 out["asked"], out["price"] = _num(new.get("stop_price"), "stop price"), ref
@@ -109,6 +114,29 @@ class StopProbe(Race):
         self.close()                                          # sells only what the broker says is left
         out["seconds"] = round((self.now() - t0).total_seconds(), 2)
         return out
+
+    def lose(self, old: str, price: float, out: dict) -> dict:
+        cid, t0 = f"{self.tag}-x-{self.n}", self.now()
+        body = {"stop_price": f"{price:.2f}", "client_order_id": cid}
+        self.b._once("PATCH", f"/v2/orders/{old}", body)      # what it says is not looked at
+        found = None
+        while found is None and (self.now() - t0).total_seconds() < 10:
+            found = self.b.by_client_id(cid)
+        out["found_after_s"] = round((self.now() - t0).total_seconds(), 3)
+        if found is None:
+            raise Halt("the new stop cannot be found by its id")
+        out["asked_again"] = []
+        for other in (cid, f"{self.tag}-z-{self.n}"):
+            status, data = self.b._once("PATCH", f"/v2/orders/{old}", {**body, "client_order_id": other})
+            out["asked_again"].append({"same_id": other == cid, "status": status, "message": data.get("message") if isinstance(data, dict) else None})
+            if status in (200, 201):
+                raise Halt("a stop that was replaced already was replaced once more")
+        rows, _ = self.history()
+        all_ = [x for o in rows for x in (o, *(o.get("legs") or []))]
+        out["successors"] = sum(x.get("replaces") == old for x in all_)
+        if out["successors"] != 1:
+            raise Halt(f"{out['successors']} successors of one stop")
+        return found
 
     def again(self, new: dict, ref: float, out: dict) -> dict:
         """Moves it once more in the middle of its fill, if there is a middle."""
@@ -173,12 +201,12 @@ class StopProbe(Race):
         if not res["never_reversed"] or abs(res["net"]) > EPS or abs(held) > EPS or busy:
             raise Halt(f"lowest position {res['lowest_position']:g}, net {res['net']:g}, held {held:g}, still working {len(busy)}")
 
-    def run(self, rounds: int = 16) -> dict:
+    def run(self, rounds: int = 16, kinds=KINDS) -> dict:
         out: dict = {"symbol": self.sym, "qty": self.qty, "started": self.start.isoformat(), "rounds": []}
         try:
             for i in range(rounds):
-                out["rounds"].append({"how": KINDS[i % len(KINDS)]})
-                out["rounds"][-1] = self.round(KINDS[i % len(KINDS)])
+                out["rounds"].append({"how": kinds[i % len(kinds)]})
+                out["rounds"][-1] = self.round(kinds[i % len(kinds)])
                 self.verify()
                 out["rounds"][-1]["complete"] = "refused" not in out["rounds"][-1]
                 self.sleep(2)
@@ -252,6 +280,7 @@ def main(argv=None) -> int:
     ap.add_argument("--symbol", default="SPY")
     ap.add_argument("--qty", type=int, default=6)
     ap.add_argument("--rounds", type=int, default=16)
+    ap.add_argument("--kinds", default=",".join(KINDS))
     ap.add_argument("--send-paper-orders", action="store_true")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
@@ -272,7 +301,7 @@ def main(argv=None) -> int:
         p.quoted_at = d["trade"].get("t")
         return _num(d["trade"]["p"], "last price")
     p.quote = last
-    out = p.run(a.rounds)
+    out = p.run(a.rounds, a.kinds.split(","))
     out["requests"] = requests
     with open(a.out, "w", encoding="utf-8") as f:
         json.dump(out, f, indent=1, default=str)

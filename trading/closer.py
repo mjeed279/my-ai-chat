@@ -28,7 +28,7 @@ import os
 import time as _time
 from datetime import datetime, timedelta, timezone
 
-from .paper import AlpacaPaper, Runner, _http
+from .paper import AlpacaPaper, Runner, _http, iex_quote
 
 GRACE = timedelta(seconds=45)       # longer than any exit or entry of a living runner
 ALONE = timedelta(minutes=5)        # longer than the hand-over from one job to the next
@@ -181,7 +181,8 @@ def main(argv=None) -> int:
         cfg = json.load(f)
     if cfg.get("exit_mode", "cancel") != "cancel":
         raise SystemExit("exit_mode has no approval of its own but for cancel yet (room thread plan-16)")
-    broker = AlpacaPaper(os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", ""))
+    key, secret = os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", "")
+    broker = AlpacaPaper(key, secret)
     repo, token = os.environ.get("GITHUB_REPOSITORY"), os.environ.get("GITHUB_TOKEN")
     if not repo or not token:
         raise SystemExit("the closer needs GITHUB_REPOSITORY and GITHUB_TOKEN to see the runner")
@@ -190,7 +191,7 @@ def main(argv=None) -> int:
             print(line, flush=True)
             out.write(line + "\n")
             out.flush()
-        r = Runner(cfg, broker, lambda *x: [], log=log, sleep_fn=_time.sleep)
+        r = Runner(cfg, broker, lambda *x: [], log=log, sleep_fn=_time.sleep, quote_fn=lambda s: iex_quote(s, key, secret))
         return 0 if Closer(r, lambda: runner_at_work(repo, token)).run(a.max_minutes) else 1
 
 

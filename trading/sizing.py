@@ -5,6 +5,10 @@ exposure level: quantity (the engine's own sizing rule, scaled), impact, fees, s
 1% daily loss limit checked at each minute close, and margin. The base decisions (when to
 enter and leave) do not depend on size, so they come from one engine run. Rules, levels and
 scenarios are in ``trading/prereg/batch1b.json``.
+
+Version note: the registered run (51056372366, ``prereg/batch1b.phase1.result.json``) used 20 random
+draws of missed trades and is reproduced by the code of commit e85d7a1; quarter Kelly was corrected
+in 514b99d. Changed since, without running it again: ``MISSED_DRAWS`` and the spread of the draws.
 """
 
 from __future__ import annotations
@@ -21,6 +25,7 @@ from .risk import RiskLimits
 BASE = 0.25                        # the engine's position cap at multiplier 1
 MAINT = {1: 0.25, -1: 0.30}
 YEAR = 252
+MISSED_DRAWS = 500                 # the 5 % quantile of 20 draws is a guess, of 500 it rests on 25
 
 
 class Book:
@@ -125,6 +130,34 @@ def summary(h: dict, days: list[date], limits=(0.05, 0.10, 0.15, 0.20)) -> dict:
             "first_day_past_drawdown": {f"{int(L * 100)}%": (str(days[int(np.argmax(dd[1:] > L))]) if (dd[1:] > L).any() else None) for L in limits}}
 
 
+def missed(book: Book, order: dict, k: float, days: list[date], rng, draws: int = MISSED_DRAWS, share: float = 0.2) -> dict:
+    """Yearly return when ``share`` of the trades is missed at random: median, 5 % quantile and worst,
+    with the median's own standard error, so that the number of draws can be judged.
+
+    Losing a trade changes the later ones only through the equity they are sized on, so each
+    session is replayed once with every set of skipped trades that occurs, from the equity of the
+    full book; returns depend on the equity only through whole shares."""
+    full = book.history(k)["rets"]
+    start = 100_000.0 * np.concatenate([[1.0], np.cumprod(1 + full)[:-1]])
+    seen: dict = {}
+    ann = np.empty(draws)
+    for j in range(draws):
+        growth = 1.0
+        for i, d in enumerate(days):
+            skip = tuple((rng.random(len(order[d])) < share).tolist())
+            if not any(skip):
+                r = full[i]
+            else:
+                if (i, skip) not in seen:
+                    seen[i, skip] = book.day(d, k, start[i], skip)["ret"] if start[i] > 0 else 0.0
+                r = seen[i, skip]
+            growth *= 1 + r
+        ann[j] = growth ** (YEAR / len(days)) - 1 if growth > 0 else -1.0
+    q = lambda p: round(float(np.quantile(ann, p)), 5)  # noqa: E731
+    return {"draws": draws, "20pct_at_random_median": q(.5), "20pct_at_random_p05": q(.05), "20pct_at_random_worst": q(0),
+            "median_standard_error": round(float(1.2533 * ann.std(ddof=1) / math.sqrt(draws)), 6)}
+
+
 def draw_index(n: int, paths: int, length: int, block: float, seed: int) -> np.ndarray:
     rng = np.random.default_rng(seed)
     new = rng.random((paths, length)) < 1 / block
@@ -216,9 +249,8 @@ def study(rows, good, eq_start: dict, cfg: dict, reg: dict) -> dict:
     out["missed"], out["gap"] = {}, {}
     for L in (25, 100, 200):
         k = L / 25
-        ann = [summary(book.history(k, skip={d: rng.random(len(v)) < .2 for d, v in order.items()}), days, lim)["annual_return"] for _ in range(20)]
         lost = set(best)
-        out["missed"][L] = {"20pct_at_random_median": round(float(np.median(ann)), 5), "20pct_at_random_worst_of_20": round(min(ann), 5),
+        out["missed"][L] = {**missed(book, order, k, days, rng),
                             "best_1pct": summary(book.history(k, skip={d: [i in lost for i in v] for d, v in order.items()}), days, lim)["annual_return"]}
     for L in s["exposure_levels_pct"]:
         m = min(L / 100, out["levels"][L]["max_exposure"])
@@ -230,6 +262,8 @@ def study(rows, good, eq_start: dict, cfg: dict, reg: dict) -> dict:
     for n, rule in methods(k0, rngs, days, series["fixed"]["rets"] / k0).items():
         series[n] = book.history(rule)
     expo = {n: float(np.sum([r["exposure"] for r in h["rows"]])) for n, h in series.items()}
+    # One constant per method over the whole period: a measuring scale, not a size anybody could have
+    # chosen on the day. Sharpe and its test do not depend on it; the return and drawdown shown do.
     same = {n: h["rets"] * expo["fixed"] / expo[n] for n, h in series.items()}
     test = joint_sharpe(same["fixed"], {n: v for n, v in same.items() if n != "fixed"}, t["mean_block_days"], t["draws"], t["seed"])
     for n in series:

@@ -17,6 +17,11 @@ Inside a minute, prices reach the nearer level first. So when both the stop and 
 liquidation price lie on the losing side, the nearer one is hit first and no trade-by-trade
 data is needed; a bar that *opens* beyond a level fills at that open. For several positions at
 once the worst case is taken: every position at its worst price of the minute together.
+
+Holes in liquidity: a level is a price where the sale starts, not where it fills. Bars show a jump
+over a level (fill at the open), and a ``thin`` book is simulated by selling at the worst price of
+the minute. A halt, or a jump past every bar of these years, is not in the data: ``gap`` in
+``study`` states what one costs. ``below_zero`` counts the times the account would owe money.
 """
 
 from __future__ import annotations
@@ -80,8 +85,9 @@ def from_book(book) -> list[list[Path]]:
     return out
 
 
-def outcome(p: Path, liq: float | None) -> tuple[float, str]:
-    """(signed price move at the exit, reason). ``liq``: adverse distance to liquidation."""
+def outcome(p: Path, liq: float | None, thin: bool = False) -> tuple[float, str]:
+    """(signed price move at the exit, reason). ``liq``: adverse distance to liquidation. ``thin``:
+    stops and liquidations fill at the worst price of their minute instead of at their level."""
     n = len(p.opens)
     near = p.stop if liq is None else min(p.stop, liq)
     for j in range(n):
@@ -91,9 +97,10 @@ def outcome(p: Path, liq: float | None) -> tuple[float, str]:
         if j == n - 1 and p.exit_at_open:
             return p.last, "planned"
         if p.worst[j] <= -near:
+            worst = float(p.worst[j]) if thin else math.inf
             if liq is not None and liq < p.stop:
-                return -liq - LIQ_SLIP, "liquidated"
-            return -p.stop, "stop"
+                return min(-liq, worst) - LIQ_SLIP, "liquidated"
+            return min(-p.stop, worst), "stop"
     return p.last, "planned"
 
 
@@ -105,7 +112,7 @@ def isolated(p: Path, margin: float, lev: float, extra_cost: float = 0.0, mult: 
 
 
 def portfolio(p: Path, exposure: float, regime: str, extra_cost: float = 0.0, mult: float = 1.0,
-              account: float = 100_000.0) -> tuple[float, str, float]:
+              account: float = 100_000.0, thin: bool = False) -> tuple[float, str, float]:
     """(return on equity, reason, exposure really taken) with the whole account behind the trade."""
     if regime == "broker":
         m = MAINT[p.side]
@@ -115,18 +122,19 @@ def portfolio(p: Path, exposure: float, regime: str, extra_cost: float = 0.0, mu
         liq = max(liq, 0.0)
     else:
         liq = 0.5 / exposure if exposure > 1 else 1.0
-    move, why = outcome(p, liq)
+    move, why = outcome(p, liq, thin)
     return exposure * (move - p.round_trip(exposure, account, mult) - extra_cost), why, exposure
 
 
 def session_returns(sessions: list[list[Path]], fn, daily_limit: float | None = None) -> tuple[np.ndarray, dict]:
     """Compounds the trades of each session. ``fn(path) -> (return, reason, ...)``."""
-    out, count = np.zeros(len(sessions)), {"planned": 0, "stop": 0, "liquidated": 0}
+    out, count = np.zeros(len(sessions)), {"planned": 0, "stop": 0, "liquidated": 0, "below_zero": 0}
     for i, rows in enumerate(sessions):
         eq = 1.0
         for p in rows:
             r = fn(p)
             count[r[1]] += 1
+            count["below_zero"] += int(r[0] < -1)
             eq *= max(0.0, 1 + r[0])
             if eq == 0.0 or (daily_limit is not None and eq <= 1 - daily_limit):
                 break
@@ -229,6 +237,7 @@ def study(sessions: list[list[Path]], net: float, draws: int = 2000, seed: int =
             for e, c in edges.items():
                 row[reg][e] = describe(*session_returns(sessions, lambda p: portfolio(p, L, reg, c)), idx)
             row[reg]["costs_x2"] = describe(*session_returns(sessions, lambda p: portfolio(p, L, reg, 0.0, 2.0)), idx)
+            row[reg]["thin_book"] = describe(*session_returns(sessions, lambda p: portfolio(p, L, reg, thin=True)), idx)
         out["portfolio"][f"{L:g}"] = row
         out["gap"][f"{L:g}"] = {f"{int(100 * g)}%": round(max(-1.0, -L * g), 4) for g in (.03, .05, .10, .20)}
         if L >= 1:

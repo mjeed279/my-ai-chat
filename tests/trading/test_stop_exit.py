@@ -331,23 +331,30 @@ class Records(unittest.TestCase):
 
 
 class Inherited(unittest.TestCase):
-    """Alpaca paper, 2026-12-24 15:11 UTC (run 51611830844): 5 of 6 sold, moved, cancelled, the last one sold."""
+    """What Alpaca paper showed on 2026-12-24 (run 51611830844): 5 of 6 sold, moved, cancelled, the last one sold.
+    Same shape and order of events, with invented ids, times and prices: the real records are not public."""
 
     def rows(self):
-        with open(os.path.join(os.path.dirname(__file__), "..", "..", "coordination", "results", "e2c-stop-probe-51611830844.json"), encoding="utf-8") as f:
-            d = json.load(f)
-        ex = {k: [(datetime.fromisoformat(t), q) for t, q, _ in v] for k, v in d["executions"].items()}
-        return d["raw_orders"], ex, d["raw_orders"][0]["client_order_id"].split("-e-")[0]
+        t = lambda s: f"2026-01-20T15:00:{s:06.3f}+00:00"  # noqa: E731
+        o = lambda i, cid, typ, side, status, qty, filled, at, **kw: {"id": i, "client_order_id": cid, "symbol": "QQQ", "type": typ, "side": side, "status": status, "qty": str(qty), "filled_qty": str(filled),  # noqa: E731
+                                                                     "filled_avg_price": "100" if filled else None, "created_at": t(at), "submitted_at": t(at), "updated_at": t(at), **kw}
+        entry = o("e", "p-e-2", "market", "buy", "filled", 6, 6, 1, filled_at=t(3))
+        s0 = o("s0", "u0", "stop", "sell", "replaced", 6, 0, 1, replaced_at=t(7), replaced_by="s1")
+        s1 = o("s1", "p-x-2", "stop", "sell", "replaced", 6, 5, 7, filled_at=t(8), replaced_at=t(8.4), replaced_by="s2", replaces="s0")
+        s2 = o("s2", "p-y-2", "stop", "sell", "canceled", 6, 5, 8.4, filled_at=t(8), canceled_at=t(8.8), replaces="s1")
+        out = o("m", "p-x-close1", "market", "sell", "filled", 1, 1, 10, filled_at=t(11))
+        ex = {"e": [(3, 6)], "s1": [(8, -5)], "m": [(11, -1)]}
+        return [{**entry, "legs": [s2, s1, s0]}, out], {i: [(datetime.fromisoformat(t(a)), float(q)) for a, q in v] for i, v in ex.items()}, "p"
 
     def test_the_real_records_add_up_only_when_taken_over_fills_count_once(self):
         rows, ex, tag = self.rows()
-        now = datetime.fromisoformat("2026-12-24T15:12:00+00:00")
+        now = datetime.fromisoformat("2026-01-20T15:01:00+00:00")
         self.assertEqual(exposure.report(rows, tag, now, (), ex)["status"], "unknown")
         mine = P.own_fills(rows, {i: sum(abs(q) for _, q in v) for i, v in ex.items()})
         rep = exposure.report(mine, tag, now, (), ex)
-        self.assertEqual(([x["flipped"] for x in rep["positions"]], rep["status"]), ([False, False], "ok"))
+        self.assertEqual(([x["flipped"] for x in rep["positions"]], rep["status"]), ([False], "ok"))
         all_ = {x["id"]: x for o in mine for x in (o, *(o.get("legs") or []))}
-        new = next(x for x in all_.values() if "-y-2" in x["client_order_id"])
+        new = next(x for x in all_.values() if x["client_order_id"] == "p-y-2")
         self.assertEqual((new["qty"], new["filled_qty"], new["filled_at"]), ("1", "0", None))
         for x in all_.values():
             self.assertEqual(sum(abs(q) for _, q in ex.get(x["id"], [])), float(x["filled_qty"]))

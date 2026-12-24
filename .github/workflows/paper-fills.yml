@@ -39,9 +39,15 @@ jobs:
         run: |
           set -o pipefail
           python -m trading.fills ${DAY:+--date "$DAY"} --out fills.json | tee fills.txt
-          { echo '```'; cat fills.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Summary, also of a run that failed
+        if: always()
+        run: |
+          for f in fills.txt; do [ ! -s "$f" ] || { echo '```'; tail -c 200000 "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; done
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: paper-fills
-          path: fills.json
+          path: |
+            fills.json
+            fills.txt
           retention-days: 90

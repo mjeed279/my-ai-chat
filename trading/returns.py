@@ -14,21 +14,36 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
+import tempfile
 from datetime import date
 
 DIR = os.path.join(os.path.dirname(__file__), "returns")
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,99}")          # a trial id becomes a file name: no separator, no leading dot
 
 
 def save(trial: str, source: str, configs: dict[str, dict[str, float | None]], root: str = DIR) -> str:
+    if not isinstance(trial, str) or not NAME.fullmatch(trial) or trial.lower() == "index":
+        raise ValueError(f"trial id {trial!r}: letters, digits, '.', '_' and '-' only, and not 'index'")
+    if not configs:
+        raise ValueError(f"{trial}: no configs")
     for name, days in configs.items():
         check(name, days)
+    text = json.dumps({"trial": trial, "source": source, "unit": "daily return",
+                       "configs": {k: dict(sorted(v.items())) for k, v in sorted(configs.items())}}, separators=(",", ":"), allow_nan=False) + "\n"
     path = os.path.join(root, f"{trial}.json")
-    if os.path.exists(path):
-        raise FileExistsError(f"{path}: stored returns are append-only; use a new trial id")
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump({"trial": trial, "source": source, "unit": "daily return",
-                   "configs": {k: dict(sorted(v.items())) for k, v in sorted(configs.items())}}, f, separators=(",", ":"))
-        f.write("\n")
+    fd, tmp = tempfile.mkstemp(dir=root, prefix=".", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.chmod(tmp, 0o644)
+        os.link(tmp, path)                             # whole or not at all, and unlike os.replace never over an existing file
+    except FileExistsError:
+        raise FileExistsError(f"{path}: stored returns are append-only; use a new trial id") from None
+    finally:
+        os.unlink(tmp)
     return path
 
 
@@ -36,9 +51,12 @@ def check(name: str, days: dict) -> None:
     if not days:
         raise ValueError(f"{name}: empty")
     for d, v in days.items():
-        if date.fromisoformat(d).weekday() > 4:
+        day = date.fromisoformat(d)
+        if day.isoformat() != d:                       # "20260105" is the same day as "2026-01-05" under another key
+            raise ValueError(f"{name}: {d!r} is not written YYYY-MM-DD")
+        if day.weekday() > 4:
             raise ValueError(f"{name}: {d} is a weekend")
-        if v is not None and not (isinstance(v, (int, float)) and math.isfinite(v) and v > -1):
+        if v is not None and not (type(v) in (int, float) and math.isfinite(v) and v > -1):
             raise ValueError(f"{name}: bad return on {d}: {v!r}")
 
 

@@ -5,7 +5,9 @@ uploaded whatever happens, so the next run can read it. A run that has read the 
 every unknown entry (``order_carried``) and every order of today (``order_confirmed``) it found into
 its own and then ``journal_read``: that log
 stands for everything before it. So the search goes back to the newest such log, however long the
-bot was off. A run that worked and left no log, or a damaged one, is an error: the caller blocks
+bot was off. The marker alone is only a word: it ends the search when that log is whole to its last
+line, runs forward in time, and says everything it carried before the marker (``accounts``). Of a log
+that was cut, the later lines are unknown, so the search goes on behind it. A run that worked and left no log, or a damaged one, is an error: the caller blocks
 entries. Only the order itself, or the owner's ``resume`` run after asking the broker, ends an unknown.
 """
 
@@ -17,7 +19,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
-from datetime import date
+from datetime import date, datetime, timedelta
 
 from . import sealed
 
@@ -26,6 +28,8 @@ WORKFLOW = "paper-trading.yml"
 READ = "journal_read"
 TITLES = ("run", "scheduled", "resume")
 PAGES = 10
+NAMED = ("entry_sending", "entry", "entry_error", "order_closed", "order_resolved", "order_carried", "order_confirmed")          # a line of these is about one order
+STEP_BACK = timedelta(seconds=5)       # a machine's clock may be corrected by a little
 
 
 class Broken(RuntimeError):
@@ -36,21 +40,68 @@ class Broken(RuntimeError):
         self.known = known
 
 
+def once(pairs: list[tuple]) -> dict:
+    if len({k for k, _ in pairs}) != len(pairs):
+        raise ValueError("a key twice")
+    return dict(pairs)
+
+
+def when(e: dict) -> datetime:
+    t = e.get("t")
+    v = datetime.fromisoformat(t.replace("Z", "+00:00")) if isinstance(t, str) else None
+    if v is None or v.tzinfo is None:
+        raise ValueError("a line without its time")
+    return v
+
+
+def event(line: str) -> dict:
+    """One line as the runner writes it: a kind, and the order's id where it is about an order."""
+    e = json.loads(line, object_pairs_hook=once)
+    if not isinstance(e, dict) or not isinstance(e.get("kind"), str) or not e["kind"]:
+        raise ValueError("not an event")
+    if (e["kind"] in NAMED or (e["kind"] == "entries_blocked" and e.get("reason") == "order_unknown")) and (not isinstance(e.get("order"), str) or not e["order"]):
+        raise ValueError(f"{e['kind']} without its order")
+    if e["kind"] == "entry_error" and type(e.get("unknown", True)) is not bool:
+        raise ValueError("entry_error: known or unknown?")
+    if "t" in e:
+        when(e)
+    return e
+
+
 def events(text: str) -> list[dict]:
     """The log's lines. Only the very last one may be cut off: a line is written before the request it
     announces, so a run killed while writing it had not sent anything. Any other damage raises."""
     rows, lines = [], [x for x in text.splitlines() if x.strip()]
     for i, line in enumerate(lines):
         try:
-            e = json.loads(line)
-            if not isinstance(e, dict):
-                raise ValueError("not an event")
-        except ValueError:
+            e = event(line)
+        except (ValueError, RecursionError):
             if i == len(lines) - 1 and not text.endswith("\n"):
                 break
             raise ValueError(f"line {i + 1} of {len(lines)} is damaged") from None
         rows.append(e)
     return rows
+
+
+def accounts(text: str, rows: list[dict]) -> bool:
+    """Does this log stand for everything before it? ``rows``: its events. The marker must be there, no line
+    may be missing at the end, time must not run backwards, and nothing may be carried after the marker."""
+    marks = [i for i, e in enumerate(rows) if e["kind"] == READ]
+    if len(marks) != 1 or len(rows) != sum(1 for x in text.splitlines() if x.strip()):
+        return False
+    if any(e["kind"] == "order_carried" for e in rows[marks[0]:]):
+        return False
+    said = {k: rows[marks[0]][k] for k in ("carried", "confirmed") if k in rows[marks[0]]}       # how many, if the runner says so
+    have = {"carried": sum(e["kind"] == "order_carried" for e in rows[:marks[0]]), "confirmed": sum(e["kind"] == "order_confirmed" for e in rows[:marks[0]])}
+    if any(type(n) is not int or n > have[k] for k, n in said.items()):
+        return False
+    if not any("t" in e for e in rows):
+        return True
+    try:
+        times = [when(e) for e in rows]
+    except ValueError:
+        return False
+    return all(b - a >= -STEP_BACK for a, b in zip(times, times[1:]))
 
 
 def open_ids(rows, sent=()) -> set[str]:
@@ -95,12 +146,27 @@ def _get(url: str, token: str) -> bytes:
         return r.read()
 
 
+def listed(answer: bytes, key: str) -> list[dict]:
+    """One whole list of GitHub's. A shorter one than it announces could hide a log or a step."""
+    d = json.loads(answer)
+    rows = d.get(key) if isinstance(d, dict) else None
+    if not isinstance(rows, list) or any(not isinstance(r, dict) for r in rows):
+        raise RuntimeError(f"GitHub's list of {key} cannot be read")
+    if "total_count" in d and (type(d["total_count"]) is not int or len(rows) < d["total_count"]):
+        raise RuntimeError(f"{key}: {len(rows)} of {d['total_count']}")
+    return rows
+
+
 def unresolved(repo: str, token: str, run_id: str, day: date, get=_get) -> Unknown:
     """Walk back to the newest log that accounts for everything before it, then forward again."""
     base = f"{API}/repos/{repo}/actions"
-    logs, broken, seen, done = [], None, set(), False
+    logs, broken, seen, every, done = [], None, set(), set(), False
     for page in range(1, PAGES + 1):
-        runs = json.loads(get(f"{base}/workflows/{WORKFLOW}/runs?per_page=100&page={page}", token))["workflow_runs"]
+        answer = json.loads(get(f"{base}/workflows/{WORKFLOW}/runs?per_page=100&page={page}", token))
+        runs, total = answer["workflow_runs"], answer["total_count"]
+        if not isinstance(runs, list) or type(total) is not int:
+            raise RuntimeError("GitHub's list of runs cannot be read")
+        every |= {r["id"] for r in runs}
         for r in sorted(runs, key=lambda r: r["created_at"], reverse=True):
             if r["id"] in seen or str(r["id"]) == str(run_id) or r.get("display_title") not in TITLES or r["status"] in ("queued", "pending", "waiting", "requested"):
                 continue
@@ -110,28 +176,35 @@ def unresolved(repo: str, token: str, run_id: str, day: date, get=_get) -> Unkno
                     continue
                 raise RuntimeError(f"run {r['id']} is still {r['status']}")
             name = f"paper-log-{r['id']}"
-            found = [a for a in json.loads(get(f"{base}/runs/{r['id']}/artifacts", token))["artifacts"] if a["name"] == name and not a.get("expired")]
+            found = [a for a in listed(get(f"{base}/runs/{r['id']}/artifacts", token), "artifacts") if a["name"] == name and not a.get("expired")]
             if not found:
-                jobs = json.loads(get(f"{base}/runs/{r['id']}/jobs", token))["jobs"]
+                jobs = listed(get(f"{base}/runs/{r['id']}/jobs", token), "jobs")
                 if r["display_title"] != "resume" and (
                         any(st.get("name", "").startswith("Run the paper session") and st.get("conclusion") != "skipped" for j in jobs for st in j.get("steps") or [])
                         or any(j.get("runner_id") and not j.get("steps") for j in jobs)):
                     broken = broken or f"run {r['id']} worked and left no log"
                 continue                            # cancelled while it waited: it never sent anything
-            with zipfile.ZipFile(io.BytesIO(get(f"{base}/artifacts/{found[0]['id']}/zip", token))) as z:
-                members = {n: z.read(n) for n in z.namelist()}
-            try:
-                rows = events(sealed.read(members))
-                if not rows:
-                    raise ValueError("no events in it")
-            except ValueError as e:
-                broken = broken or f"log of run {r['id']}: {e}"
-                continue
-            logs.append(rows)
-            if any(e.get("kind") == READ for e in rows):
+            if len(found) < (r.get("run_attempt") or 1):     # a run started again: every attempt that worked has its own log
+                broken = broken or f"run {r['id']} was started again and an earlier log is missing"
+            whole = len(found) == 1
+            for a in sorted(found, key=lambda a: (str(a.get("created_at")), a["id"]), reverse=True):       # newest first, like the runs
+                try:
+                    with zipfile.ZipFile(io.BytesIO(get(f"{base}/artifacts/{a['id']}/zip", token))) as z:
+                        text = sealed.read({n: z.read(n) for n in z.namelist()})
+                    rows = events(text)
+                    if not rows:
+                        raise ValueError("no events in it")
+                except (ValueError, zipfile.BadZipFile) as e:
+                    broken, whole = broken or f"log of run {r['id']}: {e}", False
+                    continue
+                logs.append(rows)
+                whole = whole and accounts(text, rows)
+            if whole:
                 done = True
                 break
         if done or len(runs) < 100:
+            if not done and len(every) < total:            # the walk reached the end of the list, and the list is short
+                raise RuntimeError(f"{len(every)} runs of {total}")
             break
     else:
         broken = broken or f"no complete log in the last {PAGES * 100} runs"

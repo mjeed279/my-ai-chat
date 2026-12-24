@@ -1,0 +1,4 @@
+# Research only (.github/workflows/local-llm.yml): agent frameworks on a local model, no secrets in that job.
+haystack-ai==3.6.0
+litellm==1.115.0
+ollama-haystack==7.2.5

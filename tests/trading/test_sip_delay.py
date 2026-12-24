@@ -8,12 +8,12 @@ from trading.guard import LiveTradingBlocked
 class Fake:
     """A clock that moves only when the probe sleeps, and a server with a 15-minute wall."""
 
-    def __init__(self, start_min, wall=15.0, extra=0.0):
+    def __init__(self, start_min, wall=15.0, extra=0.0, pages=1):
         self.calls, self.t = [], 0.0
         self.p = D.Probe("PKTEST", "s", date(2026, 12, 22), http=self.http, now=lambda: self.base + timedelta(seconds=self.t),
                          sleep=self.sleep, clock=lambda: self.t)
         self.base = self.p.at(start_min)
-        self.wall, self.extra = wall, extra
+        self.wall, self.extra, self.pages = wall, extra, pages
 
     def sleep(self, s):
         self.t += s
@@ -25,7 +25,8 @@ class Fake:
         if "feed=sip" in url and age < self.wall:
             return 403, {"message": "subscription does not permit querying recent SIP data"}
         if "/trades" in url:
-            return 200, {"trades": {"QQQ": [{}] * 7}}
+            n = int(url.split("page_token=")[1]) if "page_token=" in url else 1
+            return 200, {"trades": {"QQQ": [{}] * 7}, "next_page_token": str(n + 1) if n < self.pages else None}
         v = 1000 if age < self.wall + 3 else 1000 * (1 + self.extra)
         return 200, {"bars": {s: [{"v": v}] for s in D.SYMBOLS}}
 
@@ -56,6 +57,24 @@ class SipDelay(unittest.TestCase):
         r = Fake(0, wall=600).p.run()
         self.assertIsNone(r["sip_bar"])
         self.assertIn("not measured", D.summary(r))
+
+    def test_every_page_is_counted_and_a_cut_answer_says_so(self):
+        """The token was never read: 7 trades were reported for any number of them."""
+        f = Fake(15, pages=3)
+        r = f.p.run()["sip_trades"]
+        self.assertEqual((r["trades"], r["pages"], r["complete"]), (21, 3, True))
+        t = [c[0] for c in f.calls]
+        self.assertTrue(all(b - a >= D.GAP - 1e-6 for a, b in zip(t, t[1:])))
+        r = Fake(15, pages=99).p.run()["sip_trades"]
+        self.assertEqual((r["pages"], r["complete"]), (D.PAGES, False))
+        self.assertLess(r["after_window_s"], 900 + 2 * D.GAP + 1)           # the first page still says when
+
+    def test_the_moment_is_an_interval(self):
+        b = Fake(-5).p.run()["sip_bar"]
+        self.assertLess(b["not_before_s"], 900)
+        self.assertGreaterEqual(b["after_window_s"], 899.7)
+        self.assertLessEqual(b["after_window_s"] - b["not_before_s"], D.GAP + 1)
+        self.assertIsNone(Fake(25).p.run()["sip_bar"]["not_before_s"])      # nobody asked while it was not there
 
     def test_paper_keys_only(self):
         with self.assertRaises(LiveTradingBlocked):

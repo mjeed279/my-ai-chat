@@ -24,7 +24,9 @@ A changed rule is no evidence: with the same runs and the same logs a day is not
 from __future__ import annotations
 
 import argparse
+import ast
 import base64
+import hashlib
 import io
 import json
 import os
@@ -69,7 +71,7 @@ def exposure_gaps(day: str, every: list[dict], runner: list[dict]) -> list[str]:
             if e["status"] == "ok":
                 proven.add(e["start"])
                 continue
-        why.append(f"exposure {e.get('status')}: {e.get('no_stop_s', e.get('error'))}")
+        why.append(f"exposure breach: {e['no_stop_s']}" if e.get("status") == "breach" and "no_stop_s" in e else "exposure unknown")      # never its error text: it names orders
     ends = [e.get("trades_today") for e in runner if e.get("kind") == "session_end"]
     if not ends or any(type(n) is not int for n in ends):
         why.append("the number of trades is not known")
@@ -84,9 +86,9 @@ def engine_gaps(logs: list[list[dict]], opened: datetime, until: datetime) -> li
     """Did the engine get its bars? Every run counts its live ones when it ends or hands over."""
     counts = [e.get("bars_live") for rows in logs for e in rows if e.get("kind") in ("handoff", "session_end") and opened < at(e["t"])]
     if not counts or any(type(n) is not int or n < 0 for n in counts):
-        return ["the number of live bars is not known"]
+        return [f"live_bars_unknown at {until.isoformat()}"]             # words that public.py knows
     want = (until - opened).total_seconds() / 60
-    return [f"{sum(counts)} live bars in {want:.0f} minutes"] if sum(counts) < BARS * want else []
+    return [f"too_few_live_bars at {until.isoformat()}"] if sum(counts) < BARS * want else []
 
 
 def told_later(day: str, runs: list[dict]) -> dict[str, list[str]]:
@@ -96,23 +98,23 @@ def told_later(day: str, runs: list[dict]) -> dict[str, list[str]]:
         if e.get("kind") == "exposure" and e.get("status") == "breach" and e.get("end") and not e.get("still_open"):
             d = at(e["end"]).astimezone(NY).date().isoformat()
             if d < day:
-                out.setdefault(d, set()).add(f"a run of {day} measured: exposure breach: {e.get('no_stop_s')}")
+                out.setdefault(d, set()).add(f"exposure breach: {e.get('no_stop_s')}")
     return {d: sorted(x) for d, x in out.items()}
 
 
 def changed(old: dict, runs: list[dict]) -> bool:
     """Are these other runs, or other logs, than the kept verdict was made from?"""
     key = lambda rows: sorted(json.dumps([r.get(k) for k in ("workflow", "id", "title", "conclusion")]) for r in rows)  # noqa: E731
-    return old.get("logs_sha256") != fingerprint(runs) or key((old.get("verdict") or {}).get("runs") or []) != key(runs)
+    return old.get("logs_hmac") != seal(runs) or key((old.get("verdict") or {}).get("runs") or []) != key(runs)
 
 
-def fingerprint(runs: list[dict]) -> str:
-    return public.digest([r["events"] for r in runs])
+def seal(runs: list[dict]) -> dict:
+    return public.seal({"logs": [r["events"] for r in runs]})
 
 
 def record(v: dict, runs: list[dict]) -> dict:
-    """What is kept of a day."""
-    return {"verdict": v, "logs": {f"{r['workflow']}:{r['id']}": [public.event(e) for e in r["events"] or []] for r in runs}, "logs_sha256": fingerprint(runs)}
+    """What is kept of a day, in the form that may be published."""
+    return public.check("sessions", {"verdict": public.verdict(v), "logs": {f"{r['workflow']}:{r['id']}": public.lines(r["events"] or []) for r in runs}, "logs_hmac": seal(runs)})
 
 
 def judge(day: str, hours: tuple[datetime, datetime] | None, runs: list[dict]) -> dict:
@@ -122,10 +124,12 @@ def judge(day: str, hours: tuple[datetime, datetime] | None, runs: list[dict]) -
         return {**out, "eligible": False, "no_session": True, "reasons": ["the exchange was closed"]}
     opened, close = hours
     why, mine, his = [], [r for r in runs if r["workflow"] == RUNNER], [r for r in runs if r["workflow"] == CLOSER]
-    # A run that waited until the session was over changed nothing: only those that marked their log inside it count.
-    traded = {r["commit"] for r in runs if any(e.get("kind") in ("alive", "closer_seen") and opened <= at(e["t"]) < close - FLAT for e in r["events"] or [])}
-    if len(traded) > 1:
-        why.append(f"{len(traded)} versions of the code ran in one session")
+    # A run that waited until the session was over changed nothing: only those that marked their log inside it
+    # count. ``code``: the bot's own files (``code_of``); a change of the website is not another version.
+    active = [r for r in runs if any(e.get("kind") in ("alive", "closer_seen") and opened <= at(e["t"]) < close - FLAT for e in r["events"] or [])]
+    out["traded"], versions = sorted({r["commit"] for r in active}), {r.get("code") or r["commit"] for r in active}
+    if len(versions) > 1:
+        why.append(f"{len(versions)} versions of the code ran in one session")
     for r in runs:
         name = f"{r['workflow']} {r['id']}"
         if r.get("problem"):
@@ -189,8 +193,8 @@ def collect(repo: str, token: str, day: str, span: tuple[datetime, datetime], ge
                     for e in x["events"]:
                         run_journal.when(e)                      # here every line needs its time
                     x["problem"] = None if x["events"] else "an empty log"
-                except (ValueError, zipfile.BadZipFile) as e:
-                    x["events"], x["problem"] = None, f"a damaged log: {e}"[:120]
+                except (ValueError, zipfile.BadZipFile):
+                    x["events"], x["problem"] = None, "a damaged log"
                 continue
             jobs = json.loads(get(f"{base}/runs/{r['id']}/jobs", token))["jobs"]
             if not found and r["conclusion"] == "cancelled" and not any(j.get("steps") or j.get("runner_id") for j in jobs):
@@ -198,6 +202,39 @@ def collect(repo: str, token: str, day: str, span: tuple[datetime, datetime], ge
                 continue
             x["problem"] = f"worked and left {len(found) or 'no'} log{'s' if found else ''}"
     return out
+
+
+def bot_files() -> set[str]:
+    """What the runner and the closer load, with their configuration and workflows. Research beside them is not the bot."""
+    seen, todo = set(), ["paper", "closer"]
+    here = os.path.dirname(os.path.abspath(__file__))
+    while todo:
+        name = todo.pop()
+        path = os.path.join(here, *name.split(".")) + ".py"
+        if name in seen or not os.path.exists(path):
+            continue
+        seen.add(name)
+        with open(path, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        for n in ast.walk(tree):
+            if isinstance(n, ast.ImportFrom) and n.level:
+                base = name.split(".")[:-n.level] if n.level <= name.count(".") + 1 else []
+                mod = ".".join([*base, *([n.module] if n.module else [])])
+                todo += [mod] if n.module else []
+                todo += [".".join(x for x in (mod, a.name) if x) for a in n.names]
+    return {f"trading/{n.replace('.', '/')}.py" for n in seen} | {"trading/paper.json", f".github/workflows/{RUNNER}", f".github/workflows/{CLOSER}"}
+
+
+def code_of(repo: str, token: str, commit: str, get=run_journal._get) -> str:
+    """One fingerprint of everything that trades in a commit."""
+    bot = bot_files()
+    tree = json.loads(get(f"{run_journal.API}/repos/{repo}/git/trees/{commit}?recursive=1", token))
+    if tree.get("truncated"):
+        raise RuntimeError("the list of files is cut")
+    rows = sorted((x["path"], x["sha"]) for x in tree["tree"] if x["type"] == "blob" and x["path"] in bot)
+    if not rows:
+        raise RuntimeError("no bot in that commit")
+    return hashlib.sha256(json.dumps(rows).encode()).hexdigest()
 
 
 def hours(broker: AlpacaPaper, day: str) -> tuple[datetime, datetime] | None:
@@ -258,7 +295,7 @@ def waiting(broker: AlpacaPaper, now: datetime, done) -> list[str]:
 def add_late(repo: str, token: str, day: str, v: dict, runs: list[dict], done: dict) -> int:
     """Keeps evidence against a kept day beside it. 0 when that worked."""
     data = record(v, runs)
-    print(json.dumps(v, indent=1))
+    print(json.dumps(data["verdict"], indent=1))
     said = keep(repo, token, day, data, "late")
     print(f"{day}: late evidence {said}")
     done[day] = data
@@ -286,31 +323,32 @@ def main(argv=None) -> int:
             if h and now < h[1] + timedelta(minutes=5):
                 raise RuntimeError("the session is not over")
             runs = collect(repo, token, day, h) if h else []
+            code_at = {c: code_of(repo, token, c) for c in {r["commit"] for r in runs}} if len({r["commit"] for r in runs}) > 1 else {}
+            if a.keep:
+                for d, why in told_later(day, runs).items():
+                    if counts(d):
+                        code |= add_late(repo, token, d, {"day": d, "eligible": False, "no_session": False, "reasons": why, "commits": [], "runs": []}, [], late)
+            if day in again and not (changed(old[day], runs) and counts(day)):
+                print(f"{day}: no new evidence")
+                continue
+            v = judge(day, h, [{**r, "code": code_at.get(r["commit"])} for r in runs])
+            if day in again:
+                if v["eligible"]:
+                    print(f"{day}: new evidence, and it still counts")
+                else:
+                    code |= add_late(repo, token, day, v, runs, late)
+                continue
+            data = record(v, runs)
+            print(json.dumps(data["verdict"], indent=1))
+            if a.keep and not v["no_session"]:
+                said = keep(repo, token, day, data)
+                print(said)
+                code |= said not in ("kept", "already kept, not replaced")
         except Exception as e:                       # one day that cannot be judged now does not hold up the others
-            print(f"{day}: not judged: {type(e).__name__}: {e}")
+            print(f"{day}: not judged: {type(e).__name__}" + ("" if public.on_github() else f": {e}"))
             code = 1
-            continue
-        if a.keep:
-            for d, why in told_later(day, runs).items():
-                if counts(d):
-                    code |= add_late(repo, token, d, {"day": d, "eligible": False, "no_session": False, "reasons": why, "commits": [], "runs": []}, [], late)
-        if day in again and not (changed(old[day], runs) and counts(day)):
-            print(f"{day}: no new evidence")
-            continue
-        v = judge(day, h, runs)
-        if day in again:
-            if v["eligible"]:
-                print(f"{day}: new evidence, and it still counts")
-            else:
-                code |= add_late(repo, token, day, v, runs, late)
-            continue
-        print(json.dumps(v, indent=1))
-        if a.keep and not v["no_session"]:
-            said = keep(repo, token, day, record(v, runs))
-            print(said)
-            code |= said not in ("kept", "already kept, not replaced")
     return code
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(public.guard(main))

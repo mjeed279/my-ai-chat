@@ -93,8 +93,10 @@ class Verdict(unittest.TestCase):
             r[0]["events"][-1]["bars_live"], r[1]["events"][-1]["bars_live"] = n
             return S.judge(DAY, (OPEN, CLOSE), r)
         self.assertTrue(told(239, 108)["eligible"])                      # 347 of 385 minutes
-        for n, why in (((239, 107), "346 live bars in 385 minutes"), ((0, 0), "0 live bars in 385 minutes"), ((None, 384), "the number of live bars is not known"), ((True, 384), "the number of live bars is not known")):
-            self.assertEqual(told(*n)["reasons"], [why])
+        for n, why in (((239, 107), "too_few_live_bars at 2026-12-28T20:55:00+00:00"), ((0, 0), "too_few_live_bars at 2026-12-28T20:55:00+00:00"), ((None, 384), "live_bars_unknown at 2026-12-28T20:55:00+00:00"), ((True, 384), "live_bars_unknown at 2026-12-28T20:55:00+00:00")):
+            v = told(*n)
+            self.assertEqual(v["reasons"], [why])
+            self.assertEqual(public.verdict(v)["reasons"], [why])           # and it may be published
 
     def test_two_versions_in_one_session_do_not_count_and_one_that_only_waited_does_not_matter(self):
         rows = day()
@@ -103,6 +105,34 @@ class Verdict(unittest.TestCase):
         rows[1]["commit"] = "d" * 40
         r = S.judge(DAY, (OPEN, CLOSE), rows)
         self.assertEqual((r["eligible"], r["reasons"]), (False, ["2 versions of the code ran in one session"]))
+        self.assertTrue(S.judge(DAY, (OPEN, CLOSE), [{**x, "code": "same"} for x in rows])["eligible"])      # only the website changed
+
+    def test_the_version_is_the_bots_own_files(self):
+        def tree(*rows):
+            return lambda u, t: json.dumps({"tree": [{"path": p, "sha": s, "type": "blob"} for p, s in rows]}).encode()
+        bot = [("trading/paper.py", "1"), (".github/workflows/paper-trading.yml", "2")]
+        a = S.code_of("o/r", "t", "c", tree(*bot, ("app.js", "3")))
+        self.assertEqual(a, S.code_of("o/r", "t", "c", tree(*bot, ("app.js", "4"))))
+        self.assertNotEqual(a, S.code_of("o/r", "t", "c", tree(("trading/paper.py", "9"), bot[1])))
+        self.assertEqual(a, S.code_of("o/r", "t", "c", tree(*bot, ("trading/research.py", "5"))))         # research is not the bot
+        mine = S.bot_files()
+        self.assertTrue({f"trading/{x}" for x in ("paper.py", "closer.py", "exposure.py", "risk.py", "strategies/noise.py", "strategy.py", "models.py", "run_journal.py", "live_guard.py", "paper.json")} <= mine, mine)
+        self.assertFalse({"trading/ml.py", "trading/research.py", "trading/shadow.py"} & mine)
+        for bad in (tree(("app.js", "3")), lambda u, t: b'{"truncated": true, "tree": []}'):
+            with self.assertRaises(RuntimeError):
+                S.code_of("o/r", "t", "c", bad)
+
+    def test_every_reason_of_a_verdict_is_a_sentence_that_may_be_published(self):
+        """All the flaws of the test below, judged again: none is "not shown"."""
+        real, seen = S.judge, []
+        with mock.patch.object(S, "judge", lambda *a: (seen.append(real(*a)), seen[-1])[1]):
+            res = unittest.TestResult()
+            for c in (Verdict("test_every_flaw_alone_is_enough"), Verdict("test_sixty_seconds_is_the_limit"), *unittest.defaultTestLoader.loadTestsFromTestCase(Collect)):
+                c.run(res)
+        self.assertTrue(res.wasSuccessful(), res.errors + res.failures)
+        self.assertGreater(len(seen), 15)
+        for v in seen:
+            self.assertEqual(S.public.verdict(v)["reasons"], v["reasons"])
 
     def test_sixty_seconds_is_the_limit(self):
         log = lambda s: [[ev(OPEN, "alive"), ev(OPEN + timedelta(seconds=s), "alive")]]  # noqa: E731
@@ -330,17 +360,21 @@ class Late(unittest.TestCase):
         next_day = shift(day())
         next_day[1]["events"].insert(5, {**RECORD, "status": "breach", "no_stop_s": 7.5, "t": next_day[1]["events"][4]["t"]})
         self.night(evening + timedelta(days=1), {DAY: day(), second: next_day}, branch)
-        self.assertEqual(branch["late"][DAY]["verdict"]["reasons"], ["a run of 2026-12-29 measured: exposure breach: 7.5"])
+        self.assertEqual(branch["late"][DAY]["verdict"]["reasons"], ["exposure breach: 7.5"])
         self.assertEqual(self.counts(branch), [second])
+
+    def sealed(self, raw):
+        with mock.patch.dict("os.environ", {"ALPACA_PAPER_SECRET": "s"}):
+            return public.seal({"orders": raw})
 
     def test_a_record_of_the_broker_that_changed_takes_a_matched_day_out(self):
         from trading import matching as M
-        branch = {"sessions": {DAY: {"verdict": {"day": DAY, "eligible": True, "commits": ["c"]}}}, "matching": {DAY: {"result": {"day": DAY, "matched": True, "raw_sha256": public.digest("a")}}}}
+        branch = {"sessions": {DAY: {"verdict": {"day": DAY, "eligible": True, "commits": ["c"]}}}, "matching": {DAY: {"result": {"day": DAY, "matched": True, "raw_hmac": self.sealed("a")}}}}
         base = {"day": DAY, "executions": 1, "positions": 1, "others": [], "states": {}, "config_commit": "c"}
 
         def night(r, raw, now=CLOSE + timedelta(days=1)):
             sent = []
-            with mock.patch.object(M, "datetime", mock.Mock(now=lambda tz: now)), mock.patch.object(S, "kept", lambda r, t, f, *a: dict(branch.get(f, {}))), mock.patch.object(M, "one_day", lambda *a: ({**base, **r}, raw)), \
+            with mock.patch.object(M, "datetime", mock.Mock(now=lambda tz: now)), mock.patch.object(S, "kept", lambda r, t, f, *a: dict(branch.get(f, {}))), mock.patch.object(M, "one_day", lambda *a: ({**base, **r}, {"orders": raw})), \
                     mock.patch.object(S, "keep", lambda r, t, d, x, f="sessions": (sent.append(f), branch.setdefault(f, {}).setdefault(d, x), "kept")[2]), contextlib.redirect_stdout(io.StringIO()) as out, \
                     mock.patch.dict("os.environ", {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "ALPACA_PAPER_KEY_ID": "PK-test", "ALPACA_PAPER_SECRET": "s"}):
                 code = M.main(["--keep"])

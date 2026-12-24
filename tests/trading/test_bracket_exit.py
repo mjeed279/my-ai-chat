@@ -579,7 +579,7 @@ class Experiment(unittest.TestCase):
             for x in private:
                 self.assertNotIn(f'"{x}"', text + json.dumps(saved))
             self.assertNotIn("qty", text + json.dumps(saved))
-            self.assertRegex(saved["raw_sha256"], "^[0-9a-f]{64}$")
+            self.assertRegex(saved["raw_hmac"]["record"], "^[0-9a-f]{64}$")
         with mock.patch.object(bracket_probe.Probe, "listed", side_effect=RuntimeError("7 shares at 663.5")):
             code, text, saved, b = self.main(bracket_probe, [], True)
             self.assertEqual((code, saved["failed"], held(b), working(b)), (1, "RuntimeError", 0, (0, 0)))

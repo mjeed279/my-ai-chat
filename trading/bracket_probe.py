@@ -8,8 +8,8 @@ ours. No process can promise that about its own death, so ``--clean-up`` does th
 one, for whatever an earlier run left behind; the workflow always runs it.
 
 The exit code is 1 when the broker does not behave as ``exit_mode: replace`` needs. On GitHub, whose
-logs and artifacts are public, only states, times and the verdict are shown and saved, and one
-SHA-256 of the full record; on your own machine everything is.
+logs and artifacts are public, only states, durations and the verdict are shown and saved, and a keyed
+seal of the full record (``public.seal``); on your own machine everything is.
 
 Questions, each answered from the broker's own records:
  1. After the entry fills, is the stop leg accepted as working, and after how long?
@@ -270,8 +270,8 @@ def shown(out: dict) -> dict:
     """The part without orders, sizes and prices: what may stand in a public log."""
     answers = {q: {**{k: v for k, v in a.items() if k in SHOWN}, **({"flat_after": a["position_after"] is None} if "position_after" in a else {})} for q, a in out.get("answers", {}).items()}
     ex = out.get("exposure") or {}
-    return {**{k: out[k] for k in ("symbol", "started", "verdict", "failed") if k in out}, "answers": answers,
-            "exposure": {k: ex[k] for k in ("status", "limit_s", "worst_no_stop_s") if k in ex}, "raw_sha256": public.digest(json.loads(json.dumps(out, default=str)))}
+    return {**{k: out[k] for k in ("symbol", "verdict", "failed") if k in out}, "day": str(out.get("started"))[:10], "answers": answers,
+            "exposure": {k: ex[k] for k in ("status", "limit_s", "worst_no_stop_s") if k in ex}, "raw_hmac": public.seal({"record": json.loads(json.dumps(out, default=str))})}
 
 
 def save(path: str, out: dict, view) -> dict:

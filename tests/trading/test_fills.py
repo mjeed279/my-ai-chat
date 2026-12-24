@@ -1,8 +1,5 @@
-import contextlib
-import io
 import unittest
 from datetime import datetime, timezone
-from unittest import mock
 
 from trading import fills
 
@@ -78,19 +75,6 @@ class Audit(unittest.TestCase):
         t = rows[1]
         self.assertTrue(t["latency_s"] is None and "bar_open" not in t and "timing_bps" not in t and "vs_stop_bps" not in t)
         self.assertEqual(fills.calibrate(rows)["fills"], 2)
-
-    def test_an_error_on_github_names_only_its_kind_and_place(self):
-        def breaks():
-            raise RuntimeError("7 shares at 663.5")
-        for github in ("true", ""):
-            err = io.StringIO()
-            with mock.patch.dict("os.environ", {"GITHUB_ACTIONS": github}), contextlib.redirect_stderr(err):
-                if github:
-                    self.assertEqual(fills.quiet(breaks), 1)
-                    self.assertRegex(err.getvalue(), r"^failed: RuntimeError at test_fills.py:\d+\n$")
-                else:
-                    with self.assertRaises(RuntimeError):
-                        fills.quiet(breaks)
 
     def test_client_refuses_everything_but_get(self):
         calls = []

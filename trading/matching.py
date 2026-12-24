@@ -16,7 +16,7 @@ Other clients' orders in the account are listed apart. If one of them closed sha
 session fails.
 
 The kept session is never changed. The result is a second file, ``matching/<day>.json``. That branch and
-the job's log are public, so only codes, counts and one SHA-256 of the raw rows leave the job
+the job's log are public, so only codes, counts and a keyed fingerprint of the raw rows leave the job
 (``public.py``); ``--details`` prints the reasons in full on the owner's own machine and is refused on
 GitHub. The logs come from the runs themselves, the symbol and the prefix from the configuration of the
 commit that traded, not from today's. A day that does not match is a red job. ``counted`` is the only place that joins the two: a session counts
@@ -37,6 +37,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from itertools import groupby
 
 from . import public, run_journal
+from .hours import close_time
 from .paper import EPS, NY, AlpacaPaper, _http
 
 ORDER = ("id", "client_order_id", "created_at", "submitted_at", "filled_at", "canceled_at", "expired_at", "failed_at", "replaced_at", "replaced_by", "replaces", "updated_at",
@@ -73,7 +74,8 @@ def recount(orders: list[dict], prefix: str, fills: list[dict], now: datetime) -
     """Our positions once more, by other means than exposure.py: everything that happened goes through one
     queue in time order, and the state between two moments is what counts. ``fills``: raw executions of all
     clients. A leg works from the execution that completes its parent, not from the order's own time stamp.
-    ``loose_s``: longest time that our stops could sell more than we held; exposure.py does not look at that."""
+    ``surplus_s``: longest time that our stops could sell more than was held. ``stray_s``: time that one of them
+    still worked after the position was gone. ``loose_s``: the worst of both, stops on the wrong side included."""
     size = {x["id"]: num(x["qty"]) for o in orders for x in (o, *(o.get("legs") or [])) if x.get("qty") is not None}
     queue, left, sign, ours, entries, whole = [], {}, {}, set(), set(), {}
     done: dict[str, float] = {}
@@ -105,16 +107,15 @@ def recount(orders: list[dict], prefix: str, fills: list[dict], now: datetime) -
                 queue.append((begin, "on", x["id"], 0.0))
                 if end:
                     queue.append((end, "off", x["id"], 0.0))
-    held = theirs = taken = bare = loose = loosest = 0.0
+    held = theirs = taken = bare = loose = loosest = much = 0.0
     working, out, cur, before = set(), [], None, None
 
     def leave(t, still=False):
-        nonlocal cur, bare
+        nonlocal cur, bare, much
         a, b = cur["start"].astimezone(NY), t.astimezone(NY)
-        cur.update(end=t, open=still, outside=a.date() != b.date() or a.time() < time(9, 30) or b.time() > time(16), no_stop_s=round(cur["no_stop_s"], 3))
-        cur["bad"] = cur["no_stop_s"] > BARE_S or cur["outside"] or cur["flipped"]
+        cur.update(end=t, open=still, outside=a.date() != b.date() or a.time() < time(9, 30) or b.time() > close_time(b.date()), no_stop_s=round(cur["no_stop_s"], 3), surplus_s=round(cur["surplus_s"], 3), stray_s=0.0)
         out.append(cur)
-        cur, bare = None, 0.0
+        cur, bare, much = None, 0.0, 0.0
     for t, batch in groupby([*sorted(queue, key=lambda e: e[0]), (now, "now", None, 0.0)], key=lambda e: e[0]):
         if before is not None:                                   # nothing changed between the last moment and this one
             guard = {s: sum(left[i] for i in working if sign[i] == s) for s in (1, -1)}
@@ -122,7 +123,11 @@ def recount(orders: list[dict], prefix: str, fills: list[dict], now: datetime) -
             spare = max(guard.values()) if not held else max(against - abs(held), guard[1 if held > 0 else -1])
             loose = loose + (t - before).total_seconds() if spare > EPS else 0.0
             loosest = max(loosest, loose)
+            if not cur and out and guard != {1: 0, -1: 0}:
+                out[-1]["stray_s"] += (t - before).total_seconds()
             if cur:
+                much = much + (t - before).total_seconds() if against > abs(held) + EPS else 0.0
+                cur["surplus_s"] = max(cur["surplus_s"], much)
                 bare = 0.0 if against >= abs(held) - EPS else bare + (t - before).total_seconds()
                 cur["no_stop_s"] = max(cur["no_stop_s"], bare)
         for _, what, i, q in batch:
@@ -142,7 +147,7 @@ def recount(orders: list[dict], prefix: str, fills: list[dict], now: datetime) -
                     q = (-1 if held > 0 else 1) * min(short, abs(held))
                     theirs, taken = theirs - q, taken + abs(q)
                 if cur is None:
-                    cur = {"start": t, "no_stop_s": 0.0, "flipped": i not in entries, "side": 1 if q > 0 else -1}
+                    cur = {"start": t, "no_stop_s": 0.0, "surplus_s": 0.0, "flipped": i not in entries, "side": 1 if q > 0 else -1}
                 held = held + q if abs(held + q) >= EPS else 0.0
                 if not held:
                     leave(t)
@@ -151,6 +156,10 @@ def recount(orders: list[dict], prefix: str, fills: list[dict], now: datetime) -
         before = t
     if cur:
         leave(now, True)
+    for x in out:
+        x["bad"] = max(x["no_stop_s"], x["surplus_s"], x["stray_s"]) > BARE_S or x["outside"] or x["flipped"]
+        x["stray_s"] = round(x["stray_s"], 3)
+        loosest = max(loosest, x["surplus_s"], x["stray_s"])
     return {"positions": out, "taken": taken, "loose_s": round(loosest, 3), "held": held}
 
 
@@ -260,7 +269,7 @@ def match(day: str, prefix: str, symbol: str, orders: list[dict], fills: list[di
         name, ok = f"position {x['start'].isoformat()}", "breach" if x["bad"] else "ok"
         if any(s != ok or type(n) not in (int, float) or not abs(n - x["no_stop_s"]) <= AGREE_S for s, n in said.get(k, ())):
             why.append(f"{name}: the log says {sorted(said[k], key=str)}, the broker's records give {ok} {x['no_stop_s']} s")
-        if x["bad"]:
+        if x["no_stop_s"] > BARE_S or x["outside"] or x["flipped"]:
             why.append(f"{name}: {x['no_stop_s']} s without a stop")
     others = sorted({str(flat[i].get("client_order_id")) for i in by if i not in ours})
     return {"day": day, "matched": not why, "reasons": why, "executions": len(seen), "positions": sum(not x["open"] for x in found.values()), "others": others,
@@ -312,28 +321,37 @@ def config_of(repo: str, token: str, commits: list[str], get=run_journal._get) -
         blob = json.loads(get(f"{run_journal.API}/repos/{repo}/contents/trading/paper.json?ref={c}", token))
         found.append({k: json.loads(base64.b64decode(blob["content"]))[k] for k in ("symbol", "client_prefix", "start_date")})
     if not found or any(x != found[0] for x in found):
-        raise RuntimeError(f"config: {len(found)} versions that do not agree")
+        raise Never(f"config: {len(found)} versions that do not agree")
     return found[0]
+
+
+class Never(RuntimeError):
+    """This day can never be matched, whatever is tried later: the reason is kept and it does not count."""
 
 
 def one_day(broker: AlpacaPaper, repo: str, token: str, day: str, verdict: dict, get=run_journal._get) -> tuple[dict, dict]:
     """(result in full, the raw rows it was made from). Neither may be printed on GitHub."""
     from .session import collect, hours
-    cfg = config_of(repo, token, verdict["commits"], get)
+    commits = verdict.get("traded") or verdict["commits"]
+    if not commits:
+        raise Never("no run touched this session")
+    cfg = config_of(repo, token, commits, get)
     span = hours(broker, day)
     if span is None:
         raise RuntimeError("a kept session on a day without one")
     runs = collect(repo, token, day, span, get)
-    lost = [r["id"] for r in runs if r["problem"]]
-    if lost:
-        raise RuntimeError(f"{len(lost)} logs cannot be read any more")
+    lost = {r["id"] for r in verdict["runs"]} - {r["id"] for r in runs if not r["problem"]}
+    if lost or not runs:                         # the verdict read them all: GitHub may answer in full again tomorrow, until it deletes them
+        if verdict.get("eligible") is True and date.fromisoformat(day) > datetime.now(timezone.utc).date() - timedelta(days=80):
+            raise RuntimeError(f"{len(lost)} logs are missing now")
+        raise Never(f"{len(lost)} logs cannot be read any more")
     orders = [slim(o) for o in broker.orders(cfg["symbol"], f"{cfg['start_date']}T00:00:00Z")]
     fills = [f for f in activities(broker, day) if f["symbol"] == cfg["symbol"]]
     logs = [e for r in runs for e in r["events"] or []]
     r = match(day, cfg["client_prefix"], cfg["symbol"], orders, fills, logs)
     its = {f["order_id"] for f in fills}
     rows = [o for o in orders if o["id"] in its or any(x["id"] in its for x in o["legs"]) or str(o["created_at"])[:10] == day]
-    return {**r, "config_commit": verdict["commits"][0]}, {"orders": rows, "executions": fills, "logs": logs}
+    return {**r, "config_commit": commits[0]}, {"orders": rows, "executions": fills, "logs": logs}
 
 
 def main(argv=None) -> int:
@@ -355,33 +373,34 @@ def main(argv=None) -> int:
     again = [d for d in counted(verdicts, results, {*late, *late_matching})["counted"] if d >= recent] if a.keep and not a.day else []
     for day in [a.day] if a.day else [*sorted(set(sessions) - set(done)), *again]:
         try:
-            r, raw = one_day(broker, repo, token, day, verdicts[day])
+            try:
+                r, raw = one_day(broker, repo, token, day, verdicts[day])
+            except Never as e:
+                r, raw = {"day": day, "matched": False, "reasons": [str(e)], "executions": 0, "positions": 0, "others": [], "states": {}}, None
+            if a.details:
+                print(json.dumps(r, indent=1))
+            data = public.check("matching", {"result": public.result(r, raw)})
+            folder = "late-matching" if day in again else "matching"
+            if day in again:                         # the logs may be gone by now: only other records of the broker are news
+                if r["matched"] or raw is None or data["result"]["raw_hmac"] == results[day].get("raw_hmac"):
+                    continue
+                late_matching[day] = data
+                print(f"{day}: it matched, and the broker's records of today do not")
+            else:
+                results[day] = data["result"]
+            print(json.dumps(data["result"], indent=1))
+            code |= not r["matched"]
+            if a.keep:
+                said = keep(repo, token, day, data, folder)
+                print(said)
+                code |= said not in ("kept", "already kept, not replaced")
         except Exception as e:                       # one day does not hold up the others; the text may hold account data
             print(f"{day}: not matched yet: {type(e).__name__}" + (f": {e}" if a.details else ""))
             code = 1
-            continue
-        if a.details:
-            print(json.dumps(r, indent=1))
-        data = public.check("matching", {"result": public.result(r, raw)})
-        if day in again:
-            if r["matched"] or data["result"]["raw_sha256"] == results[day].get("raw_sha256"):
-                continue
-            late_matching[day] = data
-            said = keep(repo, token, day, data, "late-matching")
-            print(f"{day}: matched before, and the broker's records of today do not: {said}")
-            code = 1
-            continue
-        results[day] = data["result"]
-        print(json.dumps(data["result"], indent=1))
-        code |= not r["matched"]
-        if a.keep:
-            said = keep(repo, token, day, data, "matching")
-            print(said)
-            code |= said not in ("kept", "already kept, not replaced")
     c = counted(verdicts, results, {*late, *late_matching})
     print(json.dumps(c, indent=1))
     return int(code)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(public.guard(main))

@@ -178,5 +178,5 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    from .fills import quiet
-    raise SystemExit(quiet(main))
+    from . import public
+    raise SystemExit(public.guard(main))

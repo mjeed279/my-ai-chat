@@ -230,7 +230,13 @@ class Independent(unittest.TestCase):
         self.assertAlmostEqual(sum(abs(q) for _, q in cuts), b["taken"])
         self.assertEqual(len(a["positions"]), len(b["positions"]))
         for x, y in zip(a["positions"], b["positions"]):
-            self.assertEqual((exposure.ts(x["start"]), exposure.ts(x["end"]), bool(x.get("still_open")), x["flipped"], x["start"] in a["breaches"]), (y["start"], y["end"], y["open"], y["flipped"], y["bad"]))
+            self.assertEqual((exposure.ts(x["start"]), exposure.ts(x["end"]), bool(x.get("still_open")), x["flipped"], x["outside_session_s"] > 0), (y["start"], y["end"], y["open"], y["flipped"], y["outside"]))
+            if "surplus_s" in x:                                  # since exposure.py measures it too, both must judge alike
+                self.assertAlmostEqual(x["surplus_s"], y["surplus_s"], delta=M.AGREE_S)
+                self.assertAlmostEqual(x["stray_s"], y["stray_s"], delta=M.AGREE_S)
+                self.assertEqual(x["start"] in a["breaches"], y["bad"])
+            else:
+                self.assertEqual(x["start"] in a["breaches"], y["no_stop_s"] > M.BARE_S or y["outside"] or y["flipped"])
             self.assertAlmostEqual(x["no_stop_s"], y["no_stop_s"], delta=M.AGREE_S)
         return b
 
@@ -254,17 +260,17 @@ class Independent(unittest.TestCase):
         self.assertEqual((len(b["positions"]), b["loose_s"], b["held"], b["taken"]), (14, 0, 0, 0))
 
     def test_the_known_difference_a_stop_for_more_than_is_held(self):
-        """exposure.py asks only whether the stops cover the position: 5 shares held and a stop for 9 is "ok" there."""
+        """exposure.py asked only whether the stops cover the position: 5 shares held and a stop for 9 was "ok" there."""
         o = [{**order("in", f"{P}-e-1", "buy", qty=5, filled=5, avg="600", done="17:30:10"), "legs": []},
              {**order("s", f"{P}-s-1-0", "sell", "canceled", qty=9, filled=0, made="17:30:11", type="stop", stop_price="590", canceled_at=f"{DAY}T17:59:59Z"), "legs": []},
              {**order("out", f"{P}-x-1-0", "sell", qty=5, filled=5, avg="601", made="18:00:00", done="18:00:01"), "legs": []}]
         f = [fill("a", "in", "buy", 5, 600, "17:30:10", 5), fill("b", "out", "sell", 5, 601, "18:00:01", 5)]
         _, a = judged(o, P, f, M.ts(f"{DAY}T21:00:00Z"))
-        self.assertEqual((a["status"], self.same(o, P, f, M.ts(f"{DAY}T21:00:00Z"))["loose_s"]), ("ok", 1788.0))
+        self.assertEqual(self.same(o, P, f, M.ts(f"{DAY}T21:00:00Z"))["loose_s"], 1788.0)
         logs = [{"kind": "order_confirmed", "order": x["client_order_id"]} for x in o] + [{"kind": "entry", "order": f"{P}-e-1", "side": 1, "filled_qty": 5, "fill_price": 600}] \
             + [{"kind": "exposure", "status": "ok", **{k: x[k] for k in ("start", "end", "no_stop_s")}} for x in a["positions"]]
         r = M.match(DAY, P, "QQQ", o, f, logs)
-        self.assertEqual((r["matched"], len(r["reasons"])), (False, 1), r["reasons"])
+        self.assertIs(r["matched"], False)
         self.assertEqual(public.result(r)["reasons"], ["exposure_differs"])
         o[1]["qty"] = "5"
         self.assertEqual(M.match(DAY, P, "QQQ", o, f, logs)["reasons"], [])

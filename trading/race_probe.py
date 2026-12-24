@@ -115,11 +115,11 @@ def result(rows: list[dict], ex: dict) -> dict:
 def shown(out: dict) -> dict:
     """The part without orders, sizes and prices: what may stand in a public log."""
     r, ex = out.get("result") or {}, out.get("exposure") or {}
-    return {**{k: out[k] for k in ("symbol", "started", "failed") if k in out},
+    return {**{k: out[k] for k in ("symbol", "failed") if k in out}, "day": str(out.get("started"))[:10],
             "rounds": [{**{k: x[k] for k in ("round", "how", "wait", "stop_when_acting", "moved", "settled", "stop") if k in x}, "refused": "refused" in x or "move_refused" in x} for x in out.get("rounds", [])],
             "result": {**{k: r[k] for k in ("never_reversed", "stops_filled", "targets_filled", "orders_filled_in_parts", "brackets_where_stop_and_target_both_sold") if k in r},
                        "flat": bool(r) and abs(r["net"]) < EPS and not r.get("position_left")},
-            "exposure": {k: ex[k] for k in ("status", "limit_s", "worst_no_stop_s") if k in ex}, "raw_sha256": public.digest(json.loads(json.dumps(out, default=str)))}
+            "exposure": {k: ex[k] for k in ("status", "limit_s", "worst_no_stop_s") if k in ex}, "raw_hmac": public.seal({"record": json.loads(json.dumps(out, default=str))})}
 
 
 def main(argv=None) -> int:

@@ -125,7 +125,8 @@ BEAT = timedelta(seconds=20)          # how often a running session marks its lo
 FAR_TARGET = 0.20                         # a bracket's target, out of reach until we move it
 EXIT_PADS = (0.002, 0.01)                 # how far through the last price the moved target goes, first and second try
 EXIT_TRIES = 4                            # moves in one go; then again within the minute, the stop still working
-PART_WAIT_S = 1.5                         # Alpaca cancels the whole stop at the target's first partial fill: finish at once
+PART_WAIT_S = 1.5                         # a part of an order is without a stop until the rest has filled: an exit's (Alpaca cancels
+#                                           the whole stop at the target's first partial fill) and an entry's (its stop sleeps until then)
 EXIT_WAIT_S = 10.0                        # then the next step; the stop works all the while
 ORDER = (dict, ("id", "status"))
 
@@ -1243,11 +1244,12 @@ class Runner:
             return
         self.confirmed[cid] = self.reads
         self.log("order_confirmed", order=cid)
-        cur = self._wait(o["id"])
+        cur = self._wait(o["id"], part=PART_WAIT_S)
         status = cur.get("status")
         if status != "filled":                # partial or still working: stop the remainder
             self.cancel(o["id"])
             cur = self._wait(o["id"], seconds=10) or cur
+            self.cover_part(cur, sig, cid)
         px = float(cur["filled_avg_price"]) if cur.get("filled_avg_price") else None
         filled = _filled(cur)
         self.log("entry", side=sig.side, qty=qty, filled_qty=filled, status=status, signal_close=bar.close,
@@ -1256,6 +1258,29 @@ class Runner:
                  slippage_bps_vs_signal_close=None if px is None else round((px - bar.close) / bar.close * 1e4 * sig.side, 2),
                  late_s=round(late.total_seconds(), 1), fill_s=round((self.now() - t0).total_seconds(), 1))
         self.reconcile()                      # exact protection and the cap, for what actually filled
+
+    def cover_part(self, entry: dict, sig: Signal, cid: str) -> None:
+        """A stop for the part of an entry that filled, with nothing asked in between: the entry has ended,
+        so its count is final. Its own stop, for the whole size, must have ended first. The id is
+        the one that ``ensure_protection`` would use: whoever comes second is refused. Whatever fails or
+        stays unclear here, the look at the broker right after it decides as always."""
+        n = _filled(entry)
+        if entry.get("status") not in FINAL or entry.get("status") == "filled" or n < EPS:
+            return
+        try:
+            for x in entry.get("legs") or []:
+                if x.get("status") not in FINAL:
+                    self.cancel(x["id"])
+                    x = self._wait(x["id"], seconds=3)
+                if x.get("status") not in FINAL or _filled(x) > EPS:
+                    return
+            sid = f"{self.prefix}-s-{cid[len(self.prefix) + 3:]}-0"
+            self.broker.submit_stop(self.sym, n, -sig.side, sig.stop, sid)
+            self.confirmed[sid] = self.reads
+            self.log("order_confirmed", order=sid)
+            self.log("part_covered", order=sid, qty=n, stop=round(sig.stop, 2))
+        except RuntimeError as e:
+            self.log("part_cover_failed", order=cid, error=str(e)[:160], duplicate=is_duplicate(e))
 
     # bars and session ----------------------------------------------------------------
     def on_bar(self, bar: Bar, live: bool, b: Book | None = None) -> None:

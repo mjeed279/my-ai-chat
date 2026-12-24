@@ -13,6 +13,7 @@ from unittest import mock
 from tests.trading.test_network_faults import session
 from tests.trading.test_paper import FakeAlpaca, calls, first, hold, kinds, make, utc
 from trading import exposure, paper, public, sealed
+from trading.live_guard import BarFilter
 from trading.models import Bar, Position, Signal
 from trading.risk import RiskLimits, RiskManager
 from trading.strategies.noise import NoiseBoundaryMomentum
@@ -295,6 +296,18 @@ class Protection(unittest.TestCase):
             r.run(max_minutes=20)
             self.assertEqual(len(calls(b, "entry")), entries)
             self.assertEqual("closer_absent" in [e.get("reason") for e in r.events if e["kind"] == "entries_blocked"], entries == 0)
+
+    def test_39_two_bad_bars_that_confirm_each_other_open_nothing(self):
+        r, b, _, _ = make(utc(9, 55), today_path=hold)
+        r.filter.jumped = datetime(2026, 1, 20, 9, 56)
+        run, r.warm_up = r.warm_up, lambda now: (run(now), setattr(r.filter, "jumped", datetime(2026, 1, 20, 9, 56)))
+        r.run(max_minutes=8)
+        self.assertEqual((calls(b, "entry"), [e["reason"] for e in r.events if e["kind"] == "reject"]), ([], ["price_jumped"]))
+        f = BarFilter()
+        bar = lambda m, c: Bar("QQQ", datetime(2026, 1, 20, 10, m), c, c, c, c, 1)
+        now = datetime(2026, 1, 20, 11)
+        self.assertEqual([len(f.take(bar(m, c), now)) for m, c in enumerate((100, 60, 60.1, 100))], [1, 0, 2, 0])
+        self.assertEqual(f.jumped, datetime(2026, 1, 20, 10, 2))
 
     def test_2_no_session_that_nobody_can_stop(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith("GITHUB_")} | {"ALPACA_PAPER_KEY_ID": "PK-test", "ALPACA_PAPER_SECRET": "s"}

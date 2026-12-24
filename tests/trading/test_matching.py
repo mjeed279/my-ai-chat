@@ -328,6 +328,26 @@ class Edges(unittest.TestCase):
         self.assertEqual(self.trade(qty=.4, stop=.3)[0], "breach")
         self.assertEqual(self.trade(qty=.4, stop_side="buy")[0], "breach")
 
+    def test_the_stop_of_an_entry_wakes_with_its_last_part(self):
+        t = lambda s: f"{DAY}T17:30:{s:02d}Z"  # noqa: E731
+        leg = {"id": "s", "client_order_id": "leg", "symbol": "QQQ", "side": "sell", "type": "stop", "qty": "0.8", "filled_qty": "0", "status": "new", "created_at": t(10), "submitted_at": t(10), "legs": []}
+        o = [{"id": "in", "client_order_id": f"{P}-e-1", "symbol": "QQQ", "side": "buy", "type": "market", "qty": "0.8", "filled_qty": "0.8", "filled_avg_price": "600", "status": "filled", "created_at": t(10), "submitted_at": t(10),
+              "filled_at": t(13), "legs": [leg]}]
+        f = [{**fill(i, "in", "buy", .4, 600, "x", 0), "transaction_time": t(s)} for i, s in (("a", 10), ("b", 13))]
+        _, a = judged(o, P, f, M.ts(t(50)))
+        (y,) = M.recount(o, P, f, M.ts(t(50)))["positions"]
+        self.assertEqual((a["positions"][0]["no_stop_s"], y["no_stop_s"], y["open"]), (3.0, 3.0, True))
+
+    def test_an_exit_in_two_orders_the_first_cancelled_after_a_part(self):
+        def two(o, f, e):
+            o[1].update(status="canceled", filled_qty="3", filled_avg_price="665.41", filled_at=None, canceled_at=f"{DAY}T18:00:17.3Z")
+            o.append(order("out2", f"{P}-x-1-1", "buy", qty=4, filled=4, avg="665.39", made="18:00:17.4", done="18:00:17.589552"))
+            f[4].update(order_id="out2", cum_qty="4")
+            e.append({"kind": "order_confirmed", "order": f"{P}-x-1-1"})
+            o.append({**order("none", f"{P}-e-7", "buy", "rejected", filled=0), "filled_qty": None})
+            e += [{"kind": "order_confirmed", "order": f"{P}-e-7"}, {"kind": "entry", "order": f"{P}-e-7", "side": 1, "filled_qty": None, "fill_price": None}]
+        self.assertEqual(Matching.clean(self, two)["reasons"], [])
+
     def test_a_stop_that_works_without_any_position(self):
         """Neither before the first entry nor on a day without one does exposure.py look."""
         lone = {**order("s", f"{P}-s-1-0", "sell", "canceled", qty=5, filled=0, made="15:00:00", type="stop", canceled_at=f"{DAY}T15:00:10Z"), "legs": []}

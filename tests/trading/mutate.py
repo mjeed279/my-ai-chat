@@ -150,7 +150,7 @@ class Result(unittest.TestResult):
         running = isinstance(test, unittest.TestCase) and not isinstance(test, unittest.loader._FailedTest) and not issubclass(kind, (ImportError, SyntaxError))
         self.say("crashed" if inside and running else "broken", name)
         self.bad += 1
-        if self.bad >= 5:
+        if self.bad >= 40:
             self.stop()
 
     def addFailure(self, test, err):

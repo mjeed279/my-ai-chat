@@ -30,6 +30,21 @@ class NotLocked(SystemExit):
     pass
 
 
+class Unread(NotLocked):
+    """The comment could not be read: nobody knows what it says."""
+
+
+def write_json(path: str, x, **how) -> None:
+    """All of it or nothing: a run that dies while writing leaves the earlier file as it was.
+    NaN and Infinity are refused, because no reader could trust them."""
+    part = f"{path}.part"
+    with open(part, "w", encoding="utf-8") as f:
+        json.dump(x, f, default=float, allow_nan=False, **how)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(part, path)
+
+
 def digest_of(files: dict[str, str]) -> str:
     """One fingerprint for the whole list {path: sha256}."""
     return hashlib.sha256("".join(f"{p} {h}\n" for p, h in sorted(files.items())).encode()).hexdigest()
@@ -43,22 +58,35 @@ def read_comment(number: int) -> dict:
         return json.load(r)
 
 
-def reviewed(lock: dict, registration: str) -> None:
-    number = (lock.get("review") or {}).get("comment")
-    if type(number) is not int:
+def written(number, owner: bool = True) -> str:
+    """The text of a public comment that the reviewer's application wrote (``owner``: or the owner by
+    hand) and nobody edited since."""
+    if type(number) is not int or number < 1:
         raise NotLocked("not locked: no approval comment is named")
     try:
         c = read_comment(number)
         app, who = c["performed_via_github_app"], c["user"]["login"]    # a missing field is not "no application"
         body, same = str(c["body"]), c["created_at"] == c["updated_at"]
-    except (OSError, ValueError, KeyError, TypeError) as e:
-        raise NotLocked(f"not locked: the approval could not be read ({type(e).__name__})") from None
-    if who != OWNER or not (app is None or app.get("slug") in REVIEWER_APPS):
+        slug = None if app is None else app.get("slug", "")
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
+        raise Unread(f"not locked: the approval could not be read ({type(e).__name__})") from None
+    if who != OWNER or not (slug in REVIEWER_APPS or owner and app is None):
         raise NotLocked("not locked: the approval was not written by the reviewer or the owner")
     if not same:
         raise NotLocked("not locked: the approval was edited after it was written")
-    if f"APPROVE {registration} {digest_of(lock.get('sha256', {}))}" not in [x.strip(" `\t") for x in body.splitlines()]:
+    return body
+
+
+def lines(body: str) -> list[str]:
+    return [x.strip(" `\t") for x in body.splitlines()]
+
+
+def reviewed(lock: dict, registration: str) -> str:
+    """The approval's text, once it is known to approve exactly the files of this lock."""
+    body = written((lock.get("review") or {}).get("comment"))
+    if f"APPROVE {registration} {digest_of(lock.get('sha256', {}))}" not in lines(body):
         raise NotLocked("not locked: the approval is not for these files")
+    return body
 
 
 def create_ref(token: str, ref: str, sha: str) -> int:

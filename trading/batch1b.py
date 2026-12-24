@@ -1,5 +1,9 @@
 """Runner of batch 1-b (``trading/prereg/batch1b.json``), frozen by hash like trading/confirm.py.
 
+Both phases have run and will not run again. The registered files have changed since then, so
+``check`` names them. The commit in each result file reproduces it: e85d7a1 for phase 1, 5a8fa9c
+for phase 2 (`git checkout <commit>`). No stored result was made by the present code.
+
     python -m trading.batch1b lock
     python -m trading.batch1b phase1 --csv QQQ.csv --out phase1.json     # tracks A, B, C on 2016-2023
     python -m trading.batch1b phase2 --csv QQQ.csv --out phase2.json     # one confirmation on 2024-2026

@@ -20,7 +20,7 @@ Safety, all in code:
   replaced; if that fails, entries stop and the position is liquidated.
 - A failed connection never ends the process: reads and cancels are retried, an order whose
   answer was lost is looked up by its client id before it is sent again, and anything still
-  failing blocks entries while protection and exits keep being retried (every 5 s while the
+  failing blocks entries while protection and exits keep being retried (every second while the
   position may be without a stop).
 - Protection comes first at start-up, before market data; a position left from an earlier day
   is closed when the market is open and reported as a failed job when it is closed.
@@ -127,13 +127,14 @@ FAR_TARGET = 0.20                         # a bracket's target, out of reach unt
 EXIT_PADS = (0.002, 0.01)                 # how far through the last price the moved target goes, first and second try
 EXIT_TRIES = 4                            # moves in one go; then again within the minute, the stop still working
 STOP_PADS = (0.0005, 0.0, -0.0001)       # exit_mode stop: how far through the last price the stop goes; the next one after a refusal
+EXPOSED_LOOK_S = 1.0                      # while our position may be without a stop, the next look comes this soon
 MAX_QUOTE_AGE_S, QUOTE_WAIT_S = 2.0, 5.0  # a stop is moved only on a quote this fresh; for one it waits this long, the stop working
 MAX_SPREAD = 0.002                        # a wider quote is no price
 NEAR_WAIT_S = 20.0                        # so long a stop next to the price is only watched: it is about to do the exit itself
-STOP_GAP = 0.0005                         # a stop this near to the price could be triggered while it is moved: it is cancelled instead
+STOP_GAP = 0.0005                         # a stop this near to the price could be triggered while it is moved: it is watched first
 PART_WAIT_S = 1.5                         # a part of an order is without a stop until the rest has filled: an exit's (Alpaca cancels
 #                                           the whole stop at the target's first partial fill) and an entry's (its stop sleeps until then)
-PART_STEPS, PART_BUDGET_S = 9, 3.0        # what follows that wait takes about so many requests; all of it must fit into the 5 s
+PART_STEPS, PART_BUDGET_S = 7, 4.7        # what follows that wait takes about so many requests; all of it, from the entry on, must fit into this
 EXIT_WAIT_S = 10.0                        # then the next step; the stop works all the while
 ORDER = (dict, ("id", "status"))
 
@@ -375,7 +376,15 @@ class AlpacaPaper:
         return self._call("GET", f"/v2/orders/{order_id}?nested=true", shape=ORDER)
 
     def cancel(self, order_id: str) -> None:
-        self._call("DELETE", f"/v2/orders/{order_id}", ok=(200, 204, 404, 422))
+        """Alpaca says 204. An empty 200 may come from something in between and says nothing about the order."""
+        for i in range(3):
+            status, data = self._request("DELETE", f"/v2/orders/{order_id}")
+            if status in (204, 404, 422):
+                return
+            if status != 200:
+                raise (BrokerError if status in TRANSIENT else RuntimeError)(f"DELETE /v2/orders/{order_id} -> {status}: {data.get('message', data) if isinstance(data, dict) else data}")
+            self.sleep(0.1)
+        raise BrokerError(f"DELETE /v2/orders/{order_id}: no confirmation")
 
     def submit_entry(self, symbol: str, qty: float, side: int, stop: float, client_id: str,
                      target: float | None = None) -> dict:
@@ -1016,7 +1025,7 @@ class Runner:
     def ensure_protection(self, b: Book, mark: float | None = None) -> bool:
         """One working stop of ours covering exactly the position; replace it if not. If that
         fails: block entries and liquidate. True only when such a stop has been seen working;
-        everything else leaves ``exposed`` set, so the next look comes within 5 seconds."""
+        everything else leaves ``exposed`` set, so the next look comes within a second."""
         if not b.qty:
             return True
         need = abs(b.qty)
@@ -1077,33 +1086,47 @@ class Runner:
                 self.log("unprotected_position", qty=b.qty, note="exit and stop both failed; retried every minute")
             return False
 
-    def _wait(self, order_id: str, done=FINAL, seconds: float = 20, part: float | None = None) -> dict:
+    def _wait(self, order_id: str, done=FINAL, seconds: float = 20, part: float | None = None, sent: float | None = None, again: bool = False) -> dict:
         """Poll an order until it is final: every 0.25 s for 3 s (a cancelled stop leaves the
         position bare until we see it), then every second. ``part``: once it has filled in part, wait
         only this much longer, polling fast; less when the broker answers slowly, because the same slow
         requests must still place the stop. Time spent in requests counts; a request that is already
-        under way when the time is up can still overrun it (4 s an attempt, three attempts)."""
-        cur, t0, whole, asked, spent = {}, self.mono(), seconds, 0, 0.0
+        under way when the time is up can still overrun it (4 s an attempt, three attempts).
+        ``sent``: when the order was sent; from then on the part may be bare, and an answer that never
+        comes does not stop that clock. ``again``: the order was cancelled, and is cancelled once more every
+        second while it still works: an answer that looks like a yes need not come from the broker."""
+        cur, t0, asked, spent = {}, self.mono(), 0, 0.0
+        first = 0.0 if sent is None else t0 - sent            # how long the sending took
+        asked_at, part_at = t0, None
         while True:
             at = self.mono()
+            seen = True
             try:
                 cur = self.broker.order(order_id)
             except RuntimeError:
-                pass
+                seen = False
             waited = self.mono() - t0
             asked, spent = asked + 1, spent + self.mono() - at
             if cur.get("status") in done or waited >= seconds:
                 return cur
-            if part is not None and seconds == whole and cur.get("status") == "partially_filled":
-                seconds = min(whole, waited + min(part, max(0.0, PART_BUDGET_S - PART_STEPS * spent / asked)))
             step = 0.25 if waited < 3 or part is not None else 1.0
+            if part is not None and (cur.get("status") == "partially_filled" or not seen):
+                late = PART_BUDGET_S - first - step - PART_STEPS * max(first, spent / asked)      # the last moment to act, on this clock
+                part_at = waited if part_at is None and seen else part_at
+                until = min(max(0.0, late), seconds if part_at is None else part_at + part)
+                if waited >= until:
+                    return cur
+                step = min(step, max(0.05, until - waited))
+            if again and self.mono() - asked_at >= 1.0:
+                self.cancel(order_id)
+                asked_at = self.mono()
             self.sleep(min(step, max(0.05, seconds - waited)))
 
     def cancel_and_settle(self, orders: list, seconds: float = 10) -> bool:
         """Cancel and see each order reach a final state. False when any is still unresolved."""
         for o in orders:
             self.cancel(o["id"])
-        return all([self._wait(o["id"], seconds=seconds).get("status") in FINAL for o in orders])
+        return all([self._wait(o["id"], seconds=seconds, again=True).get("status") in FINAL for o in orders])
 
     # exits ---------------------------------------------------------------------------
     def flatten(self, why: str) -> bool:
@@ -1116,7 +1139,7 @@ class Runner:
         finally:
             self._flattening = False
         if not ok:
-            self.exit_due = self.exit_due or why   # retried every minute, or every 5 s while exposed
+            self.exit_due = self.exit_due or why   # retried every minute, or every second while exposed
         return ok
 
     def close_out(self, why: str, until: datetime) -> bool:
@@ -1177,21 +1200,23 @@ class Runner:
                 self.sleep(1)
                 moved += 1
                 continue
-            near, quote = False, None
+            quote = None
             if self.exit_mode == "stop" and self.movable(b) and not self.triggered(b) and not self.last_resort(why, moved) and moved < EXIT_TRIES:
                 quote = self.fresh_quote()
                 if quote is None:                  # no price: the stop stays and works. Without one it goes only at the last resort
                     self.log("exit_price_stale", reason=why, note="no fresh quote: the stop is neither moved nor taken away")
                     moved += why in EMERGENCY      # the owner's order to close now waits only for so many
                     continue
-                near = self.near(b, quote)
-                if near and (self.now() - t0).total_seconds() < NEAR_WAIT_S:
-                    self.sleep(1)                  # it is triggered in a moment, at this price, or the price leaves it
-                    near_looks += 1
-                    continue
-                if near:
-                    self.log("exit_near_stop", reason=why, note="the stop could be triggered while it is moved: cancel, count, then sell the rest")
-            if self.exit_mode == "stop" and self.movable(b) and not near and not self.last_resort(why, moved):
+                if self.near(b, quote):
+                    if (self.now() - t0).total_seconds() < NEAR_WAIT_S:
+                        self.sleep(1)              # it is triggered in a moment, at this price, or the price leaves it
+                        near_looks += 1
+                        continue
+                    # Taking it away would leave the position bare until a market order fills: for certain, each time. That
+                    # the broker sells twice when it fills in the moment of the move has not been seen (13 of 13 on
+                    # Alpaca paper, 2026-12-24), and the size is checked right after the move.
+                    self.log("exit_near_stop", reason=why, note="moved all the same: the size is checked right after")
+            if self.exit_mode == "stop" and self.movable(b) and not self.last_resort(why, moved):
                 keep = True
                 if moved >= EXIT_TRIES:
                     break                          # the stop works: leave it at the price and try again later
@@ -1201,7 +1226,7 @@ class Runner:
                 moved += 1
                 continue
             if self.exit_mode == "stop":
-                keep = self.movable(b) and not near
+                keep = self.movable(b)
             if self.exit_mode != "cancel" and b.exits():
                 if keep:
                     self.failed = True
@@ -1415,7 +1440,8 @@ class Runner:
         self.stop_hint = sig.stop
         cid = f"{self.prefix}-e-{bar.ts:%Y%m%d%H%M}{'L' if sig.side > 0 else 'S'}"
         self.log("entry_sending", order=cid)  # before the request: a run that dies here leaves a trace
-        self.exposed = True                   # until a look at the broker has shown the stop: a failed look is repeated in 5 s
+        self.exposed = True                   # until a look at the broker has shown the stop: a failed look is repeated in a second
+        sent = self.mono()
         try:
             if self.exit_mode == "replace":
                 far = round(bar.close * (1 + FAR_TARGET * sig.side), 2)
@@ -1431,11 +1457,11 @@ class Runner:
             return
         self.confirmed[cid] = self.reads
         self.log("order_confirmed", order=cid)
-        cur = self._wait(o["id"], part=PART_WAIT_S)
+        cur = self._wait(o["id"], part=PART_WAIT_S, sent=sent)
         status = cur.get("status")
         if status != "filled":                # partial or still working: stop the remainder
             self.cancel(o["id"])
-            cur = self._wait(o["id"], seconds=10) or cur
+            cur = self._wait(o["id"], seconds=10, again=True) or cur
             self.cover_part(cur, sig, cid)
         px = float(cur["filled_avg_price"]) if cur.get("filled_avg_price") else None
         filled = _filled(cur)
@@ -1456,14 +1482,20 @@ class Runner:
             return
         try:
             for x in entry.get("legs") or []:
-                if x.get("status") not in FINAL:
-                    self.cancel(x["id"])
-                    x = self._wait(x["id"], seconds=3)
-                if x.get("status") not in FINAL or _filled(x) > EPS:
+                if _filled(x) > EPS or x.get("status") not in FINAL and not self.cancel(x["id"]):
                     return
+            # It sleeps, and with its entry ended it never wakes: nobody waits for its end. If it sold something all
+            # the same, the position, asked for after that, is smaller.
             # Somebody may have closed it meanwhile (the closer, the owner): a stop for shares that are gone
             # could open a position the other way.
-            if self.broker_qty()[0] * sig.side < n - EPS:
+            for i in range(3):
+                try:
+                    held = self.broker_qty()[0]
+                    break
+                except RuntimeError:
+                    if i == 2:
+                        raise
+            if held * sig.side < n - EPS:
                 self.log("part_gone", order=cid, qty=n)
                 return
             sid = f"{self.prefix}-s-{cid[len(self.prefix) + 3:]}-0"
@@ -1570,10 +1602,10 @@ class Runner:
             self.log("alive")
 
     def pause(self, seconds: float) -> None:
-        """Sleep, but look every 5 s while the position may be without a stop."""
+        """Sleep, but look every second while the position may be without a stop."""
         end = self.now() + timedelta(seconds=seconds)
         while self.exposed and self.now() < end:
-            self.sleep(min(5.0, max(0.1, (end - self.now()).total_seconds())))
+            self.sleep(min(EXPOSED_LOOK_S, max(0.1, (end - self.now()).total_seconds())))
             self.guarded(self.minute)
             self.beat()
         while (left := (end - self.now()).total_seconds()) > 0:

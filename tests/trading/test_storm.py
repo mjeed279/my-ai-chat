@@ -25,6 +25,21 @@ class Storm(unittest.TestCase):
             with self.subTest(seed):
                 self.assertEqual(flaws(seed, closer=True, mode="stop")[0], [])
 
+    def longest(self, seed, part, **kw):
+        out, _, b, _ = flaws(seed, closer=True, mode="stop", **kw)
+        self.assertEqual(out, [])
+        return b.facts[part]
+
+    def test_sessions_that_were_over_the_limit_stay_under_it(self):
+        """One seed for each cause that could be removed (coordination/results/entry-exit-causes.md). Those whose
+        cause is the broken connection itself are listed there and are still over."""
+        for seed in (11, 13, 14, 18, 26, 290, 322):
+            with self.subTest(entry=seed):
+                self.assertLess(self.longest(seed, "entry", hard=True), 5)
+        for seed in (0, 20, 165, 266):
+            with self.subTest(exit=seed):
+                self.assertEqual((self.longest(seed, "exit", near=True), self.longest(seed, "other", near=True)), (0.0, 0.0))
+
     def test_a_failed_look_after_an_entry_is_repeated_in_seconds(self):
         looks, sent = [], []
 

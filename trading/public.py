@@ -20,7 +20,11 @@ import sys
 # lines of our own logs: when, what, and why; no order id, amount or price
 EVENT = frozenset(("t", "kind", "reason", "status", "no_stop_s", "bare_s", "seconds", "from", "to", "bars", "bars_live", "bars_over_45s", "bar_delay_s_p50", "bar_delay_s_p90",
                    "bar_delay_s_max", "sessions", "blocked", "blind"))
-VERDICT = frozenset(("day", "commits", "traded", "runs", "eligible", "no_session", "reasons", "open", "close", "entries_blocked", "workflow", "id", "title", "conclusion"))
+VERDICT = frozenset(("day", "commits", "traded", "runs", "eligible", "no_session", "reasons", "open", "close", "entries_blocked"))
+# the lines that tell how the process ran. When it traded is left out: a time to the second beside public quotes is nearly a price
+RUNNING = frozenset(("alive", "handoff", "session_end", "warm_up", "wait_open", "closed", "disabled", "account", "entries_blocked", "entries_unblocked", "broker_outage", "broker_back", "internal_error",
+                     "data_error", "leftover_position", "emergency_stop", "manual_flatten", "resume"))
+TITLES = r"run|scheduled|flatten|resume|broker-check|not shown"
 RESULT = frozenset(("day", "matched", "reasons", "executions", "positions", "others", "states", "raw_hmac", "config_commit"))
 WORD = re.compile(r"[A-Za-z][A-Za-z_ ]{0,79}")          # a reason in a log line is one of our own words, never a number or a text of the broker
 STATES = frozenset(("new", "accepted", "held", "filled", "partially_filled", "canceled", "expired", "rejected", "replaced", "suspended", "pending_new", "pending_cancel", "pending_replace", "done_for_day",
@@ -31,8 +35,8 @@ _T, _N = r"\d{4}-\d\d-\d\dT[\d:.]+(Z|\+00:00)?", r"\d{1,6}(\.\d{1,3})?"
 SENTENCES = [re.compile(p) for p in (
     r"the exchange was closed", r"\d+ versions of the code ran in one session", rf"runner silent for \d+ s from {_T}", rf"closer not watching for \d+ s from {_T}",
     r"the runner never ended the session", r"exposure breach: \d{1,6}(\.\d{1,6})?", r"exposure (breach|unknown)", r"the number of trades is not known", r"\d+ trades and \d+ exposure records", rf"[a-z_]{{1,40}} at {_T}",
-    r"paper-(trading|closer)\.yml \d+: (emergency stop|[a-z_]{1,20}|None|started again \(attempt \S{1,5}\): an earlier log may be hidden|ran the code of [\w./-]{1,100}"
-    r"|an empty log|a damaged log: line \d+ of \d+ is damaged|a damaged log|worked and left (no|\d+) logs?)")]
+    r"paper-(trading|closer)\.yml \d+: (emergency stop|[a-z_]{1,20}|None|started again \(attempt \S{1,5}\): an earlier log may be hidden|ran the code of [\w./+@-]{1,100}"
+    r"|an empty log|a damaged log|worked and left (no|\d+) logs?)")]
 # every reason of ``matching.match`` as a code. A new text without a line here becomes "other".
 CODES = (("execution_id", r"^execution .*: no id"), ("execution_order_unknown", r"^execution .*its order"), ("execution_does_not_fit", r"^execution .*does not fit"),
          ("execution_time", r"^execution .*(outside the life|of another day)"), ("execution_missing", r"^order .*(an execution is missing|executions give)"),
@@ -64,6 +68,10 @@ def event(e: dict) -> dict:
     return out
 
 
+def lines(rows: list[dict]) -> list[dict]:
+    return [event(e) for e in rows if e.get("kind") in RUNNING or str(e.get("kind")).startswith("closer_")]
+
+
 def result(r: dict, raw=None) -> dict:
     """A matching without the numbers of the account: ``others`` is how many, a reason is its code."""
     codes = sorted({next((c for c, p in CODES if re.search(p, w)), "other") for w in r["reasons"]})
@@ -74,7 +82,7 @@ def result(r: dict, raw=None) -> dict:
 
 def seal(raw) -> dict[str, str]:
     """{part: HMAC-SHA256 of it}. The key is the paper secret, which only the owner and the job have. Parts
-    apart, because the logs are gone after 90 days and the broker's records are not."""
+    apart, because the logs are gone after 90 days and the broker's records are not. After a new paper secret the old seals need the old one."""
     key = os.environ.get("ALPACA_PAPER_SECRET", "")
     if not key:
         raise Private("no key to seal the records with")
@@ -85,6 +93,7 @@ def verdict(v: dict) -> dict:
     """A session's verdict with only sentences that we know; anything else is "not shown"."""
     known = lambda s: s if isinstance(s, str) and any(p.fullmatch(s) for p in SENTENCES) else "not shown"  # noqa: E731
     return {**v, **({"reasons": [known(s) for s in v["reasons"]]} if "reasons" in v else {}),
+            **({"runs": [{**r, "title": r.get("title") if re.fullmatch(TITLES, str(r.get("title"))) else "not shown"} for r in v["runs"]]} if "runs" in v else {}),
             **({"entries_blocked": [[t, r if isinstance(r, str) and WORD.fullmatch(r) else "not shown"] for t, r in v["entries_blocked"]]} if "entries_blocked" in v else {})}
 
 
@@ -121,9 +130,10 @@ def check(folder: str, data: dict) -> dict:
              and all(text(r"[0-9a-f]{1,40}", c) for k in ("commits", "traded") for c in v.get(k, [])) and all(when(t) for t, _ in v.get("entries_blocked", [])), "verdict")
         for r in v.get("runs", []):
             only(r, {"workflow", "id", "title", "conclusion"}, "run")
-            form(text(r"[\w.-]{1,60}", r.get("workflow")) and type(r.get("id")) is int and text(r"[^\n]{0,80}", r.get("title")) and (r.get("conclusion") is None or text(r"[a-z_]{1,30}", r["conclusion"])), "run")
+            form(text(r"[\w.-]{1,60}", r.get("workflow")) and type(r.get("id")) is int and text(TITLES, r.get("title")) and (r.get("conclusion") is None or text(r"[a-z_]{1,30}", r["conclusion"])), "run")
         form(sealed(data.get("logs_hmac", {})), "logs_hmac")
         for name, rows in data.get("logs", {}).items():
+            form(text(r"paper-(trading|closer)\.yml:\d+", name), "log name")
             for e in rows or []:
                 only(e, EVENT, "event")
                 if event(e) != e:

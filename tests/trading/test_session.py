@@ -100,6 +100,10 @@ class Verdict(unittest.TestCase):
         a = S.code_of("o/r", "t", "c", tree(*bot, ("app.js", "3")))
         self.assertEqual(a, S.code_of("o/r", "t", "c", tree(*bot, ("app.js", "4"))))
         self.assertNotEqual(a, S.code_of("o/r", "t", "c", tree(("trading/paper.py", "9"), bot[1])))
+        self.assertEqual(a, S.code_of("o/r", "t", "c", tree(*bot, ("trading/research.py", "5"))))         # research is not the bot
+        mine = S.bot_files()
+        self.assertTrue({f"trading/{x}" for x in ("paper.py", "closer.py", "exposure.py", "risk.py", "strategies/noise.py", "strategy.py", "models.py", "run_journal.py", "live_guard.py", "paper.json")} <= mine, mine)
+        self.assertFalse({"trading/ml.py", "trading/research.py", "trading/shadow.py"} & mine)
         for bad in (tree(("app.js", "3")), lambda u, t: b'{"truncated": true, "tree": []}'):
             with self.assertRaises(RuntimeError):
                 S.code_of("o/r", "t", "c", bad)

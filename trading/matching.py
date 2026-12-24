@@ -240,8 +240,10 @@ def one_day(broker: AlpacaPaper, repo: str, token: str, day: str, verdict: dict,
     if span is None:
         raise RuntimeError("a kept session on a day without one")
     runs = collect(repo, token, day, span, get)
-    lost = [r["id"] for r in runs if r["problem"]]
-    if lost or not runs:
+    lost = {r["id"] for r in verdict["runs"]} - {r["id"] for r in runs if not r["problem"]}
+    if lost or not runs:                         # the verdict read them all: GitHub may answer in full again tomorrow, until it deletes them
+        if verdict.get("eligible") is True and date.fromisoformat(day) > datetime.now(timezone.utc).date() - timedelta(days=80):
+            raise RuntimeError(f"{len(lost)} logs are missing now")
         raise Never(f"{len(lost)} logs cannot be read any more")
     orders = [slim(o) for o in broker.orders(cfg["symbol"], f"{cfg['start_date']}T00:00:00Z")]
     fills = [f for f in activities(broker, day) if f["symbol"] == cfg["symbol"]]

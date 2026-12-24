@@ -42,10 +42,10 @@ def secrets_of(b):
 
 
 class Matching(unittest.TestCase):
-    def run_(self, change=None, argv=("--keep",), env=ENV):
+    def run_(self, change=None, argv=("--keep",), env=ENV, runs=(1,)):
         sent, out = [], io.StringIO()
         cls = type("B", (Broker,), {"change": staticmethod(change) if change else None})
-        verdict = {"day": TM.DAY, "commits": ["c" * 40], "eligible": True}
+        verdict = {"day": TM.DAY, "commits": ["c" * 40], "eligible": True, "runs": [{"id": i} for i in runs]}
 
         def urlopen(q, timeout):
             sent.append(json.loads(base64.b64decode(json.loads(q.data)["content"])))
@@ -92,6 +92,14 @@ class Matching(unittest.TestCase):
             code, sent, text, _ = self.run_()
         self.assertEqual((code, sent[0]["result"]["matched"], sent[0]["result"]["reasons"]), (1, False, ["logs_lost"]))
 
+    def test_logs_that_github_does_not_show_today_are_asked_for_again(self):
+        """Only what the verdict could not read either, or what is too old, is given up."""
+        code, sent, text, _ = self.run_(runs=(1, 2))
+        self.assertEqual((code, sent), (1, []))
+        with mock.patch.object(M, "date", mock.Mock(fromisoformat=lambda s: datetime(2026, 1, 1).date())):
+            _, sent, _, _ = self.run_(runs=(1, 2))
+        self.assertEqual(sent[0]["result"]["reasons"], ["logs_lost"])
+
     def test_every_reason_has_a_code_without_a_number(self):
         """All the differences of ``test_matching``, found by running its cases again."""
         seen, real = [], TM.M.match
@@ -134,7 +142,7 @@ class Lines(unittest.TestCase):
         for e in r.events:
             p = public.event({"t": "2026-01-20T15:00:00Z", **e})
             self.assertFalse(set(p) & {"qty", "filled_qty", "fill_price", "stop", "pnl_total", "pnl_today", "peak", "notional", "order", "error", "note", "signal_close"}, p)
-            public.check("sessions", {"verdict": {"day": "2026-01-20", "runs": []}, "logs": {"x": [p]}})
+            public.check("sessions", {"verdict": {"day": "2026-01-20", "runs": []}, "logs": {"paper-trading.yml:1": [p]}})
 
     def test_text_that_is_not_our_own_word_is_not_shown(self):
         e = public.event({"t": "2026-01-20T15:00:00Z", "from": "7 @ 663.5", "kind": "entries_blocked", "reason": "POST -> 403: equity 100234.55", "blocked": ["risk_halt", "7 shares"], "seconds": "12"})
@@ -144,12 +152,12 @@ class Lines(unittest.TestCase):
         ok = {"day": "2026-12-24", "matched": True, "reasons": [], "executions": 0, "positions": 0, "others": 0, "states": {}}
         for folder, data in (("matching", {"result": ok, "orders": []}), ("matching", {"result": ok, "executions": []}), ("matching", {"result": {**ok, "others": ["someone"]}}),
                              ("matching", {"result": {**ok, "reasons": ["price 663.5"]}}), ("matching", {"result": {**ok, "pnl": 1}}), ("elsewhere", {}),
-                             ("sessions", {"verdict": {}, "logs": {"a": [{"kind": "entry", "qty": 3}]}}), ("sessions", {"verdict": {"equity": 1}}),
+                             ("sessions", {"verdict": {}, "logs": {"paper-trading.yml:1": [{"kind": "entry", "qty": 3}]}}), ("sessions", {"verdict": {"equity": 1}}),
                              ("matching", {"result": {**ok, "executions": [{"price": 663.5}]}}), ("matching", {"result": {**ok, "positions": {"pnl": -1}}}),
                              ("matching", {"result": {**ok, "states": {"filled": [{"price": 1}]}}}), ("matching", {"result": {**ok, "raw_hmac": {"logs": "7 shares"}}}),
                              ("sessions", {"verdict": {"reasons": ["bought 7 at 663.5"]}}), ("sessions", {"verdict": {"entries_blocked": [{"qty": 7}]}}), ("sessions", {"verdict": {}, "logs_hmac": {"qty": 7}}),
-                             ("sessions", {"verdict": {}, "logs": {"a": [{"kind": "x", "from": "7 @ 663.5"}]}}), ("sessions", {"verdict": {"runs": [{"id": "7 shares", "workflow": "a", "title": "b"}]}}),
-                             ("sessions", {"verdict": {}, "logs": {"a": [{"kind": "x", "reason": "7 at 663.5"}]}})):
+                             ("sessions", {"verdict": {}, "logs": {"paper-trading.yml:1": [{"kind": "x", "from": "7 @ 663.5"}]}}), ("sessions", {"verdict": {"runs": [{"id": "7 shares", "workflow": "a", "title": "run"}]}}),
+                             ("sessions", {"verdict": {}, "logs": {"paper-trading.yml:1": [{"kind": "x", "reason": "7 at 663.5"}]}})):
             with self.subTest(folder=folder, data=data), mock.patch("urllib.request.urlopen") as sent:
                 with self.assertRaises((public.Private, ValueError)):
                     S.keep("o/r", "t", "2026-12-24", data, folder)
@@ -202,6 +210,7 @@ class Whole(unittest.TestCase):
         code, text, sent = self.start(S, ["--keep"], **kw)
         self.assertEqual((code, len(sent)), (0, 1), text)
         self.assertIn("exposure unknown", text)
+        self.assertNotIn('"entry"', text)                       # not even when it traded
         self.clean(text)
         code, text, sent = self.start(S, ["--keep"], **{**kw, "hours": mock.Mock(side_effect=RuntimeError("account 1234 equity 123.4567"))})
         self.assertEqual((code, sent), (1, []))

@@ -219,6 +219,8 @@ class PaperHelpers(unittest.TestCase):
         x = got({"filled_qty": "5"}, {})
         self.assertEqual((x["qty"], x["filled_qty"], x["filled_avg_price"], x["filled_at"]), ("1", "0", None, None))
         self.assertEqual(got({}, {"b": 6})["filled_qty"], "6")
+        x = paper.own_fills([{**old, "filled_qty": "4"}, new], {"b": 2})[1]                       # 6 x 101 - 4 x 100, over two shares
+        self.assertEqual(float(x["filled_avg_price"]), 103.0)
         self.assertEqual(paper.own_fills([{**old, "filled_qty": "0"}, new], {})[1]["filled_qty"], "6")       # nothing to take over
         x = paper.own_fills([{**old, "filled_qty": "0.4", "qty": "0.6"}, {**new, "qty": "0.6", "filled_qty": "0.6"}], {"b": .2})[1]
         self.assertAlmostEqual(float(x["filled_qty"]), .2)
@@ -236,6 +238,9 @@ class PaperHelpers(unittest.TestCase):
         self.assertEqual((b.qty, b.total, b.trades_today, b.key, b.entry_price, b.entry_side, b.last_stop, b.n_exits, b.n_stops, b.pending_exit), (1, 1, 1, "k", 100.5, 1, 98.5, 4, 1, False))
         self.assertEqual(([q for _, q in b.cuts], b.closed_by_others, b.fills[-1][1:], len(b.open_ours)), ([-2], date(2026, 1, 20), (-2, 103), 2))
         self.assertEqual(paper.build_book(rows[:4], "t", date(2026, 1, 20)).last_stop, 99)
+        self.assertEqual(paper.build_book(rows, "t", date(2026, 1, 21)).trades_today, 0)
+        sold = {**leg, "status": "filled", "filled_qty": "5", "filled_avg_price": "99", "filled_at": T0.format(6)}         # listed under its parent and on its own: one sale
+        self.assertEqual(paper.build_book([{**rows[3], "legs": [sold]}, sold], "t", date(2026, 1, 20)).qty, 0)
         b = paper.build_book([self.order("e", "t-e-k", "sell", .5, .5, at=T0.format(5)), self.order("z", "z", "buy", .2, .2, at=T0.format(6)), self.order("x", "t-x-k-0", "buy", .3, 0)], "t", date(2026, 1, 20))
         self.assertAlmostEqual(b.qty, -.3)
         self.assertEqual((b.entry_side, b.pending_exit, b.n_exits), (-1, True, 1))
@@ -428,6 +433,8 @@ class Protect(unittest.TestCase):
         # flat, and an order left behind filled while it was cancelled: not flat, look again
         r, ok, sold, _ = self.exit_([self.book(0, {}), self.book(-1), self.book(0)], [0, -1, 0], {"filled_qty": "1"})
         self.assertEqual((ok, [s[:2] for s in sold]), (True, [(1, True)]))
+        r, ok, sold, _ = self.exit_([self.book(0, {})], [0])                       # flat, and what is left behind ends without a fill
+        self.assertEqual((ok, sold, self.log[0]), (True, [], ("settled", ["0"])))
         # at the end our own working exit is cancelled, not the stop
         r, ok, sold, _ = self.exit_([self.book(5, {}, {"client_order_id": "t-x-k-0", "type": "market"}, pending_exit=True)], [5])
         self.assertEqual((ok, self.log[-3][1]), (False, ["1"]))

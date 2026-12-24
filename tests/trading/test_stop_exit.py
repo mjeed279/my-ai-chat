@@ -3,12 +3,13 @@ import json
 import os
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import timedelta
 from unittest import mock
 
 from tests.trading.stop_fake import LIVE, StopAlpaca, StopWire, moving
-from tests.trading.test_network_faults import FAULTS, Killed, boom
-from tests.trading.test_paper import CFG, FakeAlpaca, calls, hold, kinds, utc
+from tests.trading.test_network_faults import FAULTS, Killed, boom, tape
+from tests.trading.test_paper import CFG, TODAY, FakeAlpaca, calls, hold, kinds, utc
 from trading import closer, exposure
 from trading import paper as P
 
@@ -102,6 +103,59 @@ class Moving(unittest.TestCase):
         self.assertGreaterEqual(min(q for _, q in w.signs), 0)
         self.assertIsNone(b.position("QQQ"))
 
+    def test_close_to_the_stop_the_old_exit_is_used(self):
+        """0.03% above its stop the stop could be touched while it is moved. It is cancelled, counted, then the rest is sold."""
+        data = [replace(x, open=100.23, high=100.24, low=100.21, close=100.23) if x.ts.date() == TODAY and x.ts.hour * 60 + x.ts.minute >= 11 * 60 - 1 else x for x in tape(None)]
+        r, b, w, _ = moving(data=data, race="loose")
+        r.run(max_minutes=80)
+        self.assertIn("exit_near_stop", kinds(r))
+        self.assertEqual([x for x in b.log if x[0] == "move"], [])
+        self.assertFalse(r.failed)
+        self.clean(r, b, w)
+
+    def test_the_rest_of_the_entry_fills_while_it_is_cancelled(self):
+        """Whatever the cancel finds, the shares are counted again and exactly one stop covers them all."""
+        lost = lambda when: lambda i, m, p, at: (FAULTS["timeout"], when) if m == "DELETE" and not done.append(1) and len(done) == 1 else None  # noqa: E731
+        # ``over``: working stops and exits together never exceeded the position, at any request.
+        for rest in (None, "at_cancel", 0.3, 2, 9, 11, 15):
+            for when in (None, "before", "after"):
+                for delay in (0, 2):
+                    with self.subTest(rest=rest, when=when, delay=delay):
+                        done = []
+                        r, b, w, _ = moving(lost(when) if when else None, partial=20, rest=rest, exit_delay=delay)
+                        r.run(max_minutes=80)
+                        self.assertIsNone(b.position("QQQ"))
+                        self.assertGreaterEqual(min(q for _, q in w.signs), 0)
+                        rep = measured(r)
+                        self.assertNotEqual(rep["status"], "unknown", rep)
+                        self.assertFalse(any(x["flipped"] for x in rep["positions"]))
+                        if rest in (None, "at_cancel", 0.3, 2):
+                            self.assertLess(rep["worst_no_stop_s"], 5)
+                        else:                                   # a cancel that Alpaca leaves pending this long is over the limit, and it is counted
+                            self.assertEqual(rep["status"], "breach")
+                        self.assertLessEqual(w.over, 0)
+
+    def test_the_new_stop_is_placed_while_the_rest_fills(self):
+        """The answer to the replacement stop is lost at the same time: one stop, the right size, nothing sold twice."""
+        for rest in (None, "at_cancel", 0.3, 2, 11, 15):
+            for when in ("before", "after"):
+                with self.subTest(rest=rest, when=when):
+                    posts = []
+                    r, b, w, _ = moving(lambda i, m, p, at: (FAULTS["timeout"], when) if m == "POST" and not posts.append(1) and len(posts) == 2 else None, partial=20, rest=rest)
+                    r.run(max_minutes=80)
+                    self.assertIsNone(b.position("QQQ"))
+                    self.assertGreaterEqual(min(q for _, q in w.signs), 0)
+                    self.assertLessEqual(w.over, 0)
+                    self.assertNotEqual(measured(r)["status"], "unknown")
+
+    def test_the_wait_for_the_fill_is_told_apart_from_protection(self):
+        r, b, w, _ = moving(exit_delay=7)
+        r.run(max_minutes=80)
+        x = measured(r)["positions"][0]
+        self.assertEqual((x["no_stop_s"], x["triggered_s"], x["unknown_s"], x["without_s"]), (0.0, 7.0, 0.0, 0.0))
+        self.assertAlmostEqual(x["working_s"] + 7, x["seconds"], places=2)
+        self.assertIsNotNone(next(e for e in r.events if e["kind"] == "exit_moved")["slippage_bps"])
+
     def test_death_at_every_request_around_the_exit(self):
         r, b, w, _ = moving()
         r.run(max_minutes=80)
@@ -192,7 +246,7 @@ class Records(unittest.TestCase):
         alone = {**moved, "legs": None}
         r.broker.replaced.clear()
         self.assertEqual([x["id"] for x in r.broker.with_replaced([alone])], [moved["replaces"], moved["id"]])
-        for bad in ({"status": "canceled"}, {"replaced_by": "other"}, {"id": "other"}):
+        for bad in ({"status": "canceled"}, {"replaced_by": "other"}, {"replaced_by": None}, {"id": "other"}):
             r.broker.replaced.clear()
             with mock.patch.object(b, "order", lambda oid: {**b.gone[0], **bad}), self.assertRaises(P.BrokerError):
                 r.broker.with_replaced(rows)

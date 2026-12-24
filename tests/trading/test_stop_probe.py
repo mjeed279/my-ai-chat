@@ -20,12 +20,13 @@ def probe(**kw):
 class Probe(unittest.TestCase):
     def test_it_measures_both_exits_and_leaves_nothing(self):
         p, b = probe(parts=True, exit_delay=2)
-        r = p.run(8)
+        r = p.run(9)
         self.assertEqual((r["result"]["net"], r["result"]["never_reversed"], r["result"]["position_left"], r["exposure"]["status"]), (0.0, True, 0.0, "ok"))
         by = {k: [x["no_stop_s"] for x in r["rounds"] if x["how"] == k] for k in ("far", "twice", "cancel")}
         self.assertEqual((max(by["far"]), max(by["twice"])), (0.0, 0.0))
         self.assertGreaterEqual(min(by["cancel"]), 2)
         twice = [x for x in r["rounds"] if x["how"] == "twice"]
+        self.assertEqual(r["race"]["verdict"], "seen_correct")
         self.assertTrue(all(x["old_filled"] + x["successor_qty"] == 6 for x in twice))
 
     def test_a_successor_for_the_whole_size_is_named(self):
@@ -37,8 +38,33 @@ class Probe(unittest.TestCase):
                 b.race = "loose"
             return real(oid, stop, cid)
         b.move_stop = loose
-        r = p.run(2)
-        self.assertTrue(r["rounds"][1]["TOO_LARGE"])
+        r = p.run(9)
+        self.assertEqual(len(r["rounds"]), 1)                   # nothing after it
+        self.assertIn("Halt", r["halted"])
+        self.assertEqual((r["race"]["verdict"], r["result"]["position_left"]), ("failed", 0.0))
+
+    def test_a_race_that_did_not_happen_is_not_a_pass(self):
+        p, b = probe(exit_delay=2)
+        r = p.run(3)
+        self.assertEqual((r["race"]["verdict"], r["race"]["after_a_partial_fill"], r.get("halted")), ("untested", [], None))
+        self.assertGreater(r["race"]["replaced"], 0)
+        self.assertTrue(all(x["submitted_at"] for x in r["raw_orders"]))
+
+    def test_an_account_that_does_not_add_up_ends_it(self):
+        p, b = probe(exit_delay=2)
+        real, n = p.b.executions, []
+        p.b.executions = lambda *a: {} if not n.append(1) and len(n) < 5 else real(*a)
+        r = p.run(9)
+        self.assertEqual(len(r["rounds"]), 1)
+        self.assertIn("cannot be verified", r["halted"])
+
+    def test_records_that_never_add_up_still_leave_the_evidence(self):
+        p, b = probe(exit_delay=2)
+        p.b.executions = lambda *a: {}
+        r = p.run(9)
+        self.assertIn("records", r["halted"])
+        self.assertTrue(r["raw_orders"])
+        self.assertIsNone(b.position("QQQ"))
 
 
 if __name__ == "__main__":

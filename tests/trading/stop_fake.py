@@ -15,11 +15,13 @@ class StopAlpaca(FakeAlpaca):
     ``parts``: it fills in thirds. ``halts``: [(from, to)] without a trade. ``race``: what the old stop does
     while it is moved: None, "full" (it filled first, the move is refused), "part" (it filled in part
     and the new one is for the rest), "loose" (in part, and the new one is wrongly for everything).
+    ``rest``: with ``partial``, "at_cancel": the rest of the entry fills in the moment its cancel arrives; a number: the cancel stays
+    pending and the rest fills that many seconds later all the same, and the entry's own stop begins to work.
     ``above``: False refuses a stop on the far side of the price, as a live exchange might."""
 
-    def __init__(self, *a, parts=False, halts=(), race=None, above=True, **kw):
+    def __init__(self, *a, parts=False, halts=(), race=None, above=True, rest=None, **kw):
         super().__init__(*a, **kw)
-        self.parts, self.halts, self.race, self.above, self.gone = parts, halts, race, above, []
+        self.parts, self.halts, self.race, self.above, self.gone, self.rest = parts, halts, race, above, [], rest
 
     def _all(self):
         yield from super()._all()
@@ -37,8 +39,19 @@ class StopAlpaca(FakeAlpaca):
             o["filled_at"] = o["updated_at"]
 
     def cancel(self, oid):
-        super().cancel(oid)
         o = self.order(oid)
+        if self.rest == "at_cancel" and o.get("order_class") == "oto" and o["status"] in LIVE:
+            self._fill(o, int(o["qty"]) - int(o["filled_qty"]), self._last().close)      # the rest was faster than the cancel
+            self.rest = None
+            raise RuntimeError("DELETE /v2/orders -> 422: order is already filled")
+        if isinstance(self.rest, (int, float)) and o.get("order_class") == "oto" and o["status"] in LIVE:
+            o["status"], o["_rest_at"], self.rest = "pending_cancel", self.c.now() + timedelta(seconds=self.rest), None
+            self.log.append(("cancel", o["client_order_id"]))
+            return
+        super().cancel(oid)
+        for x in (o.get("legs") or []) if o["status"] == "canceled" else ():
+            if x["status"] in LIVE:                            # a parent that is cancelled takes its waiting leg with it
+                x["status"], x["canceled_at"], x["updated_at"] = "canceled", iso(self.c.now()), iso(self.c.now())
         if o["status"] == "canceled":
             o["canceled_at"] = o["updated_at"] = iso(self.c.now())
 
@@ -50,6 +63,9 @@ class StopAlpaca(FakeAlpaca):
             return
         super().tick()
         for o in list(self._all()):
+            if o.get("_rest_at") and self.c.now() >= o["_rest_at"]:
+                del o["_rest_at"]
+                self._fill(o, int(o["qty"]) - int(o["filled_qty"]), self._last().close)
             if o["type"] != "stop" or o["status"] not in LIVE:
                 continue
             st, px, sell = float(o["stop_price"]), self._last().close, o["side"] == "sell"
@@ -109,6 +125,20 @@ class StopAlpaca(FakeAlpaca):
 
 
 class StopWire(Wire):
+    """``over``: by how many shares the working stops and exits together ever exceeded the position."""
+    over = -10 ** 9
+
+    def __call__(self, *a, **kw):
+        try:
+            return super().__call__(*a, **kw)
+        finally:
+            b = self.b
+            q = sum((1 if o["side"] == "buy" else -1) * int(float(o.get("filled_qty") or 0)) for o in b._all())
+            asleep = {x["id"] for o in b.orders_ if o["status"] != "filled" for x in o.get("legs") or []}
+            out = sum(int(o["qty"]) - int(o.get("filled_qty") or 0) for o in b._all() if o["status"] in LIVE and o["id"] not in asleep
+                      and o["type"] in ("stop", "market") and o["client_order_id"].split("-")[1:2] != ["e"] and (o["side"] == "sell") == (q >= 0))
+            self.over = max(self.over, out - abs(q))
+
     def answer(self, method, path, body):
         if method != "PATCH":
             return super().answer(method, path, body)

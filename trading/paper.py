@@ -126,6 +126,7 @@ FAR_TARGET = 0.20                         # a bracket's target, out of reach unt
 EXIT_PADS = (0.002, 0.01)                 # how far through the last price the moved target goes, first and second try
 EXIT_TRIES = 4                            # moves in one go; then again within the minute, the stop still working
 STOP_PADS = (0.0005, 0.0, -0.0001)       # exit_mode stop: how far through the last price the stop goes; the next one after a refusal
+STOP_GAP = 0.0005                         # a stop this near to the price could be triggered while it is moved: it is cancelled instead
 PART_WAIT_S = 1.5                         # Alpaca cancels the whole stop at the target's first partial fill: finish at once
 EXIT_WAIT_S = 10.0                        # then the next step; the stop works all the while
 ORDER = (dict, ("id", "status"))
@@ -232,7 +233,7 @@ class AlpacaPaper:
         raise lost
 
     def with_replaced(self, orders: list[dict]) -> list[dict]:
-        """The history with every order that a move took the place of. Alpaca's list shows only the
+        """The history with every order that a move took the place of. Both must name each other. Alpaca's list shows only the
         successor; the one before is asked for by its id, because it protected the position until
         then and may have filled in part. One that cannot be read makes the history unreadable."""
         known, out = {x["id"] for o in orders for x in (o, *(o.get("legs") or []))}, []
@@ -241,7 +242,8 @@ class AlpacaPaper:
             found = []
             while x.get("replaces") and x["replaces"] not in known:
                 old = self.replaced.get(x["replaces"]) or shaped(self._call("GET", f"/v2/orders/{x['replaces']}"), ORDER, "GET replaced order")
-                if old.get("id") != x["replaces"] or old.get("status") != "replaced" or old.get("replaced_by") not in (None, x["id"]):
+                if old.get("id") != x["replaces"] or old.get("status") != "replaced" or old.get("replaced_by") != x["id"] \
+                        or any(old.get(k) != x.get(k) for k in ("symbol", "side", "type")):
                     raise BrokerError(f"order {x['id']} replaces {x['replaces']}, which says {old.get('status')} by {old.get('replaced_by')}")
                 self.replaced[old["id"]] = old
                 known.add(old["id"])
@@ -1120,7 +1122,10 @@ class Runner:
                 self.sleep(1)
                 moved += 1
                 continue
-            if self.exit_mode == "stop" and self.movable(b) and not self.last_resort(why, moved):
+            near = self.exit_mode == "stop" and self.movable(b) and self.near(b, p)
+            if near:
+                self.log("exit_near_stop", reason=why, note="the stop could be triggered while it is moved: cancel, count, then sell the rest")
+            if self.exit_mode == "stop" and self.movable(b) and not near and not self.last_resort(why, moved):
                 keep = True
                 if moved >= EXIT_TRIES:
                     break                          # the stop works: leave it at the price and try again later
@@ -1130,7 +1135,7 @@ class Runner:
                 moved += 1
                 continue
             if self.exit_mode == "stop":
-                keep = self.movable(b)
+                keep = self.movable(b) and not near
             if self.exit_mode != "cancel" and b.exits():
                 if keep:
                     self.failed = True
@@ -1197,21 +1202,27 @@ class Runner:
         """One single working stop for exactly the position, and nothing else of ours on its way out."""
         return self.covered(b) and len(b.stops()) == 1 and not [o for o in b.open_ours if o not in b.stops()]
 
+    def near(self, b: Book, p: dict | None) -> bool:
+        """Is the untouched stop so close that it could be triggered in the moment it is moved? Only then could a
+        broker that gives the new stop the whole size sell too much. The old exit has no such moment: it
+        waits for the final count of the cancelled stop, and sells what is left. It costs bare seconds."""
+        s, side, ref = b.stops()[0], (1 if b.qty > 0 else -1), self.mark(p)
+        if not is_price(ref) or _filled(s) > EPS or s.get("status") == "partially_filled":
+            return False
+        return 0 < (ref - _num(s.get("stop_price"), "stop price")) * side < STOP_GAP * ref
+
     def exit_by_stop(self, b: Book, p: dict | None, pad: float, why: str) -> dict | None:
         """Close by moving the position's own stop through the last price. There is one order all the
         time: it is the protection until it is triggered and the exit from then on, so a lost
         answer, a refusal, a halt or the end of this process leaves the position under a working stop.
         Returns the order as last seen, ``{}`` after a refusal, None when nothing is known."""
         s, side, ref = b.stops()[0], (1 if b.qty > 0 else -1), self.mark(p)
-        if _filled(s) > EPS:                       # triggered: only time finishes it
+        if _filled(s) > EPS or s.get("status") == "partially_filled":      # triggered: only time finishes it
             return self._wait(s["id"], seconds=EXIT_WAIT_S)
         if not is_price(ref):
             self.sleep(2)
             return None
-        ours, at = str(s.get("client_order_id", "")).startswith(self.prefix + "-x-"), _num(s.get("stop_price"), "stop price")
-        if at * side >= ref * side:                # already at or through the price: moving it again gains nothing
-            return self._wait(s["id"], seconds=EXIT_WAIT_S)
-        if ours and pad < 0 and abs(at - ref) <= 0.02:
+        if (ref - _num(s.get("stop_price"), "stop price")) * side <= 0:    # touched: only time finishes it
             return self._wait(s["id"], seconds=EXIT_WAIT_S)
         cid = f"{self.prefix}-x-{b.key or 'none'}-{b.n_exits}"
         px = ref * (1 + pad * side)
@@ -1234,7 +1245,9 @@ class Runner:
             self.cancel_and_settle([o])
             return None
         cur = self._wait(o["id"], seconds=EXIT_WAIT_S)
-        self.log("exit_moved", reason=why, order=cid, replaces=s["id"], stop=px, ref=ref, status=cur.get("status"), filled_qty=cur.get("filled_qty"))
+        avg = _num(cur["filled_avg_price"], "fill price") if cur.get("filled_avg_price") else None
+        self.log("exit_moved", reason=why, order=cid, replaces=s["id"], stop=px, ref=ref, status=cur.get("status"), filled_qty=cur.get("filled_qty"),
+                 slippage_bps=None if avg is None else round((ref - avg) * side / ref * 1e4, 2))
         return cur
 
     def exit_by_replace(self, b: Book, p: dict | None, pad: float, why: str) -> dict | None:

@@ -4,9 +4,11 @@ the bot's symbol, same refusals and same clean-up as ``race_probe.py``.
 Rounds, in turn:
   "far"     the stop is moved 0.05% through the last price: accepted? how fast?
   "near"    it is moved one cent before the price;
-  "twice"   moved through the price, and moved again as soon as it has filled in part: is that refused, and
+  "twice"   (two rounds of three: only one order in ten fills in parts) moved through the price, and moved again as soon as it has filled in part: is that refused, and
             if not, is the successor for the rest or for the whole size? (For the whole it could sell too much.)
   "cancel"  the old exit, for comparison at the same minutes: cancel the stop, then sell.
+What did not happen is reported as ``untested``, never as passed. It ends at once when the position turns,
+when an order could sell more than is held, or when the account cannot be read or does not add up.
 Everything reported is worked out from the broker's own records: orders, the replaced ones asked for by
 id, and single executions. ``no_stop_s`` is the acceptance criterion's number.
 
@@ -25,7 +27,11 @@ from .bracket_probe import slim
 from .paper import EPS, FINAL, AlpacaPaper, _filled, _http, _num
 from .race_probe import MAX_USD, Race, result
 
-KINDS = ("far", "twice", "near", "cancel")
+KINDS = ("twice", "twice", "far", "twice", "twice", "near", "twice", "twice", "cancel")
+
+
+class Halt(RuntimeError):
+    """Nothing more is sent, except what closes the probe's own shares."""
 
 
 class StopProbe(Race):
@@ -93,26 +99,67 @@ class StopProbe(Race):
         if out["old_filled"] + out["successor_qty"] > self.qty + EPS:
             out["TOO_LARGE"] = True
             self.b.cancel(nxt["id"])
+            raise Halt(f"the new stop is for {out['successor_qty']:g} after {out['old_filled']:g} of {self.qty} were sold")
         return nxt
+
+    def verify(self) -> None:
+        """After every round: flat, never turned, nothing working, and every share accounted for."""
+        for wait in (0, 1, 2, 4):                             # executions may be listed a moment after the order
+            self.sleep(wait)
+            try:
+                rows, ex = self.history()
+                res, why = result(rows, ex), None
+                break
+            except RuntimeError as e:
+                why = str(e)[:160]
+        if why:
+            raise Halt(f"the account cannot be verified: {why}")
+        held = _num((self.b.position(self.sym) or {"qty": 0})["qty"], "position")
+        busy = [x["id"] for o in rows for x in (o, *(o.get("legs") or [])) if x["status"] not in FINAL and x["status"] != "replaced"]
+        if not res["never_reversed"] or abs(res["net"]) > EPS or abs(held) > EPS or busy:
+            raise Halt(f"lowest position {res['lowest_position']:g}, net {res['net']:g}, held {held:g}, still working {len(busy)}")
 
     def run(self, rounds: int = 16) -> dict:
         out: dict = {"symbol": self.sym, "qty": self.qty, "started": self.start.isoformat(), "rounds": []}
         try:
             for i in range(rounds):
-                out["rounds"].append(self.round(KINDS[i % len(KINDS)]))
+                out["rounds"].append({"how": KINDS[i % len(KINDS)]})
+                out["rounds"][-1] = self.round(KINDS[i % len(KINDS)])
+                self.verify()
                 self.sleep(2)
-        finally:
+        except (RuntimeError, KeyError, StopIteration) as e:
+            out["halted"] = f"{type(e).__name__}: {e}"[:300]
+        try:                                                  # the evidence is written whatever happens
             self.close()
-            self.sleep(3)
+        except RuntimeError as e:
+            out["halted"] = f"{out.get('halted') or ''} | not closed: {e}"[:400]
+        self.sleep(3)
+        try:
             rows, ex = self.history()
+            out["raw_orders"] = rows                          # as the broker sent them, the replaced ones too
             out["orders"], out["executions"] = [slim(o) for o in rows], {k: [(t.isoformat(), q, p) for t, q, p in v] for k, v in ex.items()}
-            rep = exposure.report(rows, self.tag, self.now() + timedelta(seconds=1), (), ex)
-            out["exposure"] = rep
-            for r, x in zip([r for r in out["rounds"] if "refused" not in r], rep["positions"]):
-                r["no_stop_s"], r["flipped"] = x["no_stop_s"], x["flipped"]
+            out["race"] = race(rows, ex)
+            out["exposure"] = rep = exposure.report(rows, self.tag, self.now() + timedelta(seconds=1), (), ex)
+            for r, x in zip([r for r in out["rounds"] if "round" in r and "refused" not in r], rep["positions"]):
+                r.update({k: x[k] for k in ("no_stop_s", "flipped", "working_s", "triggered_s", "unknown_s", "without_s")})
             out["result"] = result(rows, ex)
             out["result"]["position_left"] = _num((self.b.position(self.sym) or {"qty": 0})["qty"], "position")
+        except (RuntimeError, KeyError) as e:
+            out["halted"] = f"{out.get('halted') or ''} | records: {e}"[:400]
         return out
+
+
+def race(rows: list[dict], ex: dict) -> dict:
+    """Every stop that was replaced after it had filled in part, and the size of the one that followed."""
+    all_ = {x["id"]: x for o in rows for x in (o, *(o.get("legs") or []))}
+    seen = []
+    for x in all_.values():
+        old = all_.get(x.get("replaces"))
+        if old and _filled(old) > EPS:
+            seen.append({"old": old["id"], "new": x["id"], "size": _num(old["qty"], "qty"), "old_filled": _filled(old), "new_qty": _num(x["qty"], "qty"), "new_filled": _filled(x),
+                         "sold": sum(abs(q) for i in (old["id"], x["id"]) for _, q, _ in ex.get(i, []))})
+    bad = [s for s in seen if s["old_filled"] + s["new_qty"] > s["size"] + EPS]
+    return {"replaced": sum(bool(x.get("replaces")) for x in all_.values()), "after_a_partial_fill": seen, "verdict": "failed" if bad else "seen_correct" if seen else "untested"}
 
 
 def main(argv=None) -> int:
@@ -140,9 +187,9 @@ def main(argv=None) -> int:
     out = p.run(a.rounds)
     with open(a.out, "w", encoding="utf-8") as f:
         json.dump(out, f, indent=1, default=str)
-    print(json.dumps({"rounds": out["rounds"], "result": out["result"]}, indent=1, default=str))
-    r = out["result"]
-    return 0 if r["never_reversed"] and abs(r["net"]) < EPS and not r["position_left"] else 1
+    print(json.dumps({"rounds": out["rounds"], "result": out.get("result"), "race": out.get("race"), "halted": out.get("halted")}, indent=1, default=str))
+    r = out.get("result")
+    return 0 if r and not out.get("halted") and out["race"]["verdict"] != "failed" and r["never_reversed"] and abs(r["net"]) < EPS and not r["position_left"] else 1
 
 
 if __name__ == "__main__":

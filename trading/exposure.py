@@ -5,6 +5,10 @@ For each position of the bot, from its FIRST partial fill until it is flat:
   number the acceptance criterion uses (at most 5 seconds, room thread plan-16, round 16).
 - ``bare_s``: longest stretch with neither such a stop nor a working exit for the whole position
   (a bracket's far target is not an exit).
+- ``working_s``, ``triggered_s``, ``unknown_s``, ``without_s``: how the whole time divides. ``triggered``: the stop
+  has been touched, or was moved through the price as our exit, and waits for its fill: it is on its way
+  but no longer a limit to the loss. ``unknown``: a stop is being placed, moved or cancelled and the
+  broker does not say whether it works. They describe; ``no_stop_s`` stays the criterion.
 - ``outside_session_s``: regular stops do not trigger outside 09:30-16:00 New York, whatever their status.
 
 A leg of a bracket or OTO works only from the moment its parent is completely filled. An order
@@ -89,10 +93,20 @@ def ours(orders: list[dict], prefix: str, executions: dict | None = None) -> lis
                 end = None
             else:
                 end = next((ts(x[k]) for k in END if x.get(k)), None) or ts(x.get("updated_at"))
+            # Touched: Alpaca writes the moment into ``submitted_at`` of a resting stop. A leg gets one when it is
+            # activated too, milliseconds after its parent's fill: that is no touch. One that we moved is sent
+            # through the price, so it counts as touched from its first moment.
+            moved = x.get("type") == "stop" and str(x.get("client_order_id", "")).startswith(prefix + "-x-")
+            touched = None
+            if x.get("type") == "stop" and live:
+                sent = ts(x["submitted_at"])
+                marks = [t for t, _ in fills_of(x, filled, executions)] + ([sent] if (sent - live).total_seconds() > 2 else [])
+                touched = live if moved else min(marks, default=None)
+            doubt = x.get("type") == "stop" and x.get("status") in ("pending_new", "pending_cancel", "pending_replace")
             is_exit = x.get("type") == "market" or str(x.get("client_order_id", "")).startswith(prefix + "-x-")
             out.append({"id": x["id"], "entry": leg is None and str(x["client_order_id"]).startswith(prefix + "-e-"), "exit": is_exit, "type": x.get("type"), "side": 1 if x.get("side") == "buy" else -1, "qty": num(x.get("qty")),
                         "filled": filled, "fills": fills_of(x, filled, executions),
-                        "live": live, "end": end})
+                        "live": live, "end": end, "touched": touched, "doubt": ts(x.get("updated_at") or x["submitted_at"]) if doubt else None})
     return out
 
 
@@ -128,11 +142,12 @@ def measure(rows: list[dict], fills: list, start: datetime, end: datetime, meant
     """``flipped``: the position changed sides, or was opened by something other than an entry."""
     cuts = {start, end, *(t for t, _ in fills)}
     for x in rows:
-        for t in (x["live"], x["end"]):
+        for t in (x["live"], x["end"], x["touched"], x["doubt"]):
             if t and start < t < end:
                 cuts.add(t)
     cuts, best, run, overnight, side0 = sorted(cuts), {"no_stop": 0.0, "bare": 0.0}, {"no_stop": 0.0, "bare": 0.0}, 0.0, None
     flipped = not meant
+    split = dict.fromkeys(("working", "triggered", "unknown", "without"), 0.0)
     for a, b in zip(cuts, cuts[1:]):
         q = sum(n for t, n in fills if t <= a)
         side0 = side0 or (1 if q > 0 else -1)
@@ -141,6 +156,9 @@ def measure(rows: list[dict], fills: list, start: datetime, end: datetime, meant
         stop = sum(left(x, a) for x in work if x["type"] == "stop") >= abs(q) - EPS
         out = sum(left(x, a) for x in work if x["exit"]) >= abs(q) - EPS
         sec = (b - a).total_seconds()
+        calm = sum(left(x, a) for x in work if x["type"] == "stop" and not (x["touched"] and x["touched"] <= a) and not (x["doubt"] and x["doubt"] <= a)) >= abs(q) - EPS
+        doubt = any(x["doubt"] and x["doubt"] <= a for x in rows)
+        split["working" if calm else "unknown" if doubt else "triggered" if stop else "without"] += sec
         for k, safe in (("no_stop", stop), ("bare", stop or out)):
             run[k] = 0.0 if safe else run[k] + sec
             best[k] = max(best[k], run[k])
@@ -148,7 +166,7 @@ def measure(rows: list[dict], fills: list, start: datetime, end: datetime, meant
         if t0.date() != t1.date() or t1.time() > time(16, 0) or t0.time() < time(9, 30):
             overnight += sec
     return {"start": start.isoformat(), "end": end.isoformat(), "seconds": (end - start).total_seconds(), "over": best["no_stop"] > LIMIT_S, "no_stop_s": round(best["no_stop"], 3), "bare_s": round(best["bare"], 3),
-            "outside_session_s": round(overnight, 3), "flipped": flipped}
+            "outside_session_s": round(overnight, 3), "flipped": flipped, **{f"{k}_s": round(v, 3) for k, v in split.items()}}
 
 
 def report(orders: list[dict], prefix: str, now: datetime, cuts=(), executions: dict | None = None) -> dict:

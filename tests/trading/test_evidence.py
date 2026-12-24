@@ -4,6 +4,7 @@
 what a broken or dishonest writer would leave there. Only the paths in ``WORD`` may survive it."""
 import copy
 import hashlib
+import io
 import json
 import math
 import os
@@ -11,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 from collections import defaultdict
 from datetime import datetime, timedelta
 from unittest import mock
@@ -29,11 +31,16 @@ FEES = {"verified": True, "verified_through": "2026-12-31", "sec_usd_per_million
 DAYS = E.expected_sessions({"first": "2018-01-02", "last": "2020-05-20"})
 
 
+READ_TAG = G.read_tag
 SAID = {}                    # comment number -> what GitHub would answer
 
 
-def comment(n, body, app="chatgpt-codex-connector"):
-    SAID[n] = {"user": {"login": "mjeed279"}, "performed_via_github_app": app and {"slug": app}, "created_at": "x", "updated_at": "x", "body": body}
+PAPER_DAYS = E.expected_sessions({"first": "2020-06-01", "last": "2021-12-31"})
+COMMIT = "c" * 40
+
+
+def comment(n, body, app="chatgpt-codex-connector", at="2022-01-03T10:00:00Z"):
+    SAID[n] = {"user": {"login": "mjeed279"}, "performed_via_github_app": app and {"slug": app}, "created_at": at, "updated_at": at, "body": body}
     return n
 
 
@@ -48,8 +55,11 @@ def setUpModule():
     path = os.path.join(folder.name, "lock.json")
     with open(path, "w", encoding="utf-8") as f:
         f.write(LOCK)
-    period = {"first": DAYS[0], "last": DAYS[-1], "lock": path, "registration": "invented"}
-    comment(1, APPROVAL)
+    period = {"first": DAYS[0], "last": DAYS[-1], "lock": path, "registration": "invented", "equity": 1e5, "strategies": ("a", "b"), "paper_from": PAPER_DAYS[0]}
+    comment(1, APPROVAL, at="2020-05-25T10:00:00Z")
+    trials = os.path.join(folder.name, "trials.json")
+    with open(trials, "w", encoding="utf-8") as f:
+        json.dump({"trials": [{"id": "invented", "configs": 1, "symbols": ["x"]}]}, f)
     seen = {}
 
     def once(name, f):                                          # the same days give the same draws: compute them once
@@ -59,7 +69,8 @@ def setUpModule():
                 seen[key] = f(daily, *a, **k)
             return seen[key]
         return mock.patch.object(E, name, g)
-    for p in (once("bootstrap", E.bootstrap), once("drawdown_paths", E.drawdown_paths), mock.patch.dict(E.PERIODS, {k: period for k in ("invented", "other")}), mock.patch.object(E, "fee_table", lambda: FEES), mock.patch.object(G, "read_comment", lambda n: SAID[n])):
+    for p in (once("bootstrap", E.bootstrap), once("drawdown_paths", E.drawdown_paths), mock.patch.dict(E.PERIODS, {k: period for k in ("invented", "other")}), mock.patch.object(E, "fee_table", lambda: FEES), mock.patch.object(G, "read_comment", lambda n: SAID[n]),
+              mock.patch.object(G, "read_tag", lambda name: COMMIT), mock.patch.object(E, "TRIALS", trials)):
         p.start()
         unittest.addModuleCleanup(p.stop)
 
@@ -71,6 +82,8 @@ def headline(r):
 def seal(r, n=2):
     """The other agent recomputes the record as it stands now, and signs it."""
     r["recomputed_by"] = {"agent": "chatgpt", "comment": n, "numbers": headline(r)}
+    if "paper" in r:
+        r["paper_signed_by"] = {"agent": "chatgpt", "comment": n + 10}
     return resign(r)
 
 
@@ -78,6 +91,12 @@ def resign(r):
     n = r["recomputed_by"]["comment"]
     if type(n) is not int or n <= 1:                            # 1 is the approval, and so is True
         return r
+    by = r.get("paper_signed_by")
+    if isinstance(by, dict) and by.get("comment") == 12:
+        try:
+            comment(12, E.paper_line(r))
+        except E.Invalid:                                       # a log with NaN has no fingerprint: nothing can be signed
+            SAID.pop(12, None)
     comment(n, f"I started from the prices.\nRECOMPUTED {r['id']} {E.statement(r)}")
     return r
 
@@ -104,24 +123,24 @@ def log(days, each=3):
             {"signals": signals, "refused": {"no": "spread too wide"}, "orders": orders, "executions": done, "cost_gap_ok": True})
 
 
-def good(mean=0.0012, sd=0.005, seed=1, name="invented", n=2):
+def good(mean=0.0012, sd=0.005, seed=1, name="invented", n=2, half=.005):
     """An invented record that meets every criterion."""
     x = np.random.default_rng(seed).normal(0, sd, len(DAYS))
     x = x - x.mean() + mean
-    eq, values, trades, fills, q = 1e5, {}, [], [], 1000
+    eq, values, trades, fills, q = 1e5, {}, [], [], 500
     for d, r in zip(DAYS, x):
         a = float(r) * eq
         for k, part in enumerate((a * .5 + 40, a * .5 - 40)):
             out, at = (part + 100.0 * q + q * .0001) / q / (1 - 20 / 1e6), 1801.0 + 3600 * k
-            fills.append({"entry": [[at, q, 100.0, .005]], "exit": [[at + 400, q, out, .005]], "entry_from": at - 1, "exit_from": at + 399})
+            fills.append({"entry": [[at, q, 100.0, half]], "exit": [[at + 400, q, out, half]], "entry_from": at - 1, "exit_from": at + 399})
             trades.append([f"{d}T{10 + k}:00:01", f"{d}T{10 + k}:06:41", 1, q, 100.0, out, part, 0.5, "x"])
         values[d] = float(r)
         eq *= 1 + float(r)
-    r = {"id": name, "developer": "claude", "equity_basis": "compounding", "lock_sha256": hashlib.sha256(LOCK.encode()).hexdigest(), "code_sha256": G.digest_of(FILES), "data_sha256": "d" * 64,
+    r = {"id": name, "developer": "claude", "equity_basis": "compounding", "lock_sha256": hashlib.sha256(LOCK.encode()).hexdigest(), "code_sha256": G.digest_of(FILES), "data_sha256": "d" * 64, "commit": COMMIT,
          "approval": {"comment": 1, "sha256": hashlib.sha256(APPROVAL.encode()).hexdigest()}, "daily_returns": {"values": values}, "trades": trades, "fills": fills,
          "portfolio": {"members": [{"weight": 1.0, "record": "self"}]}}
     r["main"] = {k: v for k, v in headline(r).items() if k in E.CLAIMS}
-    r["paper"], r["match"] = log(DAYS[:210])
+    r["paper"], r["match"] = log(PAPER_DAYS[:210])
     return seal(r, n)
 
 
@@ -169,7 +188,7 @@ class Gates(unittest.TestCase):
         self.assertEqual((r["real_money"]["verdict"], r["engineering"]["verdict"]), ("not_granted", "not_judged_here"))
 
     def test_missing_evidence_never_passes(self):
-        for part, keys in (("profitability", ("fills", "recomputed_by", "portfolio", "lock_sha256", "code_sha256", "data_sha256", "approval")), ("paper", ("paper", "match"))):
+        for part, keys in (("profitability", ("fills", "recomputed_by", "portfolio", "lock_sha256", "code_sha256", "data_sha256", "approval", "commit")), ("paper", ("paper", "match", "paper_signed_by"))):
             for k in keys:
                 with self.subTest(k):
                     self.assertEqual(self.result(lambda r: r.pop(k))[part]["verdict"], "incomplete")
@@ -187,6 +206,7 @@ class Gates(unittest.TestCase):
             (P, "bound_to_its_lock", lambda r: r.update(data_sha256="0" * 64)),
             (P, "bound_to_its_lock", lambda r: r["approval"].update(comment=2)),
             (P, "bound_to_its_lock", lambda r: r["approval"].update(sha256="0" * 64)),
+            (P, "judged_once", lambda r: r.update(commit="0" * 40)),
             (P, "every_registered_session", lambda r: r["daily_returns"]["values"].popitem()),
             (P, "record_agrees_with_its_trades", lambda r: r.update(stressed_costs_x2={"mean_daily_bps": 999.0})),
             (P, "record_agrees_with_its_trades", lambda r: fill(r, 7).__setitem__(2, fill(r, 7)[2] + .01)),
@@ -205,8 +225,12 @@ class Gates(unittest.TestCase):
             (P, "portfolio_sharpe", lambda r: r["portfolio"].update(members=halves("self"))),
             (P, "portfolio_sharpe", lambda r: r["portfolio"].update(members=[{"weight": 1.0, "record": good(seed=11, name="other", n=3)}])),
             (P, "portfolio_sharpe", lambda r: r.update(portfolio={"daily": [.01, .011], "trades": [5.0, -1.0]})),
-            (Q, "sessions", lambda r: r["paper"].update(not_counted=DAYS[:121])),
-            (Q, "every_session", lambda r: r["paper"]["daily"].pop(DAYS[50])),
+            (Q, "sessions", lambda r: r["paper"].update(not_counted=PAPER_DAYS[:121])),
+            (Q, "signed", lambda r: r["paper_signed_by"].update(comment=2)),
+            (Q, "signed", lambda r: r["paper_signed_by"].update(agent="claude")),
+            (Q, "registered", lambda r: r["match"]["signals"][5].update(strategy="some_other_bot")),
+            (Q, "registered", lambda r: r["paper"].update(equity=1e6)),
+            (Q, "every_session", lambda r: r["paper"]["daily"].pop(PAPER_DAYS[50])),
             (Q, "risk_breaches", lambda r: r["paper"].update(risk_breaches=[{"kind": "daily loss"}])),
             (Q, "unprotected", lambda r: r["paper"]["protection"]["s9"].update(no_stop_s=5.01)),
             (Q, "unprotected", lambda r: r["paper"]["protection"]["s9"].update(no_stop_s=None)),
@@ -232,7 +256,7 @@ class Gates(unittest.TestCase):
     def test_counts_come_from_the_rows(self):
         """600 trades that somebody states are the trades that are there."""
         def few(sessions, each):
-            return lambda r: r.update(zip(("paper", "match"), log(DAYS[:sessions], each)))
+            return lambda r: r.update(zip(("paper", "match"), log(PAPER_DAYS[:sessions], each)))
         for change, name in ((few(89, 6), "sessions"), (few(100, 4), "trades"), (few(166, 3), "trades"), (few(130, 3), "trades_per_strategy")):
             with self.subTest(name):
                 self.assertEqual(self.result(change)["paper"]["gates"][name]["result"], "fail")
@@ -244,7 +268,7 @@ class Gates(unittest.TestCase):
         def third(r):                                           # a strategy that signalled and never traded has not shown 200 trades
             r["match"]["signals"][-1]["strategy"] = "c"
         self.assertEqual(self.result(third)["paper"]["gates"]["trades_per_strategy"]["result"], "fail")
-        out = self.result(lambda r: r["paper"].update(not_counted=DAYS[:5]))["paper"]["gates"]
+        out = self.result(lambda r: r["paper"].update(not_counted=PAPER_DAYS[:5]))["paper"]["gates"]
         self.assertEqual((out["sessions"]["value"], out["trades"]["value"], out["sessions"]["result"]), (205, 615, "pass"))
 
     def test_only_the_reviewers_own_comment_signs(self):
@@ -272,9 +296,9 @@ class Gates(unittest.TestCase):
         def lost(reason):
             def f(r):
                 t, d = r["trades"][0], DAYS[0]
-                x, fee = r["fills"][0], 1000 * .0001
+                x, fee = r["fills"][0], 500 * .0001
                 x["exit"][0][2:], t[5], t[8] = [0.0, 0.0], 0.0, reason
-                r["trades"][0] = t[:3] + [1000, 100.0, 0.0, -100 * 1000 - fee, -1.0, reason]
+                r["trades"][0] = t[:3] + [500, 100.0, 0.0, -100 * 500 - fee, -1.0, reason]
                 r["daily_returns"]["values"][d] = (r["trades"][0][6] + r["trades"][1][6]) / 1e5
             return f
         ask = lambda reason: self.result(lost(reason))["profitability"]["gates"]["record_agrees_with_its_trades"]["value"]  # noqa: E731
@@ -300,15 +324,20 @@ class Gates(unittest.TestCase):
         self.assertEqual((r["verdict"], r["measured"]["max_drawdown"]), ("not_met", 1.0))
 
     def test_two_assumptions_must_both_pass(self):
-        with mock.patch.dict(E.PERIODS, {"invented": {**E.PERIODS["invented"], "variants": ("b",)}}):
+        with mock.patch.dict(E.PERIODS, {"invented": {**E.PERIODS["invented"], "variants": ("b",), "assumption": "a"}}):
+            def both(r, v):
+                same = [[f"o{i}", t[0][:10], t[3], 100.0] for i, t in enumerate(r["trades"])]
+                r.update(assumption="a", orders=same, order_of=list(range(len(same))))
+                return {**v, "assumption": "b", "order_of": list(range(len(same)))}
+
             def attach(v):
                 m = E.ratios(list(v["daily_returns"]["values"].values()), [t[6] for t in v["trades"]])
-                return lambda r: (r.update(variants={"b": v}), r["recomputed_by"].update(variants={"b": m}), resign(r))
+                return lambda r: (r.update(variants={"b": both(r, v)}), r["recomputed_by"].update(variants={"b": m}), resign(r))
             res = lambda c=None: (lambda r: (r["profitability"]["verdict"], r["profitability"]["gates"]["also_b"]["result"]))(self.result(c))  # noqa: E731
             self.assertEqual(res(), ("incomplete", "missing"))
             self.assertEqual(res(attach(good(seed=3))), ("met", "pass"))
             self.assertEqual(res(attach(good(-.0012, seed=3))), ("not_met", "fail"))
-            self.assertEqual(res(lambda r: r.update(variants={"b": good(seed=3)})), ("not_met", "fail"))     # nobody recomputed the second
+            self.assertEqual(res(lambda r: r.update(variants={"b": both(r, good(seed=3))})), ("not_met", "fail"))     # nobody recomputed the second
 
     def test_a_few_lucky_trades_are_not_an_edge(self):
         def lucky(r):
@@ -365,7 +394,6 @@ WORD = {
 # Values another honest record could have had. Before the reviewer signs, nothing distinguishes them;
 # afterwards any change breaks the signature. For the paper log the broker's own files must be compared (trading/matching.py).
 PLAUSIBLE = {
-    ("fills.#.entry.#.3", "zero"), ("fills.#.exit.#.3", "zero"),        # a locked quote
     ("fills.#.entry_from", "zero"),                                       # decided at the bell
     ("paper.protection.*.no_stop_s", "zero"),                             # a stop that came with the entry
     ("match.executions.#.half_spread", "zero"),                           # makes the cost gap larger, never smaller
@@ -429,7 +457,7 @@ class Corruption(unittest.TestCase):
                         except Exception:                       # it cannot even be signed
                             continue
                     try:
-                        met = E.verdict(E.paper(rec) if at[0] in ("paper", "match") else E.judged(rec, 1e5, 10, True)[0]) == "met"
+                        met = E.verdict(E.paper(rec) if at[0] in ("paper", "match", "paper_signed_by") else E.judged(rec, 1e5, 10, True)[0]) == "met"
                     except E.Invalid:
                         met = False
                     if met:
@@ -441,12 +469,175 @@ class Corruption(unittest.TestCase):
         self.assertTrue(E.evaluate(GOOD, 1e5, 10)["met"])
         out, tried = self.survivors(sign=False, rows=1)
         self.assertGreater(tried, 500)
-        self.assertLessEqual({n for n, _ in out}, {"match.cost_gap_ok", *(n for n, _ in PLAUSIBLE if not n.startswith("fills"))})   # the signature covers all the rest
+        self.assertEqual(out, set())                            # the two signatures cover every field
         out, _ = self.survivors(sign=True, rows=3)
         self.assertEqual({(n, k) for n, k in out if n not in WORD} - PLAUSIBLE, set())
         self.assertEqual({n for n, _ in out} - set(WORD) - {n for n, _ in PLAUSIBLE}, set())
         self.assertNotIn(("match.cost_gap_ok", "none"), out)
         resign(copy.deepcopy(GOOD))
+
+
+def moved(r, seconds, days=0):
+    """Every trade ``seconds`` later in its day, stamps and fills alike; the exit ``days`` calendar days later."""
+    for t, f in zip(r["trades"], r["fills"]):
+        for j in (0, 1):
+            t[j] = (datetime.fromisoformat(t[j]) + timedelta(seconds=seconds, days=days * j)).isoformat()
+        for side in ("entry", "exit"):
+            for x in f[side]:
+                x[0] += seconds + E.DAY_S * (side == "exit" and days > 0)
+            f[f"{side}_from"] += seconds + E.DAY_S * (side == "exit" and days > 0)
+
+
+class Coordinated(unittest.TestCase):
+    """A forger who keeps every total consistent, and even obtains both signatures. Each case met everything
+    in the review of 2026-12-25."""
+
+    def forged(self, change):
+        r = copy.deepcopy(GOOD)
+        change(r)
+        r["main"] = {k: v for k, v in headline(r).items() if k in E.CLAIMS}
+        out = E.evaluate(seal(r), 1e5, 10)
+        self.addCleanup(resign, GOOD)
+        return out
+
+    def closes(self, change, part, gate, result="fail"):
+        out = self.forged(change)
+        self.assertEqual((out["met"], out[part]["gates"][gate]["result"]), (False, result), (gate, out[part]["gates"][gate]["value"]))
+
+    def test_the_forger_starts_from_what_passes(self):
+        self.assertTrue(self.forged(lambda r: None)["met"])
+
+    def test_the_paper_log(self):
+        def other(r):
+            for x in (*r["match"]["signals"], *r["paper"]["trades"]):
+                x["strategy"] = "some_other_bot"
+
+        def paper(days, change=lambda text: text):
+            return lambda r: r.update(zip(("paper", "match"), json.loads(change(json.dumps(log(days))))))
+
+        def rich(r):
+            r["paper"].update(equity=1e12, daily={d: 1e-6 + 1e-7 * math.sin(i) for i, d in enumerate(r["paper"]["daily"])})
+
+        def slipped(r):                                         # 50 bps against the middle, explained by a stated half spread of 60
+            for x in r["match"]["executions"]:
+                x.update(mid=x["mid"] - .5 * (1 if x["order"].endswith("-e") else -1), half_spread=.6)
+
+        def dear(r):                                            # 5 bps, just inside the width that may be stated
+            for x in r["match"]["executions"]:
+                x.update(mid=x["price"] - .05 * (1 if x["order"].endswith("-e") else -1), half_spread=.05)
+        for change, gate in ((other, "registered"), (rich, "registered"), (slipped, "cost_gap"), (dear, "cost_gap"), (paper(DAYS[:210]), "every_session"), (paper(PAPER_DAYS[40:210]), "every_session"),
+                             (paper(PAPER_DAYS[:210], lambda t: t.replace("T15:", "T07:")), "match"), (paper(PAPER_DAYS[:210], lambda t: t.replace("T15:", "T21:")), "match")):
+            with self.subTest(gate):
+                self.closes(change, "paper", gate)
+
+    def test_the_day_the_paper_log_may_begin_and_end(self):
+        now = lambda s: mock.patch.object(E, "clock", lambda: datetime.fromisoformat(s))  # noqa: E731
+        with now("2021-01-04T12:00:00+00:00"):                  # most of the log has not happened yet
+            self.closes(lambda r: None, "paper", "registered")
+        last = PAPER_DAYS[209]
+        with now(f"{last}T18:00:00+00:00"):                     # its last session is still on
+            self.closes(lambda r: None, "paper", "registered")
+        for period, result in (({"paper_from": None}, "missing"), ({"paper_from": DAYS[-1]}, "fail"), ({"paper_from": "2020-05-25"}, "fail"), ({"strategies": ("a", "b", "c")}, "fail")):
+            with mock.patch.dict(E.PERIODS, {"invented": {**E.PERIODS["invented"], **period}}):
+                self.closes(lambda r: None, "paper", "trades_per_strategy" if "strategies" in period else "registered", result)
+        self.assertEqual({p["paper_from"] for k, p in E.PERIODS.items() if k not in ("invented", "other")}, {None})      # nothing is registered yet
+
+    def test_the_paper_log_needs_its_own_signature(self):
+        r = resign(copy.deepcopy(GOOD))
+        r["paper"], r["match"] = log(PAPER_DAYS[:200])          # as good, and not what was signed
+        self.assertEqual((E.paper(r)["signed"]["result"], E.judged(r, 1e5, 10, True)[0]["independent_recomputation"]["result"]), ("fail", "pass"))
+        r = resign(copy.deepcopy(GOOD))
+        for change, result in ((dict(at=f"{PAPER_DAYS[209]}T15:30:00Z"), "fail"), (dict(app="claude"), "fail"), (dict(app=None), "fail")):
+            comment(12, E.paper_line(r), **change)
+            self.assertEqual(E.paper(r)["signed"]["result"], result)
+        SAID.pop(12)
+        self.assertEqual(E.paper(r)["signed"]["result"], "missing")
+        del r["paper_signed_by"]
+        self.assertEqual(E.verdict(E.paper(r)), "incomplete")
+        resign(GOOD)
+
+    def test_the_judged_record(self):
+        P, agrees = "profitability", "record_agrees_with_its_trades"
+
+        def geared(r):
+            for t, f in zip(r["trades"], r["fills"]):
+                n = t[3] = t[3] * 50
+                t[5] = (t[6] + 100.0 * n + n * .0001) / n / (1 - 20 / 1e6)
+                f["entry"][0][1:3], f["exit"][0][1:3] = [n, 100.0], [n, t[5]]
+
+        def free(r):
+            for f in r["fills"]:
+                f["entry"][0][3] = f["exit"][0][3] = 0.0
+        for change in (lambda r: moved(r, 36000), lambda r: moved(r, 19800), lambda r: moved(r, 0, 60), lambda r: moved(r, 0, 4), geared, free):
+            with self.subTest():
+                self.closes(change, P, agrees)
+        for tag, result in ((lambda name: None, "fail"), (lambda name: "0" * 40, "fail"), (mock.Mock(side_effect=G.Unread("503")), "missing")):
+            with mock.patch.object(G, "read_tag", tag):
+                self.closes(lambda r: None, P, "judged_once", result)
+        with mock.patch.dict(E.PERIODS, {"invented": {**E.PERIODS["invented"], "tests": 2}}):
+            self.closes(lambda r: None, P, "trial_registered")
+
+    def test_an_early_close_and_a_carried_position(self):
+        """2018-07-03 closed at 13:00 and the 4th was a holiday."""
+        ask = lambda a, b: E.impossible_stay(datetime.fromisoformat(a), datetime.fromisoformat(b))  # noqa: E731
+        self.assertEqual((ask("2018-07-03T12:00:00", "2018-07-03T13:00:00"), ask("2018-07-03T12:00:00", "2018-07-05T09:30:01")), ("", ""))
+        for a, b in (("2018-07-03T12:00:00", "2018-07-03T13:00:01"), ("2018-07-03T12:00:00", "2018-07-04T10:00:00"), ("2018-07-03T12:00:00", "2018-07-06T10:00:00"), ("2018-07-07T10:00:00", "2018-07-07T11:00:00"),
+                     ("2018-07-05T09:29:59", "2018-07-05T10:00:00"), ("2018-07-05T11:00:00", "2018-07-05T10:00:00")):
+            self.assertTrue(ask(a, b), (a, b))
+
+    def test_a_thin_spread_does_not_make_doubled_costs_free(self):
+        t, f = ["2018-01-02T10:00:01", "2018-01-02T10:06:41", 1, 10, 100.0, 100.0, -.001, 0.0, "x"], lambda h: {"entry": [[1801, 10, 100.0, h]], "exit": [[2201, 10, 100.0, h]]}
+        costs = [E.from_fills({"trades": [t], "fills": [f(h)]}, {**FEES, "sec_usd_per_million": [["2016-01-01", 0.0]]})[0][0] for h in (1e-9, E.LEAST_HALF, .01)]
+        self.assertAlmostEqual(costs[0], costs[1])
+        self.assertAlmostEqual(costs[0], 20 * (E.LEAST_HALF + 100 * E.SLIP) + .001)
+        self.assertGreater(costs[2], costs[1])
+
+    def test_the_equity_is_the_registered_one_and_days_are_compared_in_dollars(self):
+        for eq in (1e12, 100000.01):
+            with self.assertRaises(E.Invalid):
+                E.evaluate(GOOD, eq, 10)
+        row = [["2018-01-02T10:00:00", "", 1, 1, 1.0, 1.0, 1000.0]]
+        self.assertEqual(E.consistent({"2018-01-02": 1e-9}, row, 1e12), [])
+        self.assertTrue(E.consistent({"2018-01-02": 1e-6}, row, 1e12))        # a million dollars, once inside the tolerance
+
+    def test_two_readings_are_of_the_same_orders_and_no_copy(self):
+        period = {**E.PERIODS["invented"], "assumption": "halt", "variants": ("quiet",)}
+
+        def record(change=lambda r, v: None):
+            """The second reading fills two of the orders a cent of spread wider."""
+            r = copy.deepcopy(GOOD)
+            r.update(assumption="halt", order_of=list(range(len(r["trades"]))), orders=[[f"o{i}", t[0][:10], t[3], 100.0] for i, t in enumerate(r["trades"])])
+            v = {k: copy.deepcopy(r[k]) for k in ("trades", "fills", "main", "daily_returns", "equity_basis", "order_of")} | {"assumption": "quiet"}
+            v["fills"][0]["exit"][0][3] = .015
+            r["variants"] = {"quiet": v}
+            change(r, v)
+            seal(r)["recomputed_by"]["variants"] = {"quiet": headline(v)}
+            return E.evaluate(resign(r), 1e5, 10)["profitability"]
+        with mock.patch.dict(E.PERIODS, {"invented": period}):
+            self.assertEqual(record()["verdict"], "met")
+            copied = record(lambda r, v: v.update(fills=copy.deepcopy(r["fills"])))
+            self.assertEqual((copied["verdict"], copied["gates"]["also_quiet"]["value"]), ("incomplete", {"readings": "missing"}))
+            for change in (lambda r, v: v.update(assumption="halt"), lambda r, v: r.pop("assumption"), lambda r, v: r.pop("orders"), lambda r, v: v["order_of"].reverse(), lambda r, v: v["order_of"].__setitem__(1, 0),
+                           lambda r, v: v.update(orders=[]), lambda r, v: r["orders"][0].__setitem__(2, 1), lambda r, v: r["orders"][0].__setitem__(3, 90.0), lambda r, v: r["orders"][1].__setitem__(0, "o0")):
+                self.assertEqual(record(change)["gates"]["also_quiet"]["value"]["readings"], "fail")
+
+
+class Tag(unittest.TestCase):
+    def test_what_github_answers(self):
+        good = {"ref": "refs/tags/judged-x", "object": {"type": "commit", "sha": COMMIT}}
+
+        def web(answer):
+            if isinstance(answer, Exception):
+                return mock.patch("urllib.request.urlopen", side_effect=answer)
+            return mock.patch("urllib.request.urlopen", lambda q, timeout: io.BytesIO(json.dumps(answer).encode()))
+        error = lambda code: urllib.error.HTTPError("u", code, "", {}, None)  # noqa: E731
+        with web(good):
+            self.assertEqual(READ_TAG("x"), COMMIT)
+        with web(error(404)):
+            self.assertIsNone(READ_TAG("x"))
+        for bad in (error(403), error(500), TimeoutError(), {}, [], {**good, "ref": "refs/tags/judged-y"}, {**good, "object": {"type": "tag", "sha": COMMIT}}):
+            with web(bad), self.assertRaises(G.Unread):
+                READ_TAG("x")
 
 
 class CommandLine(unittest.TestCase):
@@ -488,8 +679,20 @@ class CommandLine(unittest.TestCase):
             G.write_json(p, resign(copy.deepcopy(GOOD)))
             with mock.patch("builtins.print") as said:
                 self.assertEqual(E.main(["--record", p, "--equity", "1", "--statement"]), 0)
-                self.assertIn(said.call_args[0][0], G.lines(SAID[2]["body"]))
+                self.assertEqual([c[0][0] for c in said.call_args_list], [G.lines(SAID[2]["body"])[1], SAID[12]["body"]])
                 self.assertEqual(E.main(["--record", QQQ, "--equity", "1", "--statement"]), 2)
+
+    def test_a_file_that_cannot_be_read_is_refused_and_not_judged(self):
+        with tempfile.TemporaryDirectory() as t, mock.patch("builtins.print") as said:
+            p = os.path.join(t, "r.json")
+            for raw in (None, b"\xff\xfe", b"", b"[" * 200_000, b'{"id": "x"', b'{"id": "x", "daily_returns": {"values": {"2024-01-02": 1e999}}, "trades": [[1]]}', b'{"id": ["x"]}', b"{}"):
+                if raw is not None:
+                    with open(p, "wb") as f:
+                        f.write(raw)
+                self.assertEqual(E.main(["--record", p, "--equity", "100000"]), 2, raw and raw[:40])
+                self.assertIn("REFUSED", said.call_args[0][0])
+            G.write_json(p, {**resign(copy.deepcopy(GOOD)), "variants": {"quiet": 5}, "approval": [1]})
+            self.assertEqual(E.main(["--record", p, "--equity", "100000"]), 1)      # readable, and wrong
 
     def test_json_that_hides_something_is_refused(self):
         for text in ('{"timing": {"mean_daily_bps": NaN}}', '{"timing": {"mean_daily_bps": Infinity}}', '{"timing": {"mean_daily_bps": -1}, "timing": {"mean_daily_bps": 1}}', "[]", "{"):

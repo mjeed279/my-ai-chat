@@ -22,6 +22,7 @@ import json
 import os
 import urllib.error
 import urllib.request
+from datetime import datetime
 
 REPO, OWNER, REVIEWER_APPS = "mjeed279/my-ai-chat", "mjeed279", ("chatgpt-codex-connector",)
 
@@ -58,9 +59,9 @@ def read_comment(number: int) -> dict:
         return json.load(r)
 
 
-def written(number, owner: bool = True) -> str:
-    """The text of a public comment that the reviewer's application wrote (``owner``: or the owner by
-    hand) and nobody edited since."""
+def written(number, owner: bool = True) -> tuple[str, datetime]:
+    """(text, moment) of a public comment that the reviewer's application wrote (``owner``: or the owner
+    by hand) and nobody edited since."""
     if type(number) is not int or number < 1:
         raise NotLocked("not locked: no approval comment is named")
     try:
@@ -68,25 +69,47 @@ def written(number, owner: bool = True) -> str:
         app, who = c["performed_via_github_app"], c["user"]["login"]    # a missing field is not "no application"
         body, same = str(c["body"]), c["created_at"] == c["updated_at"]
         slug = None if app is None else app.get("slug", "")
+        at = datetime.fromisoformat(c["created_at"].replace("Z", "+00:00"))
+        if at.tzinfo is None:
+            raise ValueError("a moment without an offset")
     except (OSError, ValueError, KeyError, TypeError, AttributeError) as e:
         raise Unread(f"not locked: the approval could not be read ({type(e).__name__})") from None
     if who != OWNER or not (slug in REVIEWER_APPS or owner and app is None):
         raise NotLocked("not locked: the approval was not written by the reviewer or the owner")
     if not same:
         raise NotLocked("not locked: the approval was edited after it was written")
-    return body
+    return body, at
 
 
 def lines(body: str) -> list[str]:
     return [x.strip(" `\t") for x in body.splitlines()]
 
 
-def reviewed(lock: dict, registration: str) -> str:
-    """The approval's text, once it is known to approve exactly the files of this lock."""
-    body = written((lock.get("review") or {}).get("comment"))
+def reviewed(lock: dict, registration: str) -> tuple[str, datetime]:
+    """The approval's text and moment, once it is known to approve exactly the files of this lock."""
+    body, at = written((lock.get("review") or {}).get("comment"))
     if f"APPROVE {registration} {digest_of(lock.get('sha256', {}))}" not in lines(body):
         raise NotLocked("not locked: the approval is not for these files")
-    return body
+    return body, at
+
+
+def read_tag(registration: str) -> str | None:
+    """The commit that took the permission to judge; None when nobody did. Raises ``Unread``."""
+    q = urllib.request.Request(f"https://api.github.com/repos/{REPO}/git/ref/tags/judged-{registration}", headers={"Accept": "application/vnd.github+json"})
+    if os.environ.get("GITHUB_TOKEN"):
+        q.add_header("Authorization", f"Bearer {os.environ['GITHUB_TOKEN']}")
+    try:
+        with urllib.request.urlopen(q, timeout=30) as r:
+            x = json.load(r)
+        if x["ref"] != f"refs/tags/judged-{registration}" or x["object"]["type"] != "commit":      # ``claim`` makes no other kind
+            raise ValueError("another tag")
+        return str(x["object"]["sha"])
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise Unread(f"the tag could not be read ({e.code})") from None
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise Unread(f"the tag could not be read ({type(e).__name__})") from None
 
 
 def create_ref(token: str, ref: str, sha: str) -> int:
@@ -99,8 +122,8 @@ def create_ref(token: str, ref: str, sha: str) -> int:
         return e.code
 
 
-def claim(registration: str) -> None:
-    """Takes the only permission to judge. A lost answer counts as taken."""
+def claim(registration: str) -> str:
+    """Takes the only permission to judge and returns the commit that holds it. A lost answer counts as taken."""
     repo, token, sha = (os.environ.get(k, "") for k in ("GITHUB_REPOSITORY", "GITHUB_TOKEN", "GITHUB_SHA"))
     if repo != REPO or not (token and sha):                     # a copy of the repository has no tags of its own to take
         raise NotLocked(f"a judgement runs only on GitHub in {REPO}, where its tag can be taken")
@@ -110,3 +133,4 @@ def claim(registration: str) -> None:
         raise NotLocked(f"the tag could not be confirmed ({type(e).__name__}): not judged") from None
     if code != 201:
         raise NotLocked("this registration has already been judged" if code == 422 else f"the tag was refused ({code}): not judged")
+    return sha

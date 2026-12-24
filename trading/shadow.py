@@ -26,6 +26,7 @@ import sys
 from collections import defaultdict
 from datetime import date, datetime, time, timedelta, timezone
 
+from . import public
 from .alpaca_data import fetch_bars, to_session_rows
 from .backtest import Backtester
 from .costs import NBBO
@@ -218,6 +219,8 @@ def main(argv=None) -> int:
     paper = next((b for b in cfg["books"] if b.get("paper_prefix")), None)
     orders = broker.orders(paper["symbol"], f"{cfg['start_date']}T00:00:00Z") if paper else None
     res = build(cfg, bars, calendar, orders)
+    if public.on_github():                      # public: beside the replay's rows even a count says which entries the bot made
+        res.pop("paper_comparison", None)
     with open(a.out, "w", encoding="utf-8") as f:
         json.dump(res, f, indent=1)
     print(report(res))
@@ -225,4 +228,4 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(public.guard(main))

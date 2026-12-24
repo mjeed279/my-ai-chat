@@ -84,6 +84,42 @@ class Verdict(unittest.TestCase):
         self.assertIs(S.judge(DAY, (OPEN, CLOSE), [])["eligible"], False)
         self.assertEqual({k: S.judge(DAY, None, [])[k] for k in ("eligible", "no_session")}, {"eligible": False, "no_session": True})
 
+    def test_two_versions_in_one_session_do_not_count_and_one_that_only_waited_does_not_matter(self):
+        rows = day()
+        late = {**rows[0], "id": 9, "commit": "d" * 40, "events": [ev(CLOSE + timedelta(minutes=2), "alive"), ev(CLOSE + timedelta(minutes=2), "session_end", trades_today=1)]}
+        self.assertTrue(S.judge(DAY, (OPEN, CLOSE), [*rows, late])["eligible"])
+        rows[1]["commit"] = "d" * 40
+        r = S.judge(DAY, (OPEN, CLOSE), rows)
+        self.assertEqual((r["eligible"], r["reasons"]), (False, ["2 versions of the code ran in one session"]))
+        self.assertTrue(S.judge(DAY, (OPEN, CLOSE), [{**x, "code": "same"} for x in rows])["eligible"])      # only the website changed
+
+    def test_the_version_is_the_bots_own_files(self):
+        def tree(*rows):
+            return lambda u, t: json.dumps({"tree": [{"path": p, "sha": s, "type": "blob"} for p, s in rows]}).encode()
+        bot = [("trading/paper.py", "1"), (".github/workflows/paper-trading.yml", "2")]
+        a = S.code_of("o/r", "t", "c", tree(*bot, ("app.js", "3")))
+        self.assertEqual(a, S.code_of("o/r", "t", "c", tree(*bot, ("app.js", "4"))))
+        self.assertNotEqual(a, S.code_of("o/r", "t", "c", tree(("trading/paper.py", "9"), bot[1])))
+        self.assertEqual(a, S.code_of("o/r", "t", "c", tree(*bot, ("trading/research.py", "5"))))         # research is not the bot
+        mine = S.bot_files()
+        self.assertTrue({f"trading/{x}" for x in ("paper.py", "closer.py", "exposure.py", "risk.py", "strategies/noise.py", "strategy.py", "models.py", "run_journal.py", "live_guard.py", "paper.json")} <= mine, mine)
+        self.assertFalse({"trading/ml.py", "trading/research.py", "trading/shadow.py"} & mine)
+        for bad in (tree(("app.js", "3")), lambda u, t: b'{"truncated": true, "tree": []}'):
+            with self.assertRaises(RuntimeError):
+                S.code_of("o/r", "t", "c", bad)
+
+    def test_every_reason_of_a_verdict_is_a_sentence_that_may_be_published(self):
+        """All the flaws of the test below, judged again: none is "not shown"."""
+        real, seen = S.judge, []
+        with mock.patch.object(S, "judge", lambda *a: (seen.append(real(*a)), seen[-1])[1]):
+            res = unittest.TestResult()
+            for c in (Verdict("test_every_flaw_alone_is_enough"), Verdict("test_sixty_seconds_is_the_limit"), *unittest.defaultTestLoader.loadTestsFromTestCase(Collect)):
+                c.run(res)
+        self.assertTrue(res.wasSuccessful(), res.errors + res.failures)
+        self.assertGreater(len(seen), 15)
+        for v in seen:
+            self.assertEqual(S.public.verdict(v)["reasons"], v["reasons"])
+
     def test_sixty_seconds_is_the_limit(self):
         log = lambda s: [[ev(OPEN, "alive"), ev(OPEN + timedelta(seconds=s), "alive")]]  # noqa: E731
         self.assertEqual(S.silences(log(60), OPEN, OPEN + timedelta(seconds=60)), [])
@@ -176,7 +212,7 @@ class Collect(unittest.TestCase):
             return mock.patch("urllib.request.urlopen", f)
         for code, body, want in ((422, b'"sha" wasn\'t supplied', "already kept, not replaced"), (422, b"other", "refused (422)"), (404, b"", "refused (404)")):
             with answer(code, body):
-                self.assertEqual(S.keep("o/r", "t", DAY, {}), want)
+                self.assertEqual(S.keep("o/r", "t", DAY, {"verdict": {}}), want)
         self.assertTrue(all("sha" not in x and x["branch"] == "paper-sessions" for x in sent))
 
     def test_a_job_that_starts_after_midnight_loses_no_day(self):

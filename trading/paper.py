@@ -98,9 +98,13 @@ def _http(method: str, url: str, headers: dict, body: dict | None = None, timeou
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method,
                                  headers={**headers, "Content-Type": "application/json"})
+    t0, raw = _time.monotonic(), b""
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            raw = r.read()
+            while part := r.read1(1 << 16):          # the timeout is for each wait: an answer that drips must end too
+                raw += part
+                if _time.monotonic() - t0 > timeout:
+                    raise TimeoutError("the answer did not end in time")
             return r.status, (json.loads(raw) if raw else None)
     except urllib.error.HTTPError as e:
         raw = e.read()
@@ -113,7 +117,7 @@ def _http(method: str, url: str, headers: dict, body: dict | None = None, timeou
 def _order_http(method: str, url: str, headers: dict, body: dict | None = None):
     """Trading calls: a hung connection AND its repetition must stay inside the 5 seconds a position may
     be bare. (706 live requests on 2026-12-24: median 0.14 s, longest 1.34 s.)"""
-    return _http(method, url, headers, body, timeout=CALL_S)
+    return _http(method, url, headers, body, timeout=CANCEL_S if method == "DELETE" else CALL_S)
 
 
 def _bars_http(url: str, headers: dict) -> dict:
@@ -137,7 +141,8 @@ EXIT_PADS = (0.002, 0.01)                 # how far through the last price the m
 EXIT_TRIES = 4                            # moves in one go; then again within the minute, the stop still working
 STOP_PADS = (0.0005, 0.0, -0.0001)       # exit_mode stop: how far through the last price the stop goes; the next one after a refusal
 STOP_GAP = 0.0005                         # a stop this near to the price could be triggered while it is moved: it is cancelled instead
-CALL_S, RETRY_S = 2.2, 2.4                 # one request may take so long; none is repeated once so much time has gone: 4.6 s in all
+CALL_S, RETRY_S = 2.2, 2.4                 # one wait of a request may take so long; none is repeated once so much time has gone: 4.6 s when it hangs
+CANCEL_S = 1.0                            # a cancel can be repeated without harm: the repetition comes sooner than for anything else
 SLOW_S, HUNG_S = 0.3, 1.5                 # a broker slower than this in the median of the last requests, or this in one of the last
 #                                           five, cannot protect a part of an entry in 5 s: no entry then
 RESTORE_S = 20.0                          # a position bare for longer is closed, not protected again: the closer acts from 45 s on, and
@@ -751,6 +756,7 @@ class Runner:
         self.settled: dict[str, dict] = {}     # how the orders of the last ``cancel_and_settle`` ended
         self.cancelled: set[str] = set()       # orders whose end this process asked for
         self.safe_at: datetime | None = None   # the last look that showed the position covered, or nothing held
+        self.unsure = False                    # the last look could not learn for how long the position has been bare
         self.until: datetime | None = None     # a closing must not begin another attempt after this
         self.failed = False
         self._replay: Replay | None = None
@@ -1050,7 +1056,9 @@ class Runner:
                 if self.cancel(o["id"]):
                     self.log("stale_entry_cancelled", order=o["client_order_id"], status=o.get("status"))
         if b.qty == 0:
-            self.exposed = False
+            self.exposed, self.safe_at = False, self.now()
+            self.unblock("price_doubt")              # nothing is held: no price of ours can be wrong or old
+            self.unblock("stale_mark")
             for o in b.exits():                      # a stop or target of ours with nothing to protect
                 if self.cancel(o["id"]):
                     self.log("dangling_stop_cancelled", order=o.get("client_order_id"))
@@ -1120,7 +1128,10 @@ class Runner:
                 self.restoring = None
             return not self.exposed
         self.exposed = True
-        why = None if self._flattening else self.not_ours_to_protect(b)
+        why = None if self._flattening else self.not_ours_to_protect(b, have >= need - EPS)
+        if why == "unknown":
+            self.log("bare_time_unknown", qty=need, note="no stop yet: the closer may be selling; looked at again in seconds")
+            return False
         if why:
             self.failed = True
             self.log("protection_not_restored", reason=why, qty=need, note="closed instead: a stop beside somebody else's sale could turn the position round")
@@ -1180,14 +1191,17 @@ class Runner:
                 return round(b.entry_price * (0.99 if b.qty > 0 else 1.01), 2)
         return None
 
-    def not_ours_to_protect(self, b: Book) -> str | None:
+    def not_ours_to_protect(self, b: Book, covered: bool = False) -> str | None:
         """Why a bare position must be closed instead of getting a stop, or None. Nobody can look and place
         in one step, so a stop is placed only while no other process of ours can be selling:
         the closer first cancels the stop, and that is visible; or it acts on a position that has been bare
-        for 45 s, and we stop placing long before that."""
+        for 45 s, and we stop placing long before that. ``covered``: a stop works, only its size or price is
+        wrong. "unknown": for how long it has been bare cannot be read; the second time it is closed."""
+        unsure, self.unsure = self.unsure, False
         now = self._local(self.now())
         if not time(9, 30) <= now.time() < close_time(now.date()):
             return None                              # nobody sells while the market is shut
+        why = None
         if b.key and self.orders_seen:
             for o in self.orders_seen:
                 for x in (o, *(o.get("legs") or [])):
@@ -1195,17 +1209,30 @@ class Runner:
                     if x is not o and o.get("status") != "filled":
                         continue                     # the sleeping stop of an entry that ended in part: ended with it, not by a seller
                     if mine and x.get("type") == "stop" and x.get("status") in ("canceled", "pending_cancel") and not {x["id"], o["id"]} & self.cancelled:      # (a parent that we cancelled takes its stop along)
-                        return "stop_cancelled_elsewhere"
-        since = self.safe_at
-        if since is None:                            # this process has never seen it covered: the broker's records tell
+                        why = "stop_cancelled_elsewhere"
+        if why is None:
+            if covered:
+                self.safe_at = self.now()
+                return None
+            if self.safe_at is not None and (self.now() - self.safe_at).total_seconds() <= RESTORE_S:
+                return None
+            # Not looked at lately, or never by this process: the time since the last look is not the time without a stop.
+            # The broker's records tell that one.
             try:
                 rep = exposure.report(self.orders_seen, self.prefix, self.now(), [(t.replace(tzinfo=NY), q) for t, q in b.cuts], self.own_executions())
             except RuntimeError:
-                return None                          # not known: the next look, seconds from now, decides
-            age = max((x["bare_now_s"] for x in rep["positions"] if x.get("still_open")), default=0.0)
-        else:
-            age = (self.now() - since).total_seconds()
-        return "bare_too_long" if age > RESTORE_S else None
+                rep = {"status": "unknown"}
+            if rep["status"] == "unknown":
+                why, self.unsure = ("bare_unknown" if unsure else "unknown"), True
+            elif max((x["bare_now_s"] for x in rep["positions"] if x.get("still_open")), default=0.0) > RESTORE_S:
+                why = "bare_too_long"
+        if why:
+            try:
+                if self.broker.clock()["is_open"] is False:
+                    return None                      # a holiday: nobody sells, and a market order would only wait
+            except (RuntimeError, KeyError):
+                pass
+        return why
 
     def _wait(self, order_id: str, done=FINAL, seconds: float = 20, part: float | None = None) -> dict:
         """Poll an order until it is final: every 0.25 s for 3 s (a cancelled stop leaves the
@@ -1365,6 +1392,15 @@ class Runner:
             left = b.qty + sold
             if abs(left) < EPS or left * b.qty < 0:
                 continue
+            if stops:
+                # Cancelling took time, and with the stop gone the shares were free: somebody else may have sold them.
+                try:
+                    if abs(self.broker_qty()[0] - (qty + sold)) > EPS:
+                        self.log("flatten_recount", reason=why, expected=qty + sold)
+                        continue
+                except RuntimeError as e:
+                    self.log("flatten_retry", reason=why, error=str(e)[:160])
+                    continue
             cid = f"{self.prefix}-x-{b.key or 'none'}-{b.n_exits}"
             try:
                 o = self.broker.submit_market(self.sym, abs(left), -1 if left > 0 else 1, cid)
@@ -1869,7 +1905,7 @@ class Runner:
 def at_work(repo: str, token: str, workflow: str, sure: bool, http=_http, now=None) -> bool:
     """Is a run of that workflow at work? "in progress" says only that GitHub has not ended the job: a hung one
     looks the same. So its heartbeat (``pulse.py``) is asked for too. A run whose loop is reported stuck, or
-    whose heartbeat is older than ``PULSE_S``, does not work. One without any heartbeat: with ``sure`` (may we
+    whose heartbeat is older than ``PULSE_S`` (three times that without ``sure``), does not work. One without any heartbeat: with ``sure`` (may we
     rely on it?) it counts in its first ten minutes only; without (is it proved to be absent?) it counts.
     Raises when GitHub does not say."""
     h, now = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}, now or datetime.now(timezone.utc)
@@ -1884,8 +1920,8 @@ def at_work(repo: str, token: str, workflow: str, sure: bool, http=_http, now=No
             raise RuntimeError(f"heartbeat of {workflow} -> {status}")
         words = [x["description"].split(" ", 1) for x in rows if x.get("context") == f"pulse/{workflow.removesuffix('.yml')}/{r['id']}"]
         beats = sorted((datetime.fromisoformat(t.replace("Z", "+00:00")), w) for w, t in (x for x in words if len(x) == 2))
-        if beats:
-            if beats[-1][1] == "alive" and (now - beats[-1][0]).total_seconds() < PULSE_S:
+        if beats:                          # an old one may mean only that the heartbeat could not be written: no proof of absence for longer
+            if beats[-1][1] == "alive" and (now - beats[-1][0]).total_seconds() < (PULSE_S if sure else 3 * PULSE_S):
                 return True
         elif not sure or now - datetime.fromisoformat(r["run_started_at"].replace("Z", "+00:00")) < timedelta(minutes=10):
             return True

@@ -47,13 +47,17 @@ def runner_at_work(repo: str, token: str, http=_http) -> bool:
 
 def every(seconds: float, fn, clock=_time.monotonic):
     """``fn`` asked at most so often (GitHub allows a repository's jobs 1000 requests an hour together). An
-    error is never kept."""
+    error too is kept so long: asking a failing GitHub every ten seconds would use up what it allows."""
     last: list = []
 
     def ask():
         if not last or clock() - last[0] >= seconds:
-            last[:] = []
-            last[:] = [clock(), fn()]
+            try:
+                last[:] = [clock(), fn(), None]
+            except Exception as e:
+                last[:] = [clock(), None, e]
+        if last[2] is not None:
+            raise last[2]
         return last[1]
     return ask
 

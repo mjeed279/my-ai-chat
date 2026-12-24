@@ -17,15 +17,23 @@ class Storm(unittest.TestCase):
                 self.assertEqual(flaws(seed)[0], [])
 
     def test_the_runner_and_the_closer_in_the_same_storm(self):
+        entries = 0
         for seed in range(24):
             with self.subTest(seed):
-                self.assertEqual(flaws(seed, closer=True)[0], [])
+                out, _, b, _ = flaws(seed, closer=True)
+                self.assertEqual(out, [])
+                entries += b.facts["entries"]
+        self.assertGreaterEqual(entries, 24)                    # without a trade it proves nothing
 
     def test_the_exit_that_moves_the_stop_in_the_same_storm(self):
         """Isolated mode. 3 is the session that showed an hour of protection as an hour without."""
+        entries = 0
         for seed in range(16):
             with self.subTest(seed):
-                self.assertEqual(flaws(seed, closer=True, mode="stop")[0], [])
+                out, _, b, _ = flaws(seed, closer=True, mode="stop")
+                self.assertEqual(out, [])
+                entries += b.facts["entries"]
+        self.assertGreaterEqual(entries, 16)
 
     def test_every_seed_that_once_left_a_part_bare(self):
         """The 25 seeds of ``storm_entry_seeds.json``. With their faults: no reversal, nothing left, and what took

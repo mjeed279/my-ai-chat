@@ -22,7 +22,7 @@ from bisect import bisect_left, bisect_right
 from datetime import timedelta
 
 from tests.trading.test_paper import CFG, ET, FakeAlpaca, Clock, calls, history, hold, kinds, utc
-from trading.paper import CALL_S, AlpacaPaper, BrokerError, Runner
+from trading.paper import CALL_S, CANCEL_S, AlpacaPaper, BrokerError, Runner
 
 BASE = "https://paper-api.alpaca.markets"
 
@@ -55,6 +55,12 @@ FAULTS = {
     "wrong_shape": lambda: (200, {"oops": 1}),
     "429": status(429), "500": status(500), "502": status(502), "503": status(503), "504": status(504),
 }
+
+
+def cost(fault, method):
+    """Seconds until the caller learns of it."""
+    s = getattr(fault, "cost", 0.0)
+    return min(s, CANCEL_S) if method == "DELETE" else s
 
 
 class Wire:
@@ -103,14 +109,14 @@ class Wire:
         if hit:
             self.hits.append(self.b.c.t)
         if hit and hit[1] == "before":
-            self.b.c.sleep(getattr(hit[0], "cost", 0.0))
+            self.b.c.sleep(cost(hit[0], method))
             return hit[0]()
         out = self.answer(method, path, body)
         out = (out[0], json.loads(json.dumps(out[1], default=str)))         # what really crosses a wire
         q = (self.b.position("QQQ") or {}).get("qty", "0")
         self.signs.append((self.b.c.t, float(q)))
         if hit:
-            self.b.c.sleep(getattr(hit[0], "cost", 0.0))
+            self.b.c.sleep(cost(hit[0], method))
             return hit[0]()
         return out
 

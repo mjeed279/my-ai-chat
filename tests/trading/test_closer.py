@@ -321,7 +321,7 @@ class Faults(unittest.TestCase):
                 ask(answer=bad)
         self.assertTrue(runner_at_work("o/r", "t", lambda m, u, h, b=None: (200, [] if "/statuses" in u else {"workflow_runs": [{"display_title": "run", "id": 1, "head_sha": "c", "run_started_at": stamp(9)}]})))
 
-    def test_github_is_not_asked_at_every_look_and_an_error_is_not_kept(self):
+    def test_github_is_not_asked_at_every_look_not_even_after_an_error(self):
         t, n = [0.0], []
 
         def fn():
@@ -334,8 +334,11 @@ class Faults(unittest.TestCase):
         t[0] = 31
         with self.assertRaises(RuntimeError):
             ask()
+        with self.assertRaises(RuntimeError):
+            ask()                                              # still the same answer, without a request
+        t[0] = 61
         self.assertTrue(ask())
-        self.assertEqual(n, [0.0, 31, 31])
+        self.assertEqual(n, [0.0, 31, 61])
 
 
 class Coverage(unittest.TestCase):

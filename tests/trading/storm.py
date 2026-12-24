@@ -91,7 +91,7 @@ class Shared(Clock):
             raise self.errors[0]
 
 
-def storm(seed, closer=False, mode=None, near=False, family=False, speed=1.0, calm_=False):
+def storm(seed, closer=False, mode=None, near=False, family=False, speed=0.35, calm_=False):
     """``closer``: the independent closer runs beside the runner, on its own connection, and the
     runner may die for good. ``mode``: the exit to use, "cancel" or "stop", both on the same broker
     that can move stops, with the same faults at the same moments of the seed. Every request then takes a moment, so the two meet inside each other's.

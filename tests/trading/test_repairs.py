@@ -95,7 +95,121 @@ class Protection(unittest.TestCase):
         self.assertEqual(len(b.took), 2)                       # repeated once, not twice
         with mock.patch.object(paper, "_http") as h:
             paper._order_http("GET", "u", {})
-        self.assertEqual(h.call_args.kwargs["timeout"], paper.CALL_S)
+            self.assertEqual(h.call_args.kwargs["timeout"], paper.CALL_S)
+            paper._order_http("DELETE", "u", {})
+            self.assertEqual(h.call_args.kwargs["timeout"], paper.CANCEL_S)
+
+    def test_1_an_answer_that_drips_ends_too(self):
+        t = [0.0]
+
+        class Drip:
+            status = 200
+            __enter__ = lambda s: s
+            __exit__ = lambda s, *a: None
+
+            def read1(self, n):
+                t[0] += 1.0
+                return b" "
+        with mock.patch.object(paper.urllib.request, "urlopen", return_value=Drip()), mock.patch.object(paper._time, "monotonic", lambda: t[0]):
+            with self.assertRaises(TimeoutError):
+                paper._order_http("GET", "https://paper-api.alpaca.markets/v2/clock", {})
+        self.assertLess(t[0], 5)
+
+    def held(self):
+        r, b, clock, data = make(utc(9, 55), today_path=hold)
+        r.run(max_minutes=10)
+        return r, b, clock, data
+
+    def expire(self, b, clock):
+        for o in b._all():
+            if o["type"] == "stop":
+                o.update(status="expired", expired_at=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+    def owner_sells(self, b, clock, qty):
+        b._add(dict(client_order_id="owner-1", side="sell", type="market", qty=str(qty), filled_qty=str(qty), filled_avg_price="100.7",
+                    status="filled", filled_at=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ")))
+
+    def test_the_owner_sells_as_our_cancel_frees_the_shares(self):
+        r, b, clock, _ = self.held()
+        real = b.cancel
+
+        def cancel(oid):
+            real(oid)
+            if not any(o["client_order_id"] == "owner-1" for o in b._all()):
+                self.owner_sells(b, clock, 49)
+        b.cancel = cancel
+        r.flatten("signal_exit")
+        self.assertIsNone(b.position("QQQ"))
+        self.assertEqual(calls(b, "exit"), [])                  # nothing was sold a second time, not even to be bought back
+        self.assertNotIn("position_flipped", [e["kind"] for e in r.events])
+
+    def test_a_stop_that_ended_a_moment_ago_is_replaced_though_the_last_look_is_a_minute_old(self):
+        r, b, clock, _ = self.held()
+        clock.sleep(50)
+        self.expire(b, clock)
+        clock.sleep(3)
+        r.guarded(r.minute)
+        self.assertEqual((float(b.position("QQQ")["qty"]), len(calls(b, "stop")), calls(b, "exit")), (49, 1, []))
+
+    def test_the_owner_sells_a_few_and_the_rest_keeps_its_stop(self):
+        r, b, clock, _ = self.held()
+        self.owner_sells(b, clock, 5)
+        clock.sleep(50)
+        r.guarded(r.minute)
+        self.assertEqual((float(b.position("QQQ")["qty"]), [o["qty"] for o in b._all() if o["type"] == "stop" and o["status"] == "new"], calls(b, "exit")), (44, ["44"], []))
+
+    def test_a_doubt_about_the_price_ends_with_the_position(self):
+        for kind in ("price_doubt", "stale_mark"):
+            with self.subTest(kind):
+                r, b, clock, _ = self.held()
+                real = b.position
+                if kind == "price_doubt":
+                    b.position = lambda s: (lambda p: p and {**p, "current_price": "110"})(real(s))
+                else:
+                    clock.sleep(300)
+                r.guarded(r.minute)
+                b.position = real
+                self.assertIn(kind, r.blocks)
+                r.flatten("signal_exit")
+                r.guarded(r.minute)
+                self.assertNotIn(kind, r.blocks)
+
+    def test_unknown_for_how_long_it_has_been_bare_is_no_yes(self):
+        """After a restart, with the executions unreadable: no stop beside a closer that may be selling."""
+        for how in ("503", "incomplete"):
+            with self.subTest(how):
+                _, b, clock, data = self.held()
+                self.expire(b, clock)
+                clock.sleep(180)
+                r = make(None, data=data, broker=b)[0]
+
+                def bad(*a, how=how):
+                    if how == "503":
+                        raise paper.BrokerError("activities -> 503")
+                    return {}
+                b.executions = bad
+                r.guarded(r.reconcile)
+                self.assertEqual((calls(b, "stop"), calls(b, "exit"), r.exposed), ([], [], True))
+                clock.sleep(5)
+                r.guarded(r.reconcile)
+                self.assertEqual((calls(b, "stop"), b.position("QQQ")), ([], None))
+
+    def test_on_a_holiday_a_bare_position_gets_its_stop_at_once(self):
+        _, b, clock, data = self.held()
+        self.expire(b, clock)
+        b.is_open = False
+        clock.t = utc(12, 37) + timedelta(days=1)
+        r = make(None, data=data, broker=b)[0]
+        r.guarded(r.reconcile)
+        self.assertEqual((len(calls(b, "stop")), calls(b, "exit")), (1, []))
+
+    def test_a_heartbeat_that_could_not_be_written_is_no_proof_of_absence(self):
+        now = NOW
+        def http(m, u, h, b=None):
+            at_ = lambda m_: (now - timedelta(minutes=m_)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            return 200, [{"context": "pulse/paper-trading/1", "description": f"alive {at_(age)}"}] if "/statuses" in u else {"workflow_runs": [{"display_title": "run", "id": 1, "head_sha": "c", "run_started_at": at_(99)}]}
+        for age, entry, closer in ((5, True, True), (10, False, True), (30, False, False)):
+            self.assertEqual([paper.at_work("o/r", "t", "paper-trading.yml", sure, http, now) for sure in (True, False)], [entry, closer])
 
     def test_28_a_broker_that_loses_answers_gets_no_entry(self):
         b = paper.AlpacaPaper("PK-test", "s", http=lambda *a: (200, []), sleep=lambda s: None)

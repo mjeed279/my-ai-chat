@@ -1,0 +1,13 @@
+{
+  "name": "myai-paper-watchdog",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  // Logs only. Traces stay off: they would record the Telegram address, which contains the bot token.
+  "observability": { "enabled": true, "traces": { "enabled": false } },
+  // 13:00-23:59 UTC covers 9:00 New York to the jobs after the close, in summer and winter time.
+  // Names, not numbers: for Cloudflare 1 is Sunday.
+  "triggers": { "crons": ["*/5 13-23 * * MON-FRI"] },
+  "vars": { "ACTIVE": "false" }
+}

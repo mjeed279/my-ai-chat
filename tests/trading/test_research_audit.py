@@ -54,6 +54,22 @@ class Ml(unittest.TestCase):
             edit(d).to_csv(p, index=False)
             return self.ml.load(p, "SYN")
 
+    def test_load_refuses_a_file_that_changed_after_it_was_recorded(self):
+        import json as j
+
+        from trading.data import DataError, fingerprint
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "A.csv")
+            with open(p, "w") as f:
+                f.write("timestamp,open,high,low,close,volume\n2026-01-05T09:30:00,1,1,1,1,5\n")
+            with open(p + ".meta.json", "w") as f:
+                j.dump({"sha256": fingerprint(p)}, f)
+            self.assertEqual(len(self.ml.load(p, "A")), 1)
+            with open(p, "a") as f:
+                f.write("2026-01-05T09:31:00,1,1,1,1,5\n")
+            with self.assertRaises(DataError):
+                self.ml.load(p, "A")
+
     def test_load_refuses_disorder_duplicates_and_impossible_bars(self):
         self.assertEqual(len(self.load(lambda d: d)), 780)
         swap = lambda d: d.iloc[[1, 0, *range(2, len(d))]]  # noqa: E731

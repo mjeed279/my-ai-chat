@@ -85,6 +85,13 @@ class SameMinute(unittest.TestCase):
         self.assertEqual([t.symbol for t in res.trades], ["A"])
         self.assertEqual(res.rejections["halted_daily_loss"], 1)
 
+    def test_a_gap_over_the_stop_counts_before_the_entry_of_the_same_minute(self):
+        rows = [one("A", i, 100 if i < 3 else 90) for i in range(5)] + [one("B", i, 50) for i in range(5)]
+        plan = Plan({("A", 0): Signal("A", 1, stop=95), ("B", 2): Signal("B", 1, stop=49)})
+        res = Backtester(plan, lim(risk_per_trade=0.05, max_daily_loss_frac=0.01), FREE).run(rows)
+        self.assertEqual([(t.symbol, t.exit_reason) for t in res.trades], [("A", "stop_gap")])
+        self.assertEqual(res.rejections["halted_daily_loss"], 1)
+
     def test_an_old_price_is_not_equity(self):
         for gap, reason in ((3, 0), (12, 1)):
             rows = [one("A", i, 100) for i in (0, 1, 2, 2 + gap + 2)] + [one("B", i, 50) for i in range(20)]
@@ -259,6 +266,13 @@ class Costs(unittest.TestCase):
         self.assertGreater(full.cost_bps(self.bar(0), 100), full.cost_bps(self.bar(1e6), 100))
         with self.assertRaises(ValueError):
             confirm.DatedCosts({**cfg, "slippage_bps": -1})
+
+
+class Impact(unittest.TestCase):
+    def test_less_volume_never_costs_less(self):
+        from trading.costs import impact_bps
+        c = [impact_bps(1.0, 10, 1, 1000, v) for v in (1e6, 100, 1, .5, .001, 0)]
+        self.assertEqual(c, sorted(c))
 
 
 class Execution(unittest.TestCase):

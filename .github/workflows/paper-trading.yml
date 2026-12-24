@@ -4,6 +4,8 @@ run-name: ${{ inputs.action || 'scheduled' }}
 # Emergency stop, either way, read by a running session every minute:
 #   - run this workflow by hand with action = flatten: closes now and blocks new entries
 #     until a later run with action = resume;
+#     Always start a new run: "Re-run" on an old flatten closes once but does not block entries.
+#     A resume that failed or was cancelled does not allow entries again.
 #   - or set "enabled": false in trading/paper.json on main.
 # Hourly starts on weekdays; one runner at a time. A run that starts while another runs waits
 # for it and continues the session (warm-up replays today's bars, never re-sending orders).

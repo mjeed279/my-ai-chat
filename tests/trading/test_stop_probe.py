@@ -68,6 +68,12 @@ class Probe(unittest.TestCase):
         self.assertTrue(r["raw_orders"])
         self.assertIsNone(b.position("QQQ"))
 
+    def test_a_lost_answer_leaves_one_successor(self):
+        p, b = probe(exit_delay=2)
+        r = p.run(2, ("lost",))
+        self.assertEqual((r.get("halted"), r["rounds_complete"], [x["successors"] for x in r["rounds"]]), (None, 2, [1, 1]))
+        self.assertEqual([[a["status"] for a in x["asked_again"]] for x in r["rounds"]], [[422, 422]] * 2)
+
 
 if __name__ == "__main__":
     unittest.main()

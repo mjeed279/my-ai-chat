@@ -4,7 +4,7 @@ a stop at or through the price is triggered at the next trade."""
 from datetime import timedelta
 
 from tests.trading.test_network_faults import Wire, session
-from tests.trading.test_paper import FakeAlpaca, utc
+from tests.trading.test_paper import ET, FakeAlpaca, utc
 
 iso = lambda t: t.isoformat()             # to the microsecond, as the broker writes it  # noqa: E731
 LIVE = ("new", "accepted", "held", "partially_filled")
@@ -24,12 +24,16 @@ class StopAlpaca(FakeAlpaca):
     pending and the rest fills that many seconds later all the same, and the entry's own stop begins to work.
     ``family``: True when a cancelled entry takes its waiting stop with it. Not seen on Alpaca yet, so the
     default is the slower case: that stop has to be cancelled too.
+    ``late``: the answer to a move is lost and the broker carries it out so many seconds later, after we looked for
+    it. ``exec_lag``: executions are listed so many seconds after they happened (seen on 2026-12-24: about one).
+    ``quote_age``: seconds, or a function of the time: how old the quote is that we get; None = no answer.
     ``near``: the position's price is always 0.03% from its stop, so no exit may move that stop.
     ``above``: False refuses a stop on the far side of the price, as a live exchange might."""
 
-    def __init__(self, *a, parts=False, halts=(), race=None, above=True, rest=None, family=False, near=False, **kw):
+    def __init__(self, *a, parts=False, halts=(), race=None, above=True, rest=None, family=False, near=False, late=None, exec_lag=0, quote_age=0, **kw):
         super().__init__(*a, **kw)
         self.parts, self.halts, self.race, self.above, self.gone, self.rest, self.family, self.near = parts, halts, race, above, [], rest, family, near
+        self.late, self.exec_lag, self.quote_age, self.moves_due, self.patched, self.asked = late, exec_lag, quote_age, [], [], {}
 
     def _all(self):
         yield from super()._all()
@@ -38,6 +42,9 @@ class StopAlpaca(FakeAlpaca):
     def executions(self, symbol, after):
         """An order's own fills only: what it took over from the one before it is not an execution of its own."""
         out = super().executions(symbol, after)
+        if self.exec_lag:
+            seen = (self.c.now() - timedelta(seconds=self.exec_lag)).astimezone(ET).replace(tzinfo=None)
+            out = {i: r for i, v in out.items() if (r := [x for x in v if x[0] <= seen])}
         for o in self._all():
             if o.get("_took") and not o.get("_ex"):
                 out.pop(o["id"], None)
@@ -78,10 +85,25 @@ class StopAlpaca(FakeAlpaca):
         if o["status"] == "canceled":
             o["canceled_at"] = o["updated_at"] = iso(self.c.now())
 
+    def quote(self, symbol):
+        """(bid, ask, time) of the market as it was ``quote_age`` seconds ago."""
+        age = self.quote_age(self.c.now()) if callable(self.quote_age) else self.quote_age
+        if age is None:
+            raise RuntimeError("no quote")
+        st = next((o for o in self._all() if o["type"] == "stop" and o["status"] in LIVE and not o.get("_moved")), None) if self.near else None
+        px = float(st["stop_price"]) * (1.0003 if st["side"] == "sell" else .9997) if st else self._last().close
+        return px, px, self.c.now() - timedelta(seconds=age)
+
     def halted(self):
         return any(a <= self.c.now() < b for a, b in self.halts)
 
     def tick(self):
+        for due in [x for x in self.moves_due if self.c.now() >= x[0]]:
+            self.moves_due.remove(due)
+            try:
+                self.move_stop(*due[1:])
+            except RuntimeError:
+                pass
         if self.halted():
             return
         super().tick()
@@ -145,6 +167,7 @@ class StopAlpaca(FakeAlpaca):
         if o in self.orders_:
             self.orders_[self.orders_.index(o)] = new
         self.gone.append(o)
+        self.patched.append(oid)
         self.log.append(("move", self.c.now(), round(stop, 2), cid))
         self.tick()
         return new
@@ -168,6 +191,11 @@ class StopWire(Wire):
     def answer(self, method, path, body):
         if method != "PATCH":
             return super().answer(method, path, body)
+        self.b.asked.setdefault(path.rsplit("/", 1)[1], set()).add(body["client_order_id"])
+        if self.b.late is not None:
+            wait, self.b.late = self.b.late, None
+            self.b.moves_due.append((self.b.c.now() + timedelta(seconds=wait), path.rsplit("/", 1)[1], float(body["stop_price"]), body["client_order_id"]))
+            raise TimeoutError("timed out")
         try:
             return 200, self.b.move_stop(path.rsplit("/", 1)[1], float(body["stop_price"]), body["client_order_id"])
         except RuntimeError as e:
@@ -184,5 +212,5 @@ def moving(plan=None, start=utc(9, 55), fake=None, clock=None, path=None, data=N
     fake = fake or StopAlpaca(clock, data, **kw)
     r, _, _, _ = session(plan, data=data, fake=fake, clock=clock)
     wire = StopWire(fake, plan)
-    r.broker.http, r.exit_mode = wire, mode
+    r.broker.http, r.exit_mode, r.quote_fn = wire, mode, fake.quote
     return r, fake, wire, clock

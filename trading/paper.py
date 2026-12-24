@@ -235,6 +235,16 @@ class AlpacaPaper:
         raise lost
 
     def with_replaced(self, orders: list[dict]) -> list[dict]:
+        """``chain``, with every order's fills its own. The executions are asked for only when one that was
+        moved had filled in part."""
+        rows = self.chain(orders)
+        parts = [x for o in rows for x in (o, *(o.get("legs") or [])) if x.get("status") == "replaced" and _filled(x) > EPS]
+        if not parts:
+            return rows
+        got = self.executions(parts[0]["symbol"], f"{min(str(o['submitted_at']) for o in rows)[:10]}T00:00:00Z")
+        return own_fills(rows, {i: sum(abs(q) for _, q, _ in v) for i, v in got.items()})
+
+    def chain(self, orders: list[dict]) -> list[dict]:
         """The history with every order that a move took the place of. Both must name each other. Alpaca's list shows only the
         successor; the one before is asked for by its id, because it protected the position until
         then and may have filled in part. One that cannot be read makes the history unreadable."""
@@ -466,6 +476,31 @@ def parts(x: dict, executions: dict | None, ours: bool) -> list[tuple]:
         if not ours:
             raise BrokerError(f"others' order {x['id']}: executions do not add up to its filled quantity")
     return [(fill_time(x), _side(x) * q, _num(x["filled_avg_price"], "fill price"))]
+
+
+def own_fills(orders: list[dict], sold_by: dict) -> list[dict]:
+    """Alpaca shows a moved order with the whole size AND the fills of the one before it (seen 2026-12-24: 5 of
+    6 sold, then moved: qty 6, filled 5, not one execution of its own). Counted twice they would turn our book
+    round. Whether fills were taken over is not guessed from the numbers: ``sold_by`` {order id: shares},
+    the single executions, says what each order did itself. When they fit neither reading (one may be listed
+    a moment late), the history is not used yet."""
+    raw = {x["id"]: x for o in orders for x in (o, *(o.get("legs") or []))}
+
+    def own(x):
+        old = raw.get(x.get("replaces"))
+        if old is None or _filled(old) < EPS:
+            return x
+        n, sold, mine = _filled(x), _filled(old), sold_by.get(x["id"], 0.0)
+        if abs(mine - n) < EPS:
+            return x                                          # all of it its own
+        if abs(mine - (n - sold)) > EPS:
+            raise BrokerError(f"order {x['id']}: {n:g} filled after {sold:g} by the one before it, but {mine:g} executed")
+        y = {**x, "qty": f"{_num(x.get('qty'), 'qty') - sold:g}", "filled_qty": f"{mine:g}"}
+        if mine < EPS:
+            return {**y, "filled_avg_price": None, "filled_at": None}
+        px = (n * _num(x.get("filled_avg_price"), "price") - sold * _num(old.get("filled_avg_price"), "price")) / mine
+        return {**y, "filled_avg_price": f"{px:.6f}"}
+    return [{**own(o), "legs": [own(x) for x in o["legs"]]} if o.get("legs") else own(o) for o in orders]
 
 
 def build_book(orders: list[dict], prefix: str, today: date, executions: dict | None = None) -> Book:
@@ -1243,9 +1278,10 @@ class Runner:
         # The old stop may have filled in part while it was moved. A new one for more than what is left
         # would turn the position: it goes at once, and the next look starts from what the broker says.
         self.exposed = True                        # until the next look: this one may still find the wrong size
-        old = self.broker.order(s["id"])
-        if abs(_num(o.get("qty"), "stop qty") - (abs(b.qty) - _filled(old))) > EPS:
-            self.log("exit_move_wrong_size", order=cid, qty=o.get("qty"), left=abs(b.qty) - _filled(old))
+        old, o = self.broker.order(s["id"]), self.broker.order(o["id"])      # what each could still sell: size less all fills it shows
+        rest = lambda x: _num(x.get("qty"), "stop qty") - _filled(x)  # noqa: E731
+        if rest(o) > rest(old) + EPS or rest(old) > abs(b.qty) + EPS:
+            self.log("exit_move_wrong_size", order=cid, qty=o.get("qty"), filled=o.get("filled_qty"), left=rest(old))
             self.exposed = True
             self.cancel_and_settle([o])
             return None

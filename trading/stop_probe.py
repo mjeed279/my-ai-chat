@@ -24,7 +24,7 @@ from datetime import timedelta
 
 from . import exposure
 from .bracket_probe import slim
-from .paper import EPS, FINAL, AlpacaPaper, _filled, _http, _num
+from .paper import EPS, FINAL, AlpacaPaper, _filled, _http, _num, own_fills
 from .race_probe import MAX_USD, Race, result
 
 KINDS = ("twice", "twice", "far", "twice", "twice", "near", "twice", "twice", "cancel")
@@ -70,7 +70,8 @@ class StopProbe(Race):
 
     def history(self):
         rows, ex = super().history()
-        return self.b.with_replaced(rows), ex
+        self.raw = self.b.chain(rows)                         # as the broker sent them, the replaced ones too
+        return own_fills(self.raw, {i: sum(abs(q) for _, q, _ in v) for i, v in ex.items()}), ex
 
     def move(self, oid: str, price: float, cid: str) -> tuple[dict | None, str | None]:
         try:
@@ -119,11 +120,15 @@ class StopProbe(Race):
         old = self.b.order(new["id"])
         if nxt is None:
             return old
-        out["old_filled"], out["successor_qty"] = _filled(old), _num(nxt.get("qty"), "qty")
-        if out["old_filled"] + out["successor_qty"] > self.qty + EPS:
+        out["answer"], shown = nxt, self.b.order(nxt["id"])   # the first answer and the next look, as they came
+        out["shown"] = shown
+        # Alpaca shows the whole size and the fills so far (2026-12-24): what it can still sell is the difference.
+        out["old_filled"], out["successor_qty"], out["successor_filled"] = _filled(old), _num(shown.get("qty"), "qty"), _filled(shown)
+        out["can_still_sell"] = out["successor_qty"] - out["successor_filled"]
+        if out["old_filled"] + out["can_still_sell"] > self.qty + EPS and shown["status"] not in FINAL:
             out["TOO_LARGE"] = True
             self.b.cancel(nxt["id"])
-            raise Halt(f"the new stop is for {out['successor_qty']:g} after {out['old_filled']:g} of {self.qty} were sold")
+            raise Halt(f"the new stop can sell {out['can_still_sell']:g} after {out['old_filled']:g} of {self.qty} were sold")
         return nxt
 
     def verify(self) -> None:
@@ -160,7 +165,7 @@ class StopProbe(Race):
         self.sleep(3)
         try:
             rows, ex = self.history()
-            out["raw_orders"] = rows                          # as the broker sent them, the replaced ones too
+            out["raw_orders"] = self.raw
             out["orders"], out["executions"] = [slim(o) for o in rows], {k: [(t.isoformat(), q, p) for t, q, p in v] for k, v in ex.items()}
             out["race"] = race(rows, ex)
             for r in out["rounds"]:
@@ -193,10 +198,11 @@ def race(rows: list[dict], ex: dict) -> dict:
     for x in all_.values():
         old = all_.get(x.get("replaces"))
         if old and _filled(old) > EPS:
-            seen.append({"old": old["id"], "new": x["id"], "size": _num(old["qty"], "qty"), "old_filled": _filled(old), "new_qty": _num(x["qty"], "qty"), "new_filled": _filled(x),
+            seen.append({"old": old["id"], "new": x["id"], "size": _num(old["qty"], "qty"), "old_filled": _filled(old), "new_qty": _num(x["qty"], "qty"), "new_filled": _filled(x), "new_status": x["status"],
                          "sold": sum(abs(q) for i in (old["id"], x["id"]) for _, q, _ in ex.get(i, []))})
-    bad = [s for s in seen if s["old_filled"] + s["new_qty"] > s["size"] + EPS]
-    return {"replaced": sum(bool(x.get("replaces")) for x in all_.values()), "after_a_partial_fill": seen, "verdict": "failed" if bad else "seen_correct" if seen else "untested"}
+    bad = [s for s in seen if s["old_filled"] + s["new_qty"] > s["size"] + EPS or s["sold"] > s["size"] + EPS]
+    done = [s for s in seen if s["new_status"] == "filled"]           # only one that ran to its end shows how much it sells
+    return {"replaced": sum(bool(x.get("replaces")) for x in all_.values()), "after_a_partial_fill": seen, "verdict": "failed" if bad else "seen_correct" if done else "seen_not_finished" if seen else "untested"}
 
 
 def main(argv=None) -> int:

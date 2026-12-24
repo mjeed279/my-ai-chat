@@ -4,10 +4,10 @@ import os
 import tempfile
 import unittest
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from unittest import mock
 
-from tests.trading.stop_fake import LIVE, StopAlpaca, StopWire, moving
+from tests.trading.stop_fake import LIVE, StopAlpaca, StopWire, moving, own
 from tests.trading.test_network_faults import FAULTS, Killed, boom, tape
 from tests.trading.test_paper import CFG, TODAY, FakeAlpaca, calls, hold, kinds, utc
 from trading import closer, exposure
@@ -33,7 +33,7 @@ class Moving(unittest.TestCase):
         rep = measured(r)
         if covered:
             self.assertEqual((rep["status"], rep["worst_no_stop_s"]), ("ok", 0.0))
-        sold = sum(int(o["filled_qty"]) for o in b._all() if o["side"] == "sell")
+        sold = sum(own(o) for o in b._all() if o["side"] == "sell")
         self.assertEqual(sold, sum(c[2] for c in calls(b, "entry")))
         return rep
 
@@ -82,12 +82,12 @@ class Moving(unittest.TestCase):
                         self.assertTrue(hit)
 
     def test_the_old_stop_fills_while_it_is_moved(self):
-        for race in ("full", "part"):
+        for race in ("full", "part", "part_shown", "rest"):
             with self.subTest(race):
                 r, b, w, _ = moving(race=race)
                 r.run(max_minutes=80)
                 self.clean(r, b, w)
-                if race == "part":                              # both orders are in the measurement
+                if race != "full":                              # both orders are in the measurement
                     self.assertEqual(sum(o["status"] == "replaced" and int(o["filled_qty"]) > 0 for o in b.gone), 1)
 
     def test_a_successor_of_the_wrong_size_is_never_silent(self):
@@ -95,11 +95,13 @@ class Moving(unittest.TestCase):
         before anybody can act. That cannot be prevented here, only seen: the job is red."""
         r, b, w, _ = moving(race="loose")
         r.run(max_minutes=80)
-        self.assertIn("exit_move_wrong_size", kinds(r))
+        self.assertTrue({"position_flipped", "foreign_position"} & set(kinds(r)), kinds(r)[-12:])      # it sold too much at once
         self.assertTrue(r.failed)
+        self.assertIsNotNone(r.entries_blocked)
         self.assertIsNone(b.position("QQQ"))
         r, b, w, _ = moving(race="loose", exit_delay=5)         # with time to act it is withdrawn
         r.run(max_minutes=80)
+        self.assertIn("exit_move_wrong_size", kinds(r))
         self.assertGreaterEqual(min(q for _, q in w.signs), 0)
         self.assertIsNone(b.position("QQQ"))
 
@@ -261,6 +263,38 @@ class Records(unittest.TestCase):
         o = {"id": "e", "client_order_id": "t-e-K", "side": "buy", "type": "market", "status": "filled", "qty": "5", "filled_qty": "5", "filled_avg_price": "100", "submitted_at": "2026-01-20T15:00:00Z",
              "filled_at": "2026-01-20T15:00:00Z", "legs": [{"id": "s", "client_order_id": "t-x-K-3", "side": "sell", "type": "stop", "status": "new", "qty": "5", "filled_qty": "0", "stop_price": "99", "submitted_at": "2026-01-20T15:10:00Z"}]}
         self.assertEqual(P.build_book([o], "t", utc(10, 0).date()).n_exits, 4)
+
+
+class Inherited(unittest.TestCase):
+    """Alpaca paper, 2026-12-24 15:11 UTC (run 51611830844): 5 of 6 sold, moved, cancelled, the last one sold."""
+
+    def rows(self):
+        with open(os.path.join(os.path.dirname(__file__), "..", "..", "coordination", "results", "e2c-stop-probe-51611830844.json"), encoding="utf-8") as f:
+            d = json.load(f)
+        ex = {k: [(datetime.fromisoformat(t), q) for t, q, _ in v] for k, v in d["executions"].items()}
+        return d["raw_orders"], ex, d["raw_orders"][0]["client_order_id"].split("-e-")[0]
+
+    def test_the_real_records_add_up_only_when_taken_over_fills_count_once(self):
+        rows, ex, tag = self.rows()
+        now = datetime.fromisoformat("2026-12-24T15:12:00+00:00")
+        self.assertEqual(exposure.report(rows, tag, now, (), ex)["status"], "unknown")
+        mine = P.own_fills(rows, {i: sum(abs(q) for _, q in v) for i, v in ex.items()})
+        rep = exposure.report(mine, tag, now, (), ex)
+        self.assertEqual(([x["flipped"] for x in rep["positions"]], rep["status"]), ([False, False], "ok"))
+        all_ = {x["id"]: x for o in mine for x in (o, *(o.get("legs") or []))}
+        new = next(x for x in all_.values() if "-y-2" in x["client_order_id"])
+        self.assertEqual((new["qty"], new["filled_qty"], new["filled_at"]), ("1", "0", None))
+        for x in all_.values():
+            self.assertEqual(sum(abs(q) for _, q in ex.get(x["id"], [])), float(x["filled_qty"]))
+
+    def test_every_other_shape(self):
+        old = {"id": "a", "qty": "6", "filled_qty": "5", "filled_avg_price": "10"}
+        new = lambda did, **kw: P.own_fills([old, {"id": "b", "replaces": "a", "filled_avg_price": "10.5", "filled_at": "x", **kw}], {"b": did})[1]  # noqa: E731
+        self.assertEqual({k: new(1, qty="6", filled_qty="6")[k] for k in ("qty", "filled_qty", "filled_avg_price")}, {"qty": "1", "filled_qty": "1", "filled_avg_price": "13.000000"})
+        self.assertEqual(new(1, qty="1", filled_qty="1")["filled_qty"], "1")            # for the rest only
+        self.assertEqual(new(6, qty="6", filled_qty="6")["filled_qty"], "6")            # it really sold all of it again: seen as such
+        with self.assertRaises(P.BrokerError):                                          # not listed yet, or not understood
+            new(0, qty="6", filled_qty="6")
 
 
 class NotApproved(unittest.TestCase):

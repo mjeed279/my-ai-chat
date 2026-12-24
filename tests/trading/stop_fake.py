@@ -10,11 +10,16 @@ iso = lambda t: t.isoformat()             # to the microsecond, as the broker wr
 LIVE = ("new", "accepted", "held", "partially_filled")
 
 
+def own(o):
+    return int(float(o.get("filled_qty") or 0)) - o.get("_took", 0)
+
+
 class StopAlpaca(FakeAlpaca):
     """``exit_delay``: seconds from the trigger to the fill, for a moved stop as for a market order.
     ``parts``: it fills in thirds. ``halts``: [(from, to)] without a trade. ``race``: what the old stop does
     while it is moved: None, "full" (it filled first, the move is refused), "part" (it filled in part
-    and the new one is for the rest), "loose" (in part, and the new one is wrongly for everything).
+    and the new one shows the whole size and those fills too, as Alpaca paper did on 2026-12-24; "part_shown": as
+    ``partially_filled`` from the start), "rest" (the new one is for the rest), "loose" (in part, and the new one is wrongly for everything).
     ``rest``: with ``partial``, "at_cancel": the rest of the entry fills in the moment its cancel arrives; a number: the cancel stays
     pending and the rest fills that many seconds later all the same, and the entry's own stop begins to work.
     ``family``: True when a cancelled entry takes its waiting stop with it. Not seen on Alpaca yet, so the
@@ -30,8 +35,18 @@ class StopAlpaca(FakeAlpaca):
         yield from super()._all()
         yield from getattr(self, "gone", ())
 
+    def executions(self, symbol, after):
+        """An order's own fills only: what it took over from the one before it is not an execution of its own."""
+        out = super().executions(symbol, after)
+        for o in self._all():
+            if o.get("_took") and not o.get("_ex"):
+                out.pop(o["id"], None)
+        return out
+
     def position(self, symbol):
-        p = super().position(symbol)
+        self.tick()
+        q = sum((1 if o["side"] == "buy" else -1) * own(o) for o in self._all())
+        p = {"qty": str(q), "avg_entry_price": "100", **({"current_price": str(self._last().close)} if self.price else {})} if q else None
         st = next((o for o in self._all() if o["type"] == "stop" and o["status"] in LIVE and not o.get("_moved")), None) if p and self.near else None
         return {**p, "current_price": f"{float(st['stop_price']) * (1 + (.0003 if int(p['qty']) > 0 else -.0003)):.4f}"} if st else p
 
@@ -111,15 +126,18 @@ class StopAlpaca(FakeAlpaca):
         if self.by_client_id(cid):
             raise RuntimeError("PATCH /v2/orders -> 422: client_order_id must be unique")
         full = int(o["qty"])
-        if self.race in ("part", "loose"):
+        how, self.race = self.race, None
+        if how in ("part", "part_shown", "rest", "loose"):
             self._fill(o, max(1, full // 3), px)
-        left = full if self.race == "loose" else full - int(o["filled_qty"])
-        self.race = None
+        took = int(o["filled_qty"]) if how not in ("rest", "loose") else 0       # as Alpaca: whole size, and its fills so far
+        left = full - int(o["filled_qty"]) if how == "rest" else full
         self.n += 1
         now = iso(self.c.now())
         new = {k: v for k, v in o.items() if k not in ("_ex", "filled_avg_price", "_fill_at")} | {
             "id": f"m{self.n}", "client_order_id": cid, "stop_price": f"{stop:.2f}", "qty": str(left), "filled_qty": "0", "status": "new", "submitted_at": now,
             "replaces": oid, "_moved": self.c.now(), "_live_from": None}
+        if took:
+            new.update(_took=took, filled_qty=str(took), filled_avg_price=o["filled_avg_price"], filled_at=o["updated_at"], status="partially_filled" if how == "part_shown" else "new")
         o.update(status="replaced", replaced_at=now, updated_at=now, replaced_by=new["id"])
         for p in self.orders_:
             if o in (p.get("legs") or []):
@@ -141,7 +159,7 @@ class StopWire(Wire):
             return super().__call__(*a, **kw)
         finally:
             b = self.b
-            q = sum((1 if o["side"] == "buy" else -1) * int(float(o.get("filled_qty") or 0)) for o in b._all())
+            q = sum((1 if o["side"] == "buy" else -1) * own(o) for o in b._all())
             asleep = {x["id"] for o in b.orders_ if o["status"] != "filled" for x in o.get("legs") or []}
             out = sum(int(o["qty"]) - int(o.get("filled_qty") or 0) for o in b._all() if o["status"] in LIVE and o["id"] not in asleep
                       and o["type"] in ("stop", "market") and o["client_order_id"].split("-")[1:2] != ["e"] and (o["side"] == "sell") == (q >= 0))

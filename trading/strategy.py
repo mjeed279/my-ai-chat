@@ -22,19 +22,29 @@ class Strategy:
     def on_day(self, day: date) -> None:  # called before the first bar of each session
         pass
 
+    def on_fill(self, signal: Signal, qty: int) -> None:
+        """Called by the backtester when an entry signal became a position. A refused signal is
+        not reported. A strategy that wraps another one passes the call on."""
+
     def on_bar(self, bar: Bar, position: Position | None) -> list[Signal]:
         raise NotImplementedError
 
 
 class OpeningRangeBreakout(Strategy):
     """Baseline: break of the first ``minutes`` range, stop at the opposite side,
-    target at ``r_target`` times the risk. One entry per symbol per day."""
+    target at ``r_target`` times the risk. One entry per symbol per day.
+
+    A range with a missing minute is not the opening range (its high and low may be the missing
+    ones): no trade that day, unless ``min_bars`` accepts fewer. The day's entry is used up by a
+    fill, not by a signal: after a refusal the next fresh break (a close outside after one inside)
+    signals again."""
 
     name = "orb"
 
     def __init__(self, minutes: int = 15, r_target: float = 2.0, allow_short: bool = False,
-                 session_open: time = time(9, 30)):
+                 session_open: time = time(9, 30), min_bars: int | None = None):
         self.minutes = minutes
+        self.min_bars = minutes if min_bars is None else min_bars
         self.r_target = r_target
         self.allow_short = allow_short
         self.session_open = session_open
@@ -44,23 +54,32 @@ class OpeningRangeBreakout(Strategy):
         self.hi: dict[str, float] = {}
         self.lo: dict[str, float] = {}
         self.done: set[str] = set()
+        self.count: dict[str, int] = {}
+        self.last: dict[str, float] = {}      # the previous close
+
+    def on_fill(self, signal, qty) -> None:
+        self.done.add(signal.symbol)
 
     def on_bar(self, bar: Bar, position: Position | None) -> list[Signal]:
         m = (bar.ts.hour * 60 + bar.ts.minute) - (self.session_open.hour * 60 + self.session_open.minute)
         sym = bar.symbol
+        before, self.last[sym] = self.last.get(sym, bar.close), bar.close
+        if m < 0:
+            return []
         if m < self.minutes:
+            self.count[sym] = self.count.get(sym, 0) + 1
             self.hi[sym] = max(self.hi.get(sym, bar.high), bar.high)
             self.lo[sym] = min(self.lo.get(sym, bar.low), bar.low)
             return []
-        if position is not None or sym in self.done or sym not in self.hi:
+        if position is not None:
+            self.done.add(sym)                # for a runner that does not call on_fill
+        if sym in self.done or self.count.get(sym, 0) < max(1, self.min_bars):
             return []
         hi, lo = self.hi[sym], self.lo[sym]
-        if bar.close > hi:
-            self.done.add(sym)
+        if bar.close > hi and before <= hi:
             return [Signal(sym, 1, stop=lo, target=bar.close + self.r_target * (bar.close - lo),
                            reason=f"orb{self.minutes} up")]
-        if self.allow_short and bar.close < lo:
-            self.done.add(sym)
+        if self.allow_short and bar.close < lo <= before:
             return [Signal(sym, -1, stop=hi, target=bar.close - self.r_target * (hi - bar.close),
                            reason=f"orb{self.minutes} down")]
         return []

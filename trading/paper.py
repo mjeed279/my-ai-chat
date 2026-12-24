@@ -546,8 +546,10 @@ def github_control(repo: str, token: str, http=_http, memory: dict | None = None
     entries). The latest flatten or resume counts, however many runs came after it. GitHub numbers the
     runs of a workflow without a gap, so the list is walked down by number: to that run, to the newest
     run of the last look (``memory``), or to run 1. A missing number is a deleted record, perhaps the
-    flatten itself: not known is not "no stop". A new ``resume`` ends that. A flatten must be a new
-    run: one started again keeps its old number. ``own``: this run's number, which the list must reach."""
+    flatten itself: not known is not "no stop". A new ``resume`` ends that. A resume counts only
+    when it is finished and green: it is red when it found something unexplained. A flatten counts
+    from the moment it exists, whatever became of it, and must be a new run: "Re-run" on an old one
+    keeps its old number and is not a new order to stop. ``own``: this run's number, which the list must reach."""
     memory = {} if memory is None else memory
     h = {"Authorization": f"Bearer {token}", "X-GitHub-Api-Version": "2022-11-28"}
     status, cfg = http("GET", f"https://api.github.com/repos/{repo}/contents/trading/paper.json?ref=main",
@@ -556,7 +558,7 @@ def github_control(repo: str, token: str, http=_http, memory: dict | None = None
         raise RuntimeError(f"config read -> {status}")
     if not cfg.get("enabled", False):
         return False, "enabled is false on main"
-    found, top, want, page = None, None, None, 1
+    found, top, want, seen, page = None, None, None, None, 1
     while True:
         status, runs = http("GET", f"https://api.github.com/repos/{repo}/actions/workflows/paper-trading.yml/runs?per_page=100&page={page}",
                             {**h, "Accept": "application/vnd.github+json"}, None)
@@ -577,7 +579,13 @@ def github_control(repo: str, token: str, http=_http, memory: dict | None = None
                 break
             if n != want:
                 raise RuntimeError(f"run {want} is missing from the list: a flatten may be gone; run resume once")
-            if r.get("display_title") in ("flatten", "resume"):
+            title = r.get("display_title")
+            if title == "resume" and r.get("conclusion") != "success":
+                if r.get("status") != "completed":
+                    seen = n - 1                 # not decided yet: the next look must come back to it
+                want -= 1
+                continue
+            if title in ("flatten", "resume"):
                 found, done = (r["created_at"], r["display_title"]), True
                 break
             want -= 1
@@ -586,7 +594,7 @@ def github_control(repo: str, token: str, http=_http, memory: dict | None = None
         if not rows or page >= 50:
             raise RuntimeError(f"the list ends at run {want + 1 if want else '?'}: a flatten may be gone; run resume once")
         page += 1
-    memory.update(latest=found, top=top)
+    memory.update(latest=found, top=top if seen is None else seen)
     if found and found[1] == "flatten":
         return False, f"manual flatten at {found[0]} (run resume to re-enable)"
     return True, "ok"

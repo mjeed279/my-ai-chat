@@ -99,16 +99,21 @@ def _http(method: str, url: str, headers: dict, body: dict | None = None, timeou
     data = json.dumps(body).encode() if body is not None else None
     req = urllib.request.Request(url, data=data, method=method,
                                  headers={**headers, "Content-Type": "application/json"})
-    t0, raw = _time.monotonic(), b""
+    t0 = _time.monotonic()
+
+    def read(r) -> bytes:
+        raw = b""
+        while part := r.read1(1 << 16):              # the timeout is for each wait: a body that drips must end too
+            raw += part
+            if _time.monotonic() - t0 > timeout:
+                raise TimeoutError("the answer did not end in time")
+        return raw
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
-            while part := r.read1(1 << 16):          # the timeout is for each wait: an answer that drips must end too
-                raw += part
-                if _time.monotonic() - t0 > timeout:
-                    raise TimeoutError("the answer did not end in time")
+            raw = read(r)
             return r.status, (json.loads(raw) if raw else None)
     except urllib.error.HTTPError as e:
-        raw = e.read()
+        raw = read(e)
         try:
             return e.code, json.loads(raw)
         except ValueError:
@@ -1137,7 +1142,7 @@ class Runner:
         if abs(have - need) < EPS and not wrong:
             self.exposed = any(o.get("status") not in STOPPING for o in stops)
             if not self.exposed:
-                self.safe_at = self.now()
+                self.safe_at, self.unsure = self.now(), False
             if not self.exposed and self.restoring:
                 self.log("protection_restored", qty=need, order=self.restoring, note="confirmed later")
                 self.restoring = None
@@ -1421,12 +1426,15 @@ class Runner:
                 continue
             if stops:
                 # Cancelling took time, and with the stop gone the shares were free: somebody else may have sold them.
+                # Fewer than expected means that. As many or more (a position that lags behind the fills) does not stop the exit.
+                sign = 1 if left > 0 else -1
                 try:
-                    if abs(self.broker_qty()[0] - (qty + sold)) > EPS:
-                        self.log("flatten_recount", reason=why, expected=qty + sold)
-                        continue
-                except RuntimeError as e:
-                    self.log("flatten_retry", reason=why, error=str(e)[:160])
+                    gone = self.broker_qty()[0] * sign < (qty + sold) * sign - EPS
+                except RuntimeError:             # the history shows others' sales too
+                    nb = self.safe_book()
+                    gone = nb is not None and abs(nb.qty - left) > EPS
+                if gone:
+                    self.log("flatten_recount", reason=why, expected=qty + sold)
                     continue
             cid = f"{self.prefix}-x-{b.key or 'none'}-{b.n_exits}"
             try:
@@ -1833,6 +1841,11 @@ class Runner:
         if self.cfg.get("enabled") is not True:
             self.log("disabled")
             b = self.guarded(self.reconcile)       # switched off, but never leaves a position bare
+            for _ in range(12):
+                if not self.exposed:
+                    break
+                self.sleep(5)
+                b = self.guarded(self.reconcile)
             if b is not None and b.qty:
                 self.failed = True
                 self.log("leftover_position", qty=b.qty, note="disabled with an open position; run flatten")

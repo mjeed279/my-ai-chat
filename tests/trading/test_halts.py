@@ -1,0 +1,99 @@
+"""The official halts: short ones, resumptions, and days nobody can vouch for."""
+import json
+import math
+import os
+import unittest
+
+import numpy as np
+
+from trading import halts as H
+from trading import inplay as I
+from trading import inplay_run as R
+
+DAYS = ["2024-01-09", "2024-01-10", "2024-01-11", "2024-01-12"]
+
+
+def item(s, day, a, end="", b="", reason="LUDP"):
+    f = {"IssueSymbol": s, "HaltDate": day, "HaltTime": a, "IssueName": "x &amp; y", "Market": "Q", "ReasonCode": reason, "PauseThresholdPrice": "", "ResumptionDate": end, "ResumptionQuoteTime": b, "ResumptionTradeTime": b}
+    return "<item><title>x</title>" + "".join(f"<ndaq:{k}>{v}</ndaq:{k}>" for k, v in f.items()) + "</item>"
+
+
+def feed(*items):
+    return '\ufeff<?xml version="1.0" encoding="utf-8"?><rss version="2.0" xmlns:ndaq="http://www.nasdaqtrader.com/"><channel><title>t</title>' + "".join(items) + "</channel></rss>"
+
+
+def build(pages):
+    def get(url):
+        x = pages[f"{url[-4:]}-{url[-8:-6]}-{url[-6:-4]}"]
+        if isinstance(x, Exception):
+            raise x
+        return x
+    return H.build(DAYS, get, sleep=lambda s: None, log=lambda *a, **k: None)
+
+
+OTHER = feed(item("ZZZ", "01/09/2024", "10:00:00", "01/09/2024", "10:05:00"))
+
+
+class Feed(unittest.TestCase):
+    def test_times_reasons_and_halts_over_days(self):
+        r = build({DAYS[0]: OTHER, DAYS[1]: feed(item("AAA", "01/10/2024", "09:31:26.125", "01/10/2024", "09:36:26"), item("AAA", "01/10/2024", "09:55:00", "01/10/2024", "09:56:30"),
+                                                 item("NEWS", "01/10/2024", "15:59:00", "01/12/2024", "10:30:00", "T1"), item("GONE", "01/10/2024", "11:00:00", reason="T12")),
+                   DAYS[2]: feed(item("BBB", "01/11/2024", "10:00:00", "01/11/2024", "10:05:00")), DAYS[3]: feed(item("BBB", "01/12/2024", "10:00:00", "01/12/2024", "10:05:00"))})
+        h = H.Halts(json.loads(json.dumps(r)))
+        self.assertEqual(h.of(DAYS[1], "AAA"), [(86.125, 386.0), (1500.0, 1590.0)])           # the second is far shorter than 290 s
+        self.assertEqual((h.of(DAYS[1], "NEWS"), h.of(DAYS[2], "NEWS"), h.of(DAYS[3], "NEWS")), ([(23340.0, math.inf)], [(-34200.0, math.inf)], [(-34200.0, 3600.0)]))
+        self.assertEqual(h.of(DAYS[1], "GONE"), [(5400.0, math.inf)])
+        self.assertEqual(h.of(DAYS[1], "CLEAN"), [])
+
+    def test_what_cannot_be_verified_is_unknown(self):
+        """A list without halts is not a day without halts."""
+        for bad in (feed(), "<html>", "", feed(item("A", "01/11/2024", "10:00:00")), feed(item("", "01/10/2024", "10:00:00")), feed(item("A", "01/10/2024", "")),
+                    feed("<item><title>x</title></item>"), OTHER, OSError("503"), feed(item("A", "01/10/2024", "10:05:00", "01/10/2024", "10:00:00")), '<!DOCTYPE x [<!ENTITY a "b">]><rss/>'):
+            r = build({DAYS[0]: OTHER, DAYS[1]: bad, DAYS[2]: OSError(), DAYS[3]: OSError()})
+            h = H.Halts(r)
+            self.assertEqual(h.of(DAYS[0], "A"), [])
+            with self.subTest(str(bad)[-80:]), self.assertRaises(H.UnknownDay):
+                h.of(DAYS[1], "A")
+        with self.assertRaises(H.UnknownDay):
+            H.Halts({"days": {}, "halts": {}}).of("2024-01-10", "A")
+
+    def test_an_unknown_day_cannot_be_simulated(self):
+        R.HALTS = None
+        self.addCleanup(setattr, R, "HALTS", None)
+        with open(os.path.join(R.PREREG, "halts.json"), encoding="utf-8") as f:
+            days = json.load(f)["days"]
+        for d in ("2015-01-05", *(d for d, n in days.items() if type(n) is not int)):
+            with self.assertRaises(H.UnknownDay):
+                R.official(d, "AAPL")
+
+
+class Engine(unittest.TestCase):
+    def run_(self, halts, resume_trades_at=400.0):
+        """Quotes on every second; trades stop at 400 s and come back later."""
+        q = np.arange(0.0, 23400.0)
+        t = q[(q <= 400) | (q >= resume_trades_at)]
+        one = np.ones(len(q))
+        k = I.Tape(t, np.where(t < 400, 10.0, 10.2), np.full(len(t), 100.0), q, 10.19 * one, 10.2 * one, 1e5 * one, 1e5 * one)
+        o = I.Order("A", 305.0, 10.1, 10.3, 2.0, 100, ())
+        return R.both(o, k, lambda n, p: 0.0, I.CLOSE, None, halts)
+
+    def test_a_short_halt_stops_the_entry_and_resuming_late_too(self):
+        for r in self.run_([]):
+            self.assertAlmostEqual(r.entry[0][0], 401, delta=1)
+        for r in self.run_([(400.5, 460.0)], 520.0):            # 120 s without a trade: neither reading sees it alone
+            self.assertGreaterEqual(r.entry[0][0], 520)              # scheduled for 460, the first trade is at 520
+
+    def test_the_next_session_has_its_own_halts(self):
+        q = np.arange(0.0, 23400.0)
+        one = np.ones(len(q))
+        k = R.tradable(I.Tape(q, 10.0 * one, one, q, 9.99 * one, 10.0 * one, one, one), [(0.0, 600.0)])
+        self.assertEqual((k.qt[0], len(k.t)), (600.0, len(q)))
+        self.assertGreaterEqual(I.take(-1, 1.0, I.CLOSE, 0 + 1, I.Tape(k.t, k.p, k.s, k.qt, k.bid, k.ask, 100 * k.bs, 100 * k.as_))[0][0], 600.0)
+
+    def test_a_halt_to_the_end_of_the_day_never_fills(self):
+        for r in self.run_([(400.0, math.inf)]):
+            self.assertEqual((r.status, r.qty), ("not_filled", 0))
+
+
+if __name__ == "__main__":
+    unittest.main()

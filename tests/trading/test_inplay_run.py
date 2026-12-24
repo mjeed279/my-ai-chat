@@ -81,8 +81,8 @@ QUIET = dict(busy=lambda: False, log=lambda *a, **k: None)
 
 def unlocked(case):
     """Invented prices: these tests may compute outcomes. The lock itself is tested below."""
-    for k in ("locked", "claim"):
-        p = mock.patch.object(R, k, lambda *a: {})
+    for k in ("locked", "claim", "official"):
+        p = mock.patch.object(R, k, lambda *a: [])
         p.start()
         case.addCleanup(p.stop)
 
@@ -304,12 +304,6 @@ class Judge(unittest.TestCase):
             for r in R.both(o, k, fee, I.CLOSE, None, halts):
                 self.assertGreaterEqual(r.entry[0][0], first)
                 self.assertLess(r.entry[0][0], first + 3)
-        with tempfile.TemporaryDirectory() as d:
-            p = os.path.join(d, "h.json")
-            with open(p, "w") as f:
-                json.dump({"halts": {"2024-03-25": {"A": [[380, 900]]}}}, f)
-            self.assertEqual((R.official("2024-03-25", "A", p), R.official("2024-03-26", "A", p)), ([(380.0, 900.0)], []))
-        self.assertEqual(R.official("2024-03-25", "A"), [])
 
     def test_every_session_exactly_once(self):
         cal = [d for d in ("2020-08-17", "2023-01-03", "2024-01-02", "2026-12-21")]

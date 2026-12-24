@@ -31,13 +31,14 @@ from . import inplay as I
 from . import inplay_data as D
 from . import scanner_data as SD
 from .flow import Client, market_busy
+from .halts import Halts, until_it_trades
 from .gate import NotLocked, claim, reviewed
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PREREG = os.path.join(ROOT, "trading", "prereg")
 FROZEN = ("trading/inplay.py", "trading/inplay_data.py", "trading/inplay_run.py", "trading/scanner_data.py", "trading/flow.py", "trading/opportunity.py", "trading/alpaca_data.py",
           "trading/guard.py", "trading/requirements-ml.txt", "trading/prereg/stocks-in-play.json", "trading/prereg/fees.json", "trading/prereg/stocks-in-play.delay.json",
-          "trading/prereg/unnamed.json", "trading/prereg/halts.json", "trading/gate.py", "trading/evidence.py", "trading/confirm.py", "trading/metrics.py", "trading/research.py",
+          "trading/prereg/unnamed.json", "trading/prereg/halts.json", "trading/halts.py", "trading/gate.py", "trading/evidence.py", "trading/confirm.py", "trading/metrics.py", "trading/research.py",
           "trading/sizing.py", "trading/prereg/nyse-2016-2026.json")
 EQUITY = 100_000.0
 SENT_B = I.WINDOW + 5.0            # IEX bars of 21 stocks had arrived 3.0 s after the window on 2026-12-22
@@ -186,14 +187,30 @@ def orders(src: Source, day: str, version: str, delay: float | None, equity: flo
     return out, no, {"eligible": len(names), "with_volume": sum(now[s] > 0 for s in names), "unnamed": sorted(set(names) & src.unnamed), "no": dict(Counter(r["reason"] for r in no))}
 
 
-def official(day: str, symbol: str, path: str = os.path.join(PREREG, "halts.json")) -> list[tuple[float, float]]:
-    with open(path, encoding="utf-8") as f:
-        return [(float(a), float(b)) for a, b in json.load(f)["halts"].get(day, {}).get(symbol, [])]
+HALTS: Halts | None = None
+
+
+def official(day: str, symbol: str) -> list[tuple[float, float]]:
+    """The official halts of that stock; raises when that day is UNKNOWN."""
+    global HALTS
+    if HALTS is None:
+        with open(os.path.join(PREREG, "halts.json"), encoding="utf-8") as f:
+            HALTS = Halts(json.load(f))
+    return HALTS.of(day, symbol)
+
+
+def tradable(k: I.Tape, halts) -> I.Tape:
+    """The tape without the quotes shown while the stock was officially halted."""
+    m = np.ones(len(k.qt), bool)
+    for a, b in until_it_trades(halts, k.t):
+        m &= (k.qt < a) | (k.qt >= b)
+    return I.Tape(k.t, k.p, k.s, k.qt[m], k.bid[m], k.ask[m], k.bs[m], k.as_[m], k.seen, k.qseen[m])
 
 
 def both(o: I.Order, k: I.Tape, fee, close: float, nxt=None, halts=()) -> tuple[I.Result, I.Result]:
     """The order twice: a long silence of the tape is a halt, and it is a quiet open market. The
     tape cannot tell them apart, so the registration must hold under both. An official halt is one in both."""
+    halts = until_it_trades(halts, k.t)
     return tuple(I.simulate(o, k, fee, halts, close=close, next_day=nxt, infer=halt) for halt in (True, False))
 
 
@@ -208,7 +225,8 @@ def play(src: Source, day: str, os_: list[I.Order], fee) -> list[tuple[I.Result,
         nxt = src.next_day(day, o.symbol)
         if nxt is None:
             raise I.MissingData(f"{day} {o.symbol}: held overnight and no trade the next session: decide by hand whether it was worthless, and register it")
-        return both(o, k, fee, close, nxt, official(day, o.symbol))
+        after = src.days[src.days.index(day) + 1]
+        return both(o, k, fee, close, tradable(nxt, official(after, o.symbol)), official(day, o.symbol))
     return src.fan(os_, one)
 
 

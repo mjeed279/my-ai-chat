@@ -7,17 +7,36 @@ Rules that keep results honest:
 - A bar that opens beyond the stop fills at the open (gap), with slippage.
 - Targets fill only when the price trades through them, at the target price.
 - The risk layer sizes every entry and flattens everything when a loss limit is hit.
+- One minute, several symbols: every fill at the open comes first (exits, then entries), decided on
+  the previous closes; the stops and targets inside the minute follow, then the closes. No symbol's
+  close, high or low of a minute reaches another symbol's order of that minute.
+- An entry is sized at its full price, the impact of its own size included, so the notional and
+  risk caps hold after costs.
+- One symbol fills at most ``max_participation`` of a bar's volume (default 1.0: nobody can trade
+  more than was traded; ``None`` = no limit). What an entry does not get is cancelled; what an exit
+  does not get is sent again at the next bar's open. The last bar of the day closes the rest anyway
+  and counts it in ``forced_exits``, as it does a position whose symbol stopped trading.
+- Impossible, doubled or disordered bars are refused, not repaired.
+
+What minute bars cannot show stays out: the place in the queue, the depth of the book, and the
+losses inside a minute (limits are judged at closes). The queue can only be bounded: a target fills
+when the price trades *through* it, by then every order resting there has been filled (last in the
+queue); ``touch_targets`` fills it at the first touch (first in the queue). The truth lies between
+the two runs. Impact is charged per symbol: selling several holdings at once is not dearer here
+than selling them one by one, although correlated books thin out together.
 """
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from itertools import groupby
 
 from .costs import CostModel
-from .models import Bar, Position, Signal, Trade
+from .data import validate
+from .models import Bar, Position, Signal, Trade, bad_signal
 from .risk import RiskLimits, RiskManager
 
 
@@ -28,26 +47,38 @@ class Result:
     trades: list[Trade] = field(default_factory=list)
     rejections: Counter = field(default_factory=Counter)
     delayed_fills: int = 0   # entries filled more than one minute after the signal (data gaps)
+    partial_fills: int = 0   # orders the bar's volume filled only in part
+    forced_exits: int = 0    # closed at the end of the day beyond the volume or at an old price: not realistic fills
+    unknown_volume_fills: int = 0    # filled in full because the bar's volume is unknown
     halted: bool = False
 
 
 class Backtester:
     def __init__(self, strategy, limits: RiskLimits | None = None,
-                 costs: CostModel | None = None, initial_equity: float = 100_000.0):
+                 costs: CostModel | None = None, initial_equity: float = 100_000.0,
+                 max_participation: float | None = 1.0, touch_targets: bool = False,
+                 max_mark_age: timedelta = timedelta(minutes=5)):
+        if max_participation is not None and not 0 < max_participation <= 1:
+            raise ValueError(f"max_participation {max_participation}")
+        self.max_participation, self.touch_targets, self.max_mark_age = max_participation, touch_targets, max_mark_age
         self.strategy = strategy
         self.limits = limits or RiskLimits()
         self.costs = costs or CostModel()
         self.initial_equity = initial_equity
 
     def run(self, bars: list[Bar]) -> Result:
-        bars = sorted(bars, key=lambda b: (b.ts, b.symbol))
+        bars = sorted(validate(bars), key=lambda b: (b.ts, b.symbol))     # merges symbols; each must come in order
         groups = [(ts, list(g)) for ts, g in groupby(bars, key=lambda b: b.ts)]
         res = Result(self.initial_equity)
         risk = RiskManager(self.limits, self.initial_equity)
         self._cash = self.initial_equity
         self._pos: dict[str, Position] = {}
         self._marks: dict[str, float] = {}
+        self._marked: dict[str, datetime] = {}
         self._prev: dict = {}   # last completed bar per symbol: the cost model's reference
+        self._due: dict[str, str] = {}       # exits still to be filled, at the symbol's next open -> reason
+        self._parts: dict[str, list] = {}    # filled parts of an unfinished exit: [shares, value, fees]
+        self._today = self.costs
         pending: dict[str, tuple[Signal, datetime]] = {}
         day = None
 
@@ -55,39 +86,47 @@ class Backtester:
             if ts.date() != day:
                 day = ts.date()
                 pending.clear()
+                if hasattr(self.costs, "on"):
+                    self._today = self.costs.on(day)
                 risk.on_new_day(day, self._equity())
                 if hasattr(self.strategy, "on_day"):
                     self.strategy.on_day(day)
             last_of_day = i + 1 == len(groups) or groups[i + 1][0].date() != day
+            self._bars = {b.symbol: b for b in group}
+            self._room = {b.symbol: self._capacity(b) for b in group}
 
-            for bar in group:
+            for bar in group:                           # at the open: exits first, they free capital
                 sym = bar.symbol
-                ref = self._prev.get(sym)
-                if sym in pending:
-                    sig, sig_ts = pending.pop(sym)
-                    if sig.side == 0:
-                        if sym in self._pos:
-                            p = self._pos[sym]
-                            self._close(sym, self.costs.market_fill(-p.side, bar.open, ref, p.qty),
-                                        ts, "signal_exit", res)
-                    else:
-                        self._enter(sig, sig_ts, bar, risk, res)
-                if sym in self._pos:
-                    hit = self._exit_hit(self._pos[sym], bar, ref)
+                why = self._due.pop(sym, None)
+                if sym in pending and pending[sym][0].side == 0:
+                    del pending[sym]
+                    why = why or "signal_exit"
+                if why and sym in self._pos:
+                    p = self._pos[sym]
+                    self._exit(sym, self._today.market_fill(-p.side, bar.open, self._prev.get(sym), p.qty), ts, why, res)
+            if pending:
+                risk.update(self._equity())             # a loss just taken counts before the next entry
+            for bar in group:
+                if bar.symbol in pending:
+                    self._enter(*pending.pop(bar.symbol), bar, risk, res)
+            for bar in group:                           # inside the minute
+                sym = bar.symbol
+                if sym in self._pos and sym not in self._due:
+                    hit = self._exit_hit(self._pos[sym], bar, self._prev.get(sym))
                     if hit:
-                        self._close(sym, hit[0], ts, hit[1], res)
-                self._marks[sym] = bar.close
-                self._prev[sym] = bar
+                        self._exit(sym, hit[0], ts, hit[1], res)
+            for bar in group:                           # the close
+                self._marks[bar.symbol], self._marked[bar.symbol], self._prev[bar.symbol] = bar.close, ts, bar
 
             stop_all = risk.update(self._equity())
             if stop_all and (self._pos or pending):
                 pending.clear()
-                self._flatten(ts, "risk_halt", res)
+                self._flatten(ts, "risk_halt", res, last_of_day)
                 stop_all = risk.update(self._equity())
             closing = ts.time() >= self.limits.flatten_at or last_of_day
             if closing:
                 pending.clear()
-                self._flatten(ts, "end_of_day", res)
+                self._flatten(ts, "end_of_day", res, last_of_day)
             # Strategies see every bar so their indicators stay current; signals are
             # kept only while new orders are allowed.
             for bar in group:
@@ -107,56 +146,109 @@ class Backtester:
     def _equity(self) -> float:
         return self._cash + sum(p.qty * self._marks.get(s, p.entry_price) for s, p in self._pos.items())
 
+    def _capacity(self, bar: Bar) -> float:
+        """Shares this bar can fill for us. Unknown volume cannot limit anything: it is counted."""
+        if self.max_participation is None or math.isnan(bar.volume):
+            return math.inf
+        return math.floor(self.max_participation * bar.volume * getattr(self.costs, "volume_scale", 1.0) + 1e-9)
+
     def _enter(self, sig: Signal, sig_ts: datetime, bar: Bar, risk: RiskManager, res: Result) -> None:
         ref = self._prev.get(sig.symbol)
-        price = self.costs.market_fill(sig.side, bar.open, ref)
-        marks = dict(self._marks)
-        qty, why = risk.size(sig, price, self._equity(), self._pos, marks, bar.ts, sig_ts,
+        if bad_signal(sig):
+            res.rejections["bad_signal"] += 1
+            return
+        if any(bar.ts - self._marked[s] > self.max_mark_age for s in self._pos):
+            res.rejections["stale_marks"] += 1          # the equity to size with is not known
+            return
+
+        def size(price):
+            return risk.size(sig, price, self._equity(), self._pos, dict(self._marks), bar.ts, sig_ts,
                              getattr(self.strategy, "max_signal_age", None))
+        price = self._today.market_fill(sig.side, bar.open, ref)
+        qty, why = size(price)
+        full = self._today.market_fill(sig.side, bar.open, ref, qty) if qty else price
+        if full != price:                               # size again at the price that size would pay:
+            risk.trades_today -= 1                      # fewer shares have less impact, so the caps hold
+            again, why = size(full)
+            qty = min(qty, again)
         if not qty:
             res.rejections[why] += 1
             return
-        price = self.costs.market_fill(sig.side, bar.open, ref, qty)   # add size-dependent impact
-        if sig.target is not None and (sig.target - price) * sig.side <= 0:
+        price = self._today.market_fill(sig.side, bar.open, ref, qty)
+        got = int(min(qty, self._room[sig.symbol]))
+        if not got:
             risk.trades_today -= 1   # sized but not taken
-            res.rejections["target_passed"] += 1
+            res.rejections["no_volume"] += 1
             return
+        res.partial_fills += got < qty
+        res.unknown_volume_fills += math.isnan(bar.volume)
+        self._room[sig.symbol] -= got
         if bar.ts - sig_ts > timedelta(minutes=1):
             res.delayed_fills += 1
-        signed = qty * sig.side
-        fees = self.costs.fees(sig.side, qty, price)
+        signed = got * sig.side
+        fees = self._today.fees(sig.side, got, price)
         self._cash -= signed * price + fees
         self._pos[sig.symbol] = Position(sig.symbol, signed, price, sig.stop, sig.target,
                                          bar.ts, fees, sig.reason)
+        self._marks[sig.symbol], self._marked[sig.symbol] = price, bar.ts
+        if hasattr(self.strategy, "on_fill"):
+            self.strategy.on_fill(sig, got)
 
     def _exit_hit(self, p: Position, bar: Bar, ref=None) -> tuple[float, str] | None:
         s = p.side
         exit_side = -s
         if (bar.open - p.stop) * s <= 0:
-            return self.costs.market_fill(exit_side, bar.open, ref, p.qty), "stop_gap"
+            return self._today.market_fill(exit_side, bar.open, ref, p.qty), "stop_gap"
         if ((bar.low if s > 0 else bar.high) - p.stop) * s <= 0:
-            return self.costs.market_fill(exit_side, p.stop, ref, p.qty), "stop"
+            return self._today.market_fill(exit_side, p.stop, ref, p.qty), "stop"
         if p.target is not None:
             if (bar.open - p.target) * s > 0:
-                return self.costs.market_fill(exit_side, bar.open, ref, p.qty), "target_gap"
-            if ((bar.high if s > 0 else bar.low) - p.target) * s > 0:
+                return self._today.market_fill(exit_side, bar.open, ref, p.qty), "target_gap"
+            past = ((bar.high if s > 0 else bar.low) - p.target) * s
+            if past > 0 or (past == 0 and self.touch_targets):
                 return p.target, "target"
         return None
 
-    def _close(self, sym: str, price: float, ts: datetime, why: str, res: Result) -> None:
-        p = self._pos.pop(sym)
-        exit_side = -p.side
-        fees = self.costs.fees(exit_side, p.qty, price)
-        self._cash += p.qty * price - fees
+    def _exit(self, sym: str, price: float, ts: datetime, why: str, res: Result, force: bool = False) -> None:
+        """Fill what the bar's volume allows. The rest of a target goes on resting; the rest of
+        anything else is a market order for the next open."""
+        p = self._pos[sym]
+        side, want = p.side, abs(p.qty)
+        q = int(min(want, self._room.get(sym, 0)))
+        if q < want and force:
+            q = want
+            res.forced_exits += 1
+        if sym in self._bars and q:
+            self._room[sym] -= q
+            res.unknown_volume_fills += math.isnan(self._bars[sym].volume)
+        fees = self._today.fees(-side, q, price) if q else 0.0
+        self._cash += side * q * price - fees
+        done, value, paid = self._parts.pop(sym, (0, 0.0, 0.0))
+        if q < want:
+            res.partial_fills += q > 0
+            p.qty -= side * q
+            if done + q:
+                self._parts[sym] = [done + q, value + q * price, paid + fees]
+            if not why.startswith("target"):
+                self._due[sym] = why
+            return
+        del self._pos[sym]
+        self._due.pop(sym, None)
+        qty = done + q
+        avg = (value + q * price) / qty if done else price
         self._marks[sym] = price
-        total_fees = p.entry_fees + fees
-        pnl = p.qty * (price - p.entry_price) - total_fees
-        risk_amt = abs(p.qty) * abs(p.entry_price - p.stop)
-        res.trades.append(Trade(sym, p.side, abs(p.qty), p.entry_ts, ts, p.entry_price, price,
-                                total_fees, pnl, risk_amt, why, p.reason))
+        total_fees = p.entry_fees + paid + fees
+        pnl = side * qty * (avg - p.entry_price) - total_fees
+        res.trades.append(Trade(sym, side, qty, p.entry_ts, ts, p.entry_price, avg,
+                                total_fees, pnl, qty * abs(p.entry_price - p.stop), why, p.reason))
 
-    def _flatten(self, ts: datetime, why: str, res: Result) -> None:
+    def _flatten(self, ts: datetime, why: str, res: Result, last: bool) -> None:
+        """Close everything at this minute's close. A symbol without a bar now has no price now: it
+        leaves at its next open, or on the day's last bar at its old price (a forced exit)."""
         for sym in list(self._pos):
             p = self._pos[sym]
-            self._close(sym, self.costs.market_fill(-p.side, self._marks.get(sym, p.entry_price),
-                                                    self._prev.get(sym), p.qty), ts, why, res)
+            if sym in self._bars or last:
+                self._exit(sym, self._today.market_fill(-p.side, self._marks.get(sym, p.entry_price),
+                                                        self._prev.get(sym), p.qty), ts, self._due.get(sym, why), res, force=last)
+            else:
+                self._due.setdefault(sym, why)

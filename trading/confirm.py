@@ -6,6 +6,10 @@ SHA-256 of every file that can change a number: settings, calendar, strategy, en
 costs, loaders, this module, the pinned requirements and the workflow. ``run`` refuses to
 start when a hash differs or a result already exists.
 
+``qqq-2016-2023`` has run (its result file names commit 82e29f1). The shared engine moved on
+afterwards, so ``check`` now names the changed files; ``git show 82e29f1:trading/<file>`` or a
+checkout of that commit is the code that reproduces the stored result.
+
     python -m trading.confirm lock --id qqq-2016-2023                 # write the lock (before)
     python -m trading.confirm check --id qqq-2016-2023                # verify it
     python -m trading.confirm run --id qqq-2016-2023 --csv data/cache/QQQ.csv --out result.json
@@ -25,7 +29,7 @@ from datetime import date, datetime, time, timedelta
 import numpy as np
 
 from .backtest import Backtester
-from .costs import NBBO, CostModel
+from .costs import NBBO, CostModel, impact_bps
 from .data import load_csv
 from .models import Bar
 from .risk import RiskLimits
@@ -76,8 +80,12 @@ class DatedCosts:
         self.floor = float(cfg["min_half_spread_usd"])
         self.slip = float(cfg["slippage_bps"])
         self.taf = float(cfg["taf_per_share"])
+        self.taf_max = float(cfg.get("taf_max", math.inf))      # not in the first registration, which overcharged above 50,000 shares
         self.sec = [(date.fromisoformat(d), float(r) / 1e6) for d, r in cfg["sec_fee_usd_per_million"]]
         self.day: date | None = None
+        for v in (mult, self.floor, self.slip, self.taf, self.taf_max, *(r for _, r in self.sec)):
+            if not v >= 0:
+                raise ValueError(f"impossible cost {v}")
 
     def sec_rate(self, day: date) -> float:
         rate = None
@@ -93,8 +101,7 @@ class DatedCosts:
         if ref_bar is not None and ref_bar.close > 0:
             rng = max(0.0, (ref_bar.high - ref_bar.low) / ref_bar.close * 1e4)
             half = max(half, self.base.spread_range_frac * rng, self.floor / ref_bar.close * 1e4)
-            if qty and ref_bar.volume > 0:
-                slip += self.base.impact_coef * rng * math.sqrt(abs(qty) / ref_bar.volume)
+            slip += impact_bps(self.base.impact_coef, rng, half, qty, ref_bar.volume)
         return self.mult * (half + slip)
 
     def market_fill(self, side: int, ref_price: float, ref_bar=None, qty: int = 0) -> float:
@@ -103,7 +110,7 @@ class DatedCosts:
     def fees(self, side: int, qty: int, price: float) -> float:
         if side >= 0:
             return 0.0
-        return abs(qty) * (self.sec_rate(self.day) * price + self.taf)
+        return abs(qty) * self.sec_rate(self.day) * price + min(abs(qty) * self.taf, self.taf_max)
 
 
 class Dated(Strategy):
@@ -119,6 +126,9 @@ class Dated(Strategy):
             self.costs.day = day
         self.late.clear()
         self.inner.on_day(day)
+
+    def on_fill(self, signal, qty) -> None:
+        self.inner.on_fill(signal, qty)
 
     def on_bar(self, bar, position):
         sigs = self.inner.on_bar(bar, position) or []

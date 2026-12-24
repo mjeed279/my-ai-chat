@@ -453,10 +453,10 @@ class Judge(unittest.TestCase):
     def setUp(self):
         unlocked(self)
 
-    def study(self, edge):
+    def study(self, edge, seed=4):
         """Invented rows over the registered years, one session in four."""
-        # Seed 3 gave an unlucky C (p 0.003 on noise) once holidays left the calendar; seeds 4 to 12 gave 0.12 to 0.89.
-        rng, d, cal, table = np.random.default_rng(4), date(2016, 1, 26), [], E.fee_table()
+        # One seed proves nothing: seed 3 finds a C in pure noise. How often that happens is tested below, seed 3 included.
+        rng, d, cal, table = np.random.default_rng(seed), date(2016, 1, 26), [], E.fee_table()
         while d <= date(2026, 12, 21):
             if E.is_session(d.isoformat()) and E.close_time(d).hour == 16:      # the invented exits are at 15:56
                 cal.append(d.isoformat())
@@ -490,6 +490,15 @@ class Judge(unittest.TestCase):
             self.assertEqual(e["profitability"]["gates"]["timing_cost"]["value"], "inside the fills")
             self.assertEqual(e["profitability"]["gates"]["every_registered_session"]["result"], "fail")     # one session in four
             self.assertNotEqual(e["profitability"]["verdict"], "met")                                 # no independent recomputation yet
+
+    def test_how_often_noise_passes(self):
+        """The registered level is 5 % for the whole family. (70 other seeds, 100 to 169: none.)"""
+        passed = 0
+        for seed in range(3, 19):
+            data, cal = self.study(0, seed)
+            r = R.judge(data, cal, SOURCES, draws=400)
+            passed += r["tests"]["B"]["reject"] or r["tests"]["C"]["reject"]
+        self.assertLessEqual(passed, 2)
 
     def test_the_worse_reading_of_a_silence_decides(self):
         """An edge that exists only when silences are halts, or only when they are not, is no edge."""

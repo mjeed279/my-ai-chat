@@ -4,7 +4,7 @@ the bot's symbol, same refusals and same clean-up as ``race_probe.py``.
 Rounds, in turn:
   "far"     the stop is moved 0.05% through the last price: accepted? how fast?
   "near"    it is moved one cent before the price;
-  "twice"   (two rounds of three: only one order in ten fills in parts) moved through the price, and moved again as soon as it has filled in part: is that refused, and
+  "twice"   (two rounds of three, because it needs an order that fills in parts) moved through the price, and moved again as soon as it has filled in part: is that refused, and
             if not, is the successor for the rest or for the whole size? (For the whole it could sell too much.)
   "cancel"  the old exit, for comparison at the same minutes: cancel the stop, then sell.
 What did not happen is reported as ``untested``, never as passed. It ends at once when the position turns,
@@ -46,6 +46,28 @@ class StopProbe(Race):
             self.sleep(step)
             waited += step
 
+    quoted_at = None                                  # the broker's time of the last price, if the source tells it
+
+    def price(self) -> float:
+        self.read = [self.now(), None]
+        px = super().price()
+        self.read[1] = self.now()
+        return px
+
+    def window(self, ref: float, sent, old: str, stop: float) -> dict:
+        """From the moment the price was asked for until the old stop was seen replaced: all of it, not
+        only the request that moves it. Raw times, so that real trades can be laid over them."""
+        done, o = self.now(), None
+        try:
+            o = self.until(old, FINAL, 10, .25)
+        except RuntimeError:
+            pass
+        end = self.now()
+        t = lambda x: x.isoformat() if x else None  # noqa: E731
+        return {"price": ref, "price_trade_at": self.quoted_at, "read_sent": t(self.read[0]), "read_done": t(self.read[1]), "move_sent": t(sent), "move_done": t(done), "confirmed": t(end),
+                "broker_replaced_at": (o or {}).get("replaced_at"), "old_status": (o or {}).get("status"), "old_filled": (o or {}).get("filled_qty"), "old_stop": stop,
+                "move_s": round((done - sent).total_seconds(), 3), "whole_s": round((end - self.read[0]).total_seconds(), 3)}
+
     def history(self):
         rows, ex = super().history()
         return self.b.with_replaced(rows), ex
@@ -74,7 +96,9 @@ class StopProbe(Race):
             self.b.cancel(stop["id"])
             out["stop"] = self.until(stop["id"], FINAL, 10)["status"]
         else:
+            sent = self.now()
             new, out["error"] = self.move(stop["id"], ref - .01 if how == "near" else ref * 1.0005, f"{self.tag}-x-{self.n}")
+            out["window"] = self.window(ref, sent, stop["id"], _num(stop["stop_price"], "stop price"))
             if new is not None:
                 out["asked"], out["price"] = _num(new.get("stop_price"), "stop price"), ref
                 if how == "twice":
@@ -139,6 +163,9 @@ class StopProbe(Race):
             out["raw_orders"] = rows                          # as the broker sent them, the replaced ones too
             out["orders"], out["executions"] = [slim(o) for o in rows], {k: [(t.isoformat(), q, p) for t, q, p in v] for k, v in ex.items()}
             out["race"] = race(rows, ex)
+            for r in out["rounds"]:
+                r["parts"] = max((len(ex.get(x["id"], [])) for o in rows for x in (o, *(o.get("legs") or [])) if str(x.get("client_order_id", "")).endswith((f"-x-{r.get('round')}", f"-y-{r.get('round')}"))), default=0)
+            out["windows"] = windows(out["rounds"])
             out["exposure"] = rep = exposure.report(rows, self.tag, self.now() + timedelta(seconds=1), (), ex)
             for r, x in zip([r for r in out["rounds"] if "round" in r and "refused" not in r], rep["positions"]):
                 r.update({k: x[k] for k in ("no_stop_s", "flipped", "working_s", "triggered_s", "unknown_s", "without_s")})
@@ -147,6 +174,16 @@ class StopProbe(Race):
         except (RuntimeError, KeyError) as e:
             out["halted"] = f"{out.get('halted') or ''} | records: {e}"[:400]
         return out
+
+
+def windows(rounds: list[dict]) -> dict:
+    """Times of the moves. With so few of them p99 is the largest: read it as that."""
+    out = {}
+    for name, pick in (("all", lambda r: True), ("filled_in_parts", lambda r: r.get("parts", 0) > 1), ("filled_at_once", lambda r: r.get("parts") == 1), ("move_failed_or_unknown", lambda r: r.get("error"))):
+        for k in ("move_s", "whole_s"):
+            x = sorted(r["window"][k] for r in rounds if r.get("window") and pick(r))
+            out[f"{name}_{k}"] = {"n": len(x), **({f"p{q}": x[min(len(x) - 1, int(q / 100 * len(x)))] for q in (50, 95, 99)} | {"max": x[-1]} if x else {})}
+    return out
 
 
 def race(rows: list[dict], ex: dict) -> dict:
@@ -182,12 +219,13 @@ def main(argv=None) -> int:
         status, d = _http("GET", f"https://data.alpaca.markets/v2/stocks/{s}/trades/latest?feed=iex", head)
         if status != 200:
             raise RuntimeError(f"latest trade -> {status}")
+        p.quoted_at = d["trade"].get("t")
         return _num(d["trade"]["p"], "last price")
     p.quote = last
     out = p.run(a.rounds)
     with open(a.out, "w", encoding="utf-8") as f:
         json.dump(out, f, indent=1, default=str)
-    print(json.dumps({"rounds": out["rounds"], "result": out.get("result"), "race": out.get("race"), "halted": out.get("halted")}, indent=1, default=str))
+    print(json.dumps({"rounds": out["rounds"], "result": out.get("result"), "race": out.get("race"), "windows": out.get("windows"), "halted": out.get("halted")}, indent=1, default=str))
     r = out.get("result")
     return 0 if r and not out.get("halted") and out["race"]["verdict"] != "failed" and r["never_reversed"] and abs(r["net"]) < EPS and not r["position_left"] else 1
 

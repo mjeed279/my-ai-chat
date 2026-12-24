@@ -5,6 +5,9 @@ stop inside that window, the old stop may fill in part while it is replaced. Thi
 trades of QQQ, the largest adverse move after a read, for several lengths of the window, both ways (a long's
 fall, a short's rise), apart for calm and volatile moments and for the first half hour.
 
+Counted twice: on every regular trade, and on exchange trades only. The largest numbers of the first are single
+off-exchange reports far from the market (seen: 8% away in a calm second), not moves; whether one of
+those can trigger a stop at the broker is not known, so neither reading is dropped.
 It describes how often a distance is crossed. No distance is a guarantee: a jump has no upper bound.
 
     python -m trading.move_window --days 20 --end 2026-12-23 --out window.json
@@ -38,7 +41,7 @@ def session(t: np.ndarray, p: np.ndarray, start: int, seconds: int = 23400) -> l
     ret = np.diff(np.log(each))
     for k in range(BACK_S, seconds - int(max(WINDOWS)), STEP_S):
         at, i = grid[k], idx[k]
-        if i < 0:
+        if i < 0 or at - t[i] > 5 * S:                        # after an early close, or halted: no market to measure
             continue
         row = {"min": k // 60, "vol": float(ret[k - BACK_S:k].std() * 1e4), "stale_s": float((at - t[i]) / S), "down": [], "up": []}
         for w in WINDOWS:
@@ -74,16 +77,19 @@ def main(argv=None) -> int:
     if market_busy():
         raise SystemExit("market hours: the paper session keeps its quota")
     c = Client(os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", ""), per_min=150)
-    rows, days = [], {}
+    rows, days = {"every_trade": [], "exchange_trades": []}, {}
     for d in trading_days(date.fromisoformat(a.end), a.days):
         o = session_open_ns(d)
         iso = lambda ns: str(np.datetime64(ns, "ns"))[:23] + "Z"  # noqa: E731
         x = trade_arrays(c.pages("trades", a.symbol, iso(o), iso(o + 23400 * S)))
-        got = session(x["t"][x["regular"]], x["p"][x["regular"]], o)
-        days[str(d)] = {"trades": int(x["regular"].sum()), "left_out": int((~x["regular"]).sum()), "moments": len(got), "worst_bps": {f"{w:g}s": round(max(max(r["down"][j], r["up"][j]) for r in got), 2) for j, w in enumerate(WINDOWS)} if got else {}}
-        rows += got
+        days[str(d)] = {}
+        for name, ok in (("every_trade", x["regular"]), ("exchange_trades", x["regular"] & ~x["d"])):
+            got = session(x["t"][ok], x["p"][ok], o)
+            days[str(d)][name] = {"trades": int(ok.sum()), "left_out": int((~ok).sum()), "moments": len(got),
+                                  "worst_bps": {f"{w:g}s": round(max(max(r["down"][j], r["up"][j]) for r in got), 2) for j, w in enumerate(WINDOWS)} if got else {}}
+            rows[name] += got
         print(d, days[str(d)], flush=True)
-    out = {"symbol": a.symbol, "windows_s": WINDOWS, "days": days, "summary": summary(rows)}
+    out = {"symbol": a.symbol, "windows_s": WINDOWS, "days": days, "sessions": sum(bool(v["every_trade"]["moments"]) for v in days.values()), "summary": {k: summary(v) for k, v in rows.items()}}
     with open(a.out, "w", encoding="utf-8") as f:
         json.dump(out, f, indent=1)
     print(json.dumps(out["summary"], indent=1))

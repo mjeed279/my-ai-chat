@@ -14,7 +14,7 @@ Other clients' orders in the account are listed apart. If one of them closed sha
 session fails.
 
 The kept session is never changed. The result is a second file, ``matching/<day>.json``. That branch and
-the job's log are public, so only codes, counts and one SHA-256 of the raw rows leave the job
+the job's log are public, so only codes, counts and a keyed fingerprint of the raw rows leave the job
 (``public.py``); ``--details`` prints the reasons in full on the owner's own machine and is refused on
 GitHub. The logs come from the runs themselves, the symbol and the prefix from the configuration of the
 commit that traded, not from today's. A day that does not match is a red job. ``counted`` is the only place that joins the two: a session counts
@@ -221,28 +221,37 @@ def config_of(repo: str, token: str, commits: list[str], get=run_journal._get) -
         blob = json.loads(get(f"{run_journal.API}/repos/{repo}/contents/trading/paper.json?ref={c}", token))
         found.append({k: json.loads(base64.b64decode(blob["content"]))[k] for k in ("symbol", "client_prefix", "start_date")})
     if not found or any(x != found[0] for x in found):
-        raise RuntimeError(f"config: {len(found)} versions that do not agree")
+        raise Never(f"config: {len(found)} versions that do not agree")
     return found[0]
+
+
+class Never(RuntimeError):
+    """This day can never be matched, whatever is tried later: the reason is kept and it does not count."""
 
 
 def one_day(broker: AlpacaPaper, repo: str, token: str, day: str, verdict: dict, get=run_journal._get) -> tuple[dict, dict]:
     """(result in full, the raw rows it was made from). Neither may be printed on GitHub."""
     from .session import collect, hours
-    cfg = config_of(repo, token, verdict["commits"], get)
+    commits = verdict.get("traded") or verdict["commits"]
+    if not commits:
+        raise Never("no run touched this session")
+    cfg = config_of(repo, token, commits, get)
     span = hours(broker, day)
     if span is None:
         raise RuntimeError("a kept session on a day without one")
     runs = collect(repo, token, day, span, get)
-    lost = [r["id"] for r in runs if r["problem"]]
-    if lost:
-        raise RuntimeError(f"{len(lost)} logs cannot be read any more")
+    lost = {r["id"] for r in verdict["runs"]} - {r["id"] for r in runs if not r["problem"]}
+    if lost or not runs:                         # the verdict read them all: GitHub may answer in full again tomorrow, until it deletes them
+        if verdict.get("eligible") is True and date.fromisoformat(day) > datetime.now(timezone.utc).date() - timedelta(days=80):
+            raise RuntimeError(f"{len(lost)} logs are missing now")
+        raise Never(f"{len(lost)} logs cannot be read any more")
     orders = [slim(o) for o in broker.orders(cfg["symbol"], f"{cfg['start_date']}T00:00:00Z")]
     fills = [f for f in activities(broker, day) if f["symbol"] == cfg["symbol"]]
     logs = [e for r in runs for e in r["events"] or []]
     r = match(day, cfg["client_prefix"], cfg["symbol"], orders, fills, logs)
     its = {f["order_id"] for f in fills}
     rows = [o for o in orders if o["id"] in its or any(x["id"] in its for x in o["legs"]) or str(o["created_at"])[:10] == day]
-    return {**r, "config_commit": verdict["commits"][0]}, {"orders": rows, "executions": fills, "logs": logs}
+    return {**r, "config_commit": commits[0]}, {"orders": rows, "executions": fills, "logs": logs}
 
 
 def main(argv=None) -> int:
@@ -260,25 +269,27 @@ def main(argv=None) -> int:
     sessions, done, code = kept(repo, token, "sessions"), kept(repo, token, "matching"), 0
     for day in [a.day] if a.day else sorted(set(sessions) - set(done)):
         try:
-            r, raw = one_day(broker, repo, token, day, sessions[day]["verdict"])
+            try:
+                r, raw = one_day(broker, repo, token, day, sessions[day]["verdict"])
+            except Never as e:
+                r, raw = {"day": day, "matched": False, "reasons": [str(e)], "executions": 0, "positions": 0, "others": [], "states": {}}, None
+            if a.details:
+                print(json.dumps(r, indent=1))
+            data = public.check("matching", {"result": public.result(r, raw)})
+            done[day] = data
+            print(json.dumps(data["result"], indent=1))
+            code |= not r["matched"]
+            if a.keep:
+                said = keep(repo, token, day, data, "matching")
+                print(said)
+                code |= said not in ("kept", "already kept, not replaced")
         except Exception as e:                       # one day does not hold up the others; the text may hold account data
             print(f"{day}: not matched yet: {type(e).__name__}" + (f": {e}" if a.details else ""))
             code = 1
-            continue
-        if a.details:
-            print(json.dumps(r, indent=1))
-        data = public.check("matching", {"result": public.result(r, raw)})
-        done[day] = data
-        print(json.dumps(data["result"], indent=1))
-        code |= not r["matched"]
-        if a.keep:
-            said = keep(repo, token, day, data, "matching")
-            print(said)
-            code |= said not in ("kept", "already kept, not replaced")
     c = counted({d: s["verdict"] for d, s in sessions.items()}, {d: m["result"] for d, m in done.items()})
     print(json.dumps(c, indent=1))
     return int(code)
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(public.guard(main))

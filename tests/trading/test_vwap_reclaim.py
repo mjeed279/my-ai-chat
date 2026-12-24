@@ -4,11 +4,14 @@ import dataclasses
 import json
 import math
 import os
+import tempfile
 import unittest
+from unittest import mock
 
 import numpy as np
 
 from trading import inplay as I
+from trading import vwap_count as C
 from trading import vwap_reclaim as V
 
 FREE = lambda n, p: 0.0  # noqa: E731
@@ -39,7 +42,7 @@ def cand(b, past=None, dollars=1e8, sip=1e7):
     return V.Candidate([1000.0 * 10] * 20 if past is None else past, dollars, sip, b if isinstance(b, V.Bars) else bars(b))
 
 
-TIGHT = lambda s, sent: (99.99, 100.0)  # noqa: E731
+TIGHT = lambda s, sent: (99.99, 100.0, .5)  # noqa: E731
 
 
 class Selection(unittest.TestCase):
@@ -112,6 +115,57 @@ class Signals(unittest.TestCase):
         later = tight + [(i, 97, 97.1, 96.9, 97, 1000) for i in range(61, 70)] + [(70, 97, 99.9, 96.9, 99.9, 9000, 99.9)]
         got, no = V.decide({"A": cand(later)}, 1e5, TIGHT)
         self.assertEqual((got, no), ([], [{"symbol": "A", "reason": "stop_too_close"}]))
+
+    def test_the_vwap_uses_only_bars_that_had_arrived(self):
+        """Minute 20 traded a million shares at 96.5 and arrived twenty minutes late, after the signal: with
+        it the VWAP of minute 44 lies lower and the closes before the signal are not under it."""
+        rows = good()
+        rows[20] = (20, 98.0, 98.1, 96.4, 96.5, 1e6, 96.5)
+        b = bars(rows)
+        b.seen[20] = 47 * 60
+        without = bars(rows[:20] + rows[21:])
+        self.assertEqual((V.signal(b)[0], V.signal(without)[0]), (45, 44))      # one row fewer: the same minute
+        self.assertEqual(V.signal(b)[1], V.signal(without)[1])
+        self.assertIsNone(V.signal(bars(rows)))
+
+        def late(rows, k, at=47 * 60):                          # the same sessions with one bar late, or never there
+            b = bars(rows)
+            b.seen[k] = at
+            return V.signal(b), V.signal(bars(rows[:k] + rows[k + 1:]))
+        rng, seen = np.random.default_rng(1), 0
+        for _ in range(200):
+            rows = good()
+            k = int(rng.integers(0, 44))
+            m, o, h, lo, c, v = rows[k][:6]
+            rows[k] = (m, o, h, lo, c, float(rng.lognormal(9, 3)))
+            a, b_ = late(rows, k)
+            self.assertEqual(a is None, b_ is None)
+            if a:
+                seen += 1
+                self.assertEqual((rows[a[0]][0], a[1]), ((rows[:k] + rows[k + 1:])[b_[0]][0], b_[1]))
+        self.assertGreater(seen, 100)
+
+    def test_a_late_low_does_not_move_the_stop(self):
+        rows = good()
+        rows[43] = (43, 97, 97.05, 90.0, 97, 1000)
+        b = bars(rows)
+        self.assertEqual(V.signal(b)[1], 89.99)
+        b.seen[43] = 47 * 60
+        self.assertEqual(V.signal(b)[1], 96.94)
+
+    def test_an_average_price_lies_inside_its_minute(self):
+        for vw in (96.0, 98.0):
+            with self.assertRaises(I.MissingData):
+                bars([(3, 97, 97.5, 96.5, 97, 5, vw)])
+        for vw in (96.5, 97.5, 96.49995):                       # the source rounds
+            bars([(3, 97, 97.5, 96.5, 97, 5, vw)])
+
+    def test_a_quote_of_unknown_or_old_age_is_no_quote(self):
+        for age, ok in ((0.0, True), (I.MAX_QUOTE_AGE, True), (I.MAX_QUOTE_AGE + .01, False), (59.0, False), (-.1, False), (math.nan, False), (math.inf, False)):
+            with self.subTest(age):
+                got, no = V.decide({"A": cand(good())}, 1e5, lambda s, sent, age=age: (99.99, 100.0, age))
+                self.assertEqual((len(got), [r["reason"] for r in no]), (1, []) if ok else (0, ["spread_too_wide_or_unknown"]))
+        self.assertFalse(V.affordable((99.99, 100.0), 100.0, 90.0))      # a quote that does not say its age
 
     def test_a_late_bar_is_not_acted_on(self):
         b = bars(good())
@@ -248,10 +302,32 @@ class Registration(unittest.TestCase):
         self.assertEqual(set(d["constants"]), named)
 
 
+class Count(unittest.TestCase):
+    def test_a_bar_that_cannot_exist_is_counted_and_never_used(self):
+        from tests.trading import test_reviewer_vwap as T
+        whole = C.minute_bars
+
+        def broken(day, rows):
+            return whole(day, [{**r, "vw": r["h"] + 1} for r in rows])
+        with mock.patch.object(C, "minute_bars", broken):
+            r = C.run(T.market(after=90.0), T.broker, T.DAYS[0], T.DAYS[-1], log=lambda *a, **k: None, busy=lambda: False)
+        self.assertEqual((r["signals"], r["by_year"]["2024"]["impossible_bars"]), ([], 1))
+        self.assertIn("cannot exist: 1", C.summary(r))
+
+    def test_a_year_that_was_saved_survives_a_write_that_dies(self):
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "count.json")
+            C.save(p, {"years": [2020]})
+            with self.assertRaises(TypeError):
+                C.save(p, {"years": [2020, object()]})
+            with open(p, encoding="utf-8") as f:
+                self.assertEqual(json.load(f), {"years": [2020]})
+
+
 class Spread(unittest.TestCase):
     def test_the_rule_is_asked_at_the_sending_and_unknown_refuses(self):
         asked = []
-        for q, n in (((99.99, 100.0), 1), (None, 0), ((99.99, 0.0), 0), ((0.0, 100.0), 0), ((100.0, 99.99), 0), ((50.0, 100.0), 0)):
+        for q, n in (((99.99, 100.0, 1), 1), (None, 0), ((99.99, 0.0, 1), 0), ((0.0, 100.0, 1), 0), ((100.0, 99.99, 1), 0), ((50.0, 100.0, 1), 0)):
             got, no = V.decide({"A": cand(good())}, 1e5, lambda s, sent, q=q: (asked.append((s, sent)), q)[1])
             self.assertEqual((len(got), sum(x["reason"] == "spread_too_wide_or_unknown" for x in no)), (n, 1 - n))
         self.assertEqual(asked, [("A", V.decide({"A": cand(good())}, 1e5, TIGHT)[0][0].sent)] * 6)

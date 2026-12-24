@@ -19,6 +19,7 @@ from datetime import date
 
 import numpy as np
 
+from . import inplay as I
 from . import inplay_data as D
 from . import scanner_data as SD
 from . import vwap_reclaim as V
@@ -210,8 +211,12 @@ def run(client: Client, broker_get, start: str, end: str, log=print, busy=market
         c, found = Counter(), []
         minute = SD.bars(client, [s for s, *_ in sel], D.rfc(d, 0), D.rfc(d, V.LAST_END - 60), "1Min", "iex")
         for s, rank, rv in sel:
-            b = minute_bars(d, minute.get(s, []))
             c["minutes_expected"] += 120
+            try:
+                b = minute_bars(d, minute.get(s, []))
+            except I.MissingData:                               # counted, never repaired and never silently skipped
+                c["impossible_bars"] += 1
+                continue
             c["minutes_present"] += len(b.t)
             hit = V.signal(b)
             if hit is None:
@@ -222,7 +227,7 @@ def run(client: Client, broker_get, start: str, end: str, log=print, busy=market
             far = (close - stop) / close
             sent = float(b.t[k]) + 60 + V.SEND_AFTER
             iex, sip = (quote_at(client, d, s, sent, feed) for feed in ("iex", "sip"))
-            why = "stop_too_close" if far < V.MIN_STOP else "signals" if V.affordable(iex and iex[:2], close, stop) else "spread_too_wide_or_unknown"
+            why = "stop_too_close" if far < V.MIN_STOP else "signals" if V.affordable(iex, close, stop) else "spread_too_wide_or_unknown"
             c[why] += 1
             bps = lambda q: None if q is None or not q[1] > q[0] > 0 else round((q[1] / q[0] - 1) * 1e4, 2)  # noqa: E731
             found.append({"day": d, "symbol": s, "rank": rank, "relative_volume": round(rv, 2), "minute": int(b.t[k] // 60), "stop_distance_pct": round(100 * far, 3),
@@ -265,11 +270,23 @@ def summary(r: dict) -> str:
     for name, a, b in (("judge", "2020-09-01", "2023-12-29"), ("confirm", "2024-01-02", "2026-12-21")):
         L.append(f"{name} {a}..{b}: {sum(a <= x['day'] <= b for x in k)} signals (200 filled trades are required)")
     sip_ok = [x for x in r["signals"] if x["why"] != "stop_too_close" and x["spread_bps"] is not None and x["spread_bps"] <= V.MAX_SPREAD * x["stop_distance_pct"] * 100]
+    odd = sum(c.get("impossible_bars", 0) for c in r["by_year"].values())
+    if odd:
+        L.append(f"stock-days left out for a bar that cannot exist: {odd}")
     L += [f"kept signals: stop distance % p10/p50/p90 {q([x['stop_distance_pct'] for x in k])}; IEX spread bps {q([x['iex_spread_bps'] for x in k])}; SIP spread bps {q(sp)}",
           f"IEX quote age s p10/p50/p90 {q([x['iex_quote_age_s'] for x in r['signals'] if x['iex_quote_age_s'] is not None])}; with the SIP spread in the same rule: {len(sip_ok)} signals instead of {len(k)}",
           f"round trip before any price move = one SIP spread + 2 bps slippage: median {np.median(sp) + 2:.1f} bps; doubled {2 * np.median(sp) + 4:.1f}. Fees come on top" if sp else "no spreads",
           f"signals on tickers without a name: {sum(x['unnamed'] for x in k)}", "The count stops at the signal. No outcome was read or computed."]
     return "\n".join(L)
+
+
+def save(path: str, x: dict) -> None:
+    """All of it or nothing: dying while writing leaves the years that were saved before."""
+    with open(path + ".part", "w", encoding="utf-8") as f:
+        json.dump(x, f, indent=1)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(path + ".part", path)
 
 
 def main(argv=None) -> int:
@@ -292,8 +309,7 @@ def main(argv=None) -> int:
             print(e, flush=True)
             break
         finally:
-            with open(a.out, "w", encoding="utf-8") as f:       # after every year: a stop loses one year at most
-                json.dump(joined(parts, a.start, a.end), f, indent=1)
+            save(a.out, joined(parts, a.start, a.end))          # after every year: a stop loses one year at most
         print(f"{first[:4]} done", flush=True)
     print(summary(joined(parts, a.start, a.end)))
     return 0

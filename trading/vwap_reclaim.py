@@ -3,6 +3,12 @@
 Registration: trading/prereg/vwap-reclaim.draft.json. No network, and no market result here.
 Every decision input is IEX as it arrived; execution uses the SIP tape and the engine of
 trading/inplay.py. Times are seconds after 09:30 New York.
+
+The hypothesis was withdrawn on 2026-12-24, before any lock, after a count of its signals. Three rules were
+tightened afterwards (audit notes 129-131): a late bar enters nothing before it arrived, a bar's average price
+lies inside its range, and the quote behind the size has an age limit. Each can only refuse or correct a
+signal, none was run on data, and the count in the draft keeps its numbers: the code that made it is
+``git show 5b165b2:trading/vwap_reclaim.py``.
 """
 
 from __future__ import annotations
@@ -52,6 +58,8 @@ class Bars:
             raise I.MissingData("bars: a price or volume that cannot exist")
         if len(self.t) and ((self.h < np.maximum(self.o, self.c)).any() or (self.l > np.minimum(self.o, self.c)).any()):
             raise I.MissingData("bars: high and low do not contain open and close")
+        if len(self.t) and ((self.vw > self.h + 1e-4) | (self.vw < self.l - 1e-4)).any():      # written with up to four decimals
+            raise I.MissingData("bars: an average price outside the range of its own minute")
 
     def known(self, now: float) -> "Bars":
         """What had arrived by ``now``, from the bell on."""
@@ -114,39 +122,43 @@ def select(day: dict[str, Candidate], now: float = SELECT_AT) -> tuple[list[tupl
 
 
 def signal(b: Bars) -> tuple[int, float] | None:
-    """(index of the first signal bar, stop price). Uses only bars up to that index, each known
-    ``SEND_AFTER`` seconds after it ended."""
-    pv, v = np.cumsum(b.vw * b.v), np.cumsum(b.v)
-    vwap, minute = pv / v if len(v) else pv, (b.t // 60).astype(int)
+    """(index of the first signal bar, stop price). Every figure (the VWAP, the usual volume, the stop) uses
+    only bars up to that index that had arrived ``SEND_AFTER`` seconds after it ended. One that arrived later
+    counts from then on, for later signals, exactly as a live bot would have seen it."""
+    minute = (b.t // 60).astype(int)
     for i in range(1, len(b.t)):
         end = b.t[i] + 60
         if not FIRST_END <= end <= LAST_END or minute[i] != minute[i - 1] + 1:
             continue
         if b.seen[i] > end + SEND_AFTER or b.seen[i - 1] > end + SEND_AFTER:
             continue                                            # it came too late to act on
-        if not (b.c[i - 1] < vwap[i - 1] and b.c[i] > vwap[i]):
+        here = np.flatnonzero(b.seen[:i + 1] <= end + SEND_AFTER)       # the last two are i - 1 and i
+        vwap = np.cumsum(b.vw[here] * b.v[here]) / np.cumsum(b.v[here])
+        if not (b.c[i - 1] < vwap[-2] and b.c[i] > vwap[-1]):
             continue
-        before = np.zeros(VOLUME_MINUTES)                       # a minute without a bar traded nothing
-        j = minute[i] - 1 - minute[:i]
+        before = np.zeros(VOLUME_MINUTES)                       # a minute without a bar traded nothing, as far as we knew
+        j = minute[i] - 1 - minute[here[:-1]]
         near = j < VOLUME_MINUTES
-        before[j[near]] = b.v[:i][near]
+        before[j[near]] = b.v[here[:-1]][near]
         usual = float(np.median(before))
         if usual <= 0 or b.v[i] < VOLUME_X * usual:
             continue
-        return i, round(float(b.l[max(0, i - STOP_BARS + 1):i + 1].min()) - TICK, 2)
+        return i, round(float(b.l[here[-STOP_BARS:]].min()) - TICK, 2)
     return None
 
 
-def affordable(quote: tuple[float, float] | None, close: float, stop: float) -> bool:
+def affordable(quote: tuple[float, float, float] | None, close: float, stop: float) -> bool:
     """Is the spread we can see when the order leaves small against the risk? ``quote``: the last
-    IEX (bid, ask) that had arrived. An empty side or no quote refuses: unknown is not small."""
-    return quote is not None and quote[1] > quote[0] > 0 and quote[1] - quote[0] <= MAX_SPREAD * (close - stop) + 1e-9
+    IEX (bid, ask, age in seconds) that had arrived. An empty side, no quote, or one that is old or of
+    unknown age (the engine's own limit for a quote that fills) refuses: unknown is not small."""
+    return (quote is not None and len(quote) == 3 and all(math.isfinite(x) for x in quote) and 0 <= quote[2] <= I.MAX_QUOTE_AGE
+            and quote[1] > quote[0] > 0 and quote[1] - quote[0] <= MAX_SPREAD * (close - stop) + 1e-9)
 
 
 def decide(day: dict[str, Candidate], equity: float, quote) -> tuple[list[Reclaim], list[dict]]:
     """Every order of the session in sending order, and every refusal. A later bar never changes
     an earlier order: each stock is read bar by bar and stops at its first signal.
-    ``quote(symbol, sent)``: the last IEX (bid, ask) that had arrived by then, or None."""
+    ``quote(symbol, sent)``: the last IEX (bid, ask, age) that had arrived by then, or None."""
     if not (math.isfinite(equity) and equity > 0):
         raise I.MissingData("no equity")
     watched, no = select(day)

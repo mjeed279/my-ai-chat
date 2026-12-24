@@ -1,6 +1,6 @@
 # Every package of requirements-camel.txt and of its dependencies, with the hashes of its files: pip refuses anything else.
-# Linux x86-64, Python 3.12. Install: pip install --require-hashes -r trading/requirements-camel.lock.txt
-# (google-search-results has no wheel: it is built here, so not --only-binary :all: as for the other lists.)
+# Linux x86-64, Python 3.12. Install: pip install --require-hashes --only-binary :all: --no-binary google-search-results -r trading/requirements-camel.lock.txt
+# (google-search-results has no wheel: it is the only one that is built here.)
 # Renew after changing requirements-camel.txt, and read the difference before committing it:
 #   uv pip compile --generate-hashes --python-version 3.12 --python-platform x86_64-manylinux_2_28 \
 #     --no-header trading/requirements-camel.txt     (then these lines again on top)

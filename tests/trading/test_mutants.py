@@ -1,12 +1,14 @@
 """Edges that no other test looked at: each of these was written for a change of the code that every
 test had passed (tests/trading/mutate.py)."""
 import unittest
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from types import SimpleNamespace
+from unittest import mock
 
-from trading import closer
+from trading import closer, exposure, paper
 from trading.live_guard import BarFilter
-from trading.models import Bar
+from trading.models import Bar, Position, Signal
+from trading.risk import RiskLimits, RiskManager
 
 T = datetime(2026, 1, 20, 11, 0)
 
@@ -47,6 +49,12 @@ class Closer(unittest.TestCase):
         c.bare_since, c.alone_since = bare and now - bare, alone and now - alone
         return c.reason(SimpleNamespace(qty=qty), now + late if late else close)
 
+    def test_a_runner_without_a_heartbeat_counts_as_at_work(self):
+        """The position is closed only on proof that nobody looks after it."""
+        with mock.patch.object(closer, "at_work", return_value="?") as asked:
+            self.assertEqual(closer.runner_at_work("o/r", "t", "http"), "?")
+        asked.assert_called_once_with("o/r", "t", "paper-trading.yml", False, "http")
+
     def test_each_limit_is_the_moment_itself(self):
         us = timedelta(microseconds=1)
         self.assertEqual((self.reason(closer.LEAD), self.reason(closer.LEAD + us)), ("close", None))
@@ -69,6 +77,171 @@ class Closer(unittest.TestCase):
         handed = [*full[:31], ev(1850, "closer_handoff", blind=True)]                             # it saw nothing at the end: the mark before counts
         self.assertEqual(closer.coverage([handed], a, b)["gaps"][0]["from"], (a + timedelta(seconds=1800)).isoformat())
         self.assertEqual(closer.coverage([[*full[:31], ev(1850, "closer_handoff", blind=False)]], a, b)["gaps"][0]["from"], (a + timedelta(seconds=1850)).isoformat())
+
+
+class Limits(unittest.TestCase):
+    """The core risk layer at its limits. (The ones that nothing else had asked for.)"""
+
+    def test_a_limit_at_its_own_edge(self):
+        for bad in ({"risk_per_trade": 1.5}, {"max_drawdown_frac": 1.0000001}, {"max_position_frac": 0}, {"risk_per_trade": "x"}, {"risk_per_trade": None}, {"max_open_positions": 0}, {"max_open_positions": 4.0}, {"max_open_positions": True},
+                    {"entry_start": time(15, 45)}, {"max_signal_age": timedelta(0)}, {"min_stop_bps": float("inf")}, {"min_stop_bps": float("nan")}, {"max_gross_frac": float("nan")}, {"max_gross_frac": float("inf")}):
+            with self.subTest(bad), self.assertRaises(ValueError):
+                RiskLimits(**bad)
+        for good in ({"risk_per_trade": 1}, {"max_position_frac": 40.0}, {"max_open_positions": 1}, {"min_stop_bps": 0}, {"max_signal_age": timedelta(microseconds=1)}):
+            RiskLimits(**good)
+
+    def test_numbers_that_are_none(self):
+        lim, inf, nan = RiskLimits(), float("inf"), float("nan")
+
+        def size(price=100.0, equity=20_000, stop=99.0, qty=10, mark=100.0, sent=T):
+            return RiskManager(lim, 20_000).size(Signal("Q", 1, stop), price, equity, {"S": Position("S", qty, 100.0, 99.0, None, T, 0.0, "")}, {"S": mark}, T, sent)
+        self.assertEqual(size()[1], "ok")
+        self.assertEqual(size(sent=T + timedelta(microseconds=1)), (0, "future_signal"))
+        for k in ({"price": 0}, {"price": inf}, {"equity": 0}, {"equity": inf}, {"stop": 0}, {"stop": inf}):
+            self.assertEqual(size(**k), (0, "no_stop"), k)
+        for k in ({"mark": 0}, {"mark": -1.0}, {"mark": inf}, {"mark": nan}, {"qty": nan}, {"qty": inf}):
+            self.assertEqual(size(**k), (0, "invalid_position"), k)
+        self.assertEqual(size(mark=.5)[1], "ok")
+        r = RiskManager(lim, 20_000)
+        self.assertIs(r.update(nan), True)
+        self.assertTrue(r.day_halted and not r.halted)
+
+
+class Exposure(unittest.TestCase):
+    def test_the_worst_of_several_and_none(self):
+        self.assertEqual((exposure.report([], "p", T.replace(tzinfo=timezone.utc), (), {})["worst_no_stop_s"], exposure.report([], "p", T.replace(tzinfo=timezone.utc), (), {})["status"]), (0.0, "ok"))
+        t = lambda s: (datetime(2026, 1, 20, 15, tzinfo=timezone.utc) + timedelta(seconds=s))  # noqa: E731
+        o, ex = [], {}
+        for i, (a, b) in enumerate(((0, 2), (100, 103), (200, 201))):
+            for j, (tag, side, at) in enumerate((("e", "buy", a), ("x", "sell", b))):
+                o.append({"id": f"{i}{j}", "client_order_id": f"p-{tag}-{i}", "side": side, "type": "market", "qty": "0.3", "filled_qty": "0.3", "status": "filled",
+                          "created_at": t(at).isoformat(), "submitted_at": t(at).isoformat(), "filled_at": t(at).isoformat(), "legs": []})
+                ex[f"{i}{j}"] = [(t(at), .3 if j == 0 else -.3)]
+        r = exposure.report(o, "p", t(900), (), ex)
+        self.assertEqual((r["worst_no_stop_s"], [x["no_stop_s"] for x in r["positions"]], r["status"]), (3.0, [2.0, 3.0, 1.0], "ok"))
+        with self.assertRaises(exposure.Unknown):
+            exposure.positions([], "p", t(0), (), {"lost": [(t(0), 1)]})
+
+    def one(self, *orders, now=900):
+        """``orders``: (tag, type, side, qty, status, {field: second}, [(second, qty), ...])."""
+        t0 = datetime(2026, 1, 20, 15, tzinfo=timezone.utc)
+        t, o, ex = (lambda s: t0 + timedelta(seconds=s)), [], {}
+        for i, (tag, kind, side, qty, status, at, fills) in enumerate(orders):
+            o.append({"id": str(i), "client_order_id": f"p-{tag}-{i}", "side": side, "type": kind, "qty": str(qty), "filled_qty": str(sum(n for _, n in fills)), "status": status, "legs": [],
+                      "created_at": t(at["submitted_at"]).isoformat(), **{k: t(v).isoformat() for k, v in at.items()}, **({"filled_at": t(fills[-1][0]).isoformat()} if fills else {})})
+            ex[str(i)] = [(t(a), n) for a, n in fills]
+        (x,) = exposure.report(o, "p", t(now), (), ex)["positions"]
+        return lambda *names: tuple(x.get(n + "_s", x.get(n)) for n in names)
+
+    IN = ("e", "market", "buy", 4, "filled", {"submitted_at": 0}, [(0, 4)])
+
+    def test_what_the_time_of_a_position_consists_of(self):
+        parts, where = ("working", "triggered", "unknown", "without", "bare"), ("entry_no_stop", "other_no_stop", "exit_no_stop", "no_stop", "surplus", "bare_now")
+        # placed after 2 s, touched at 100 (Alpaca writes that into submitted_at), sold at 103
+        x = self.one(self.IN, ("s", "stop", "sell", 4, "filled", {"created_at": 2, "submitted_at": 100}, [(101, 1), (103, 3)]))
+        self.assertEqual((x(*parts), x(*where)), ((98, 3, 0, 2, 2), (2, 0, 0, 2, 0, 0)))
+        # cancelled at 50 for an exit that works from 52 to 58: no stop for 8 s, nothing at all for 2
+        x = self.one(self.IN, ("s", "stop", "sell", 4, "canceled", {"submitted_at": 0, "canceled_at": 50}, []), ("x", "market", "sell", 4, "filled", {"submitted_at": 52}, [(58, 4)]))
+        self.assertEqual((x(*parts), x(*where)), ((50, 0, 0, 8, 2), (0, 0, 8, 8, 0, 8)))
+        # replaced with a gap of 3 s; the second one is being cancelled since 70 and nobody knows whether it works
+        gap = [("s", "stop", "sell", 4, "canceled", {"submitted_at": 0, "canceled_at": 50}, []), ("s", "stop", "sell", 4, "pending_cancel", {"submitted_at": 53, "updated_at": 70}, [])]
+        x = self.one(self.IN, *gap, now=80)
+        self.assertEqual((x(*parts), x(*where, "still_open")), ((67, 0, 10, 3, 10), (0, 3, 10, 10, 0, 10, True)))
+        # an exit that is a limit order of ours works as well as a market one, and somebody's far target does not
+        for tag, bare in (("x", 2), ("t", 8)):
+            x = self.one(self.IN, gap[0], (tag, "limit", "sell", 4, "filled", {"submitted_at": 52}, [(58, 4)]))
+            self.assertEqual(x("bare", "no_stop"), (bare, 8))
+        # being moved since 70: it may work or not
+        x = self.one(self.IN, ("s", "stop", "sell", 4, "pending_replace", {"submitted_at": 0, "updated_at": 70}, []), now=80)
+        self.assertEqual(x(*parts), (70, 0, 10, 0, 0))
+        # the exit is our own stop, sent through the price: on its way from its first moment
+        x = self.one(self.IN, gap[0], ("x", "stop", "sell", 4, "filled", {"submitted_at": 50}, [(55, 4)]))
+        self.assertEqual((x(*parts), x(*where)), ((50, 5, 0, 0, 0), (0, 0, 0, 0, 0, 0)))
+        # two stretches of the same kind: the longest counts, not the last and not the sum
+        x = self.one(self.IN, gap[0], ("s", "stop", "sell", 4, "canceled", {"submitted_at": 54, "canceled_at": 60}, []), ("s", "stop", "sell", 4, "filled", {"submitted_at": 61}, [(90, 4)]))
+        self.assertEqual((x("other_no_stop", "no_stop", "without"), x("bare")), ((4, 4, 5), (4,)))
+        # a surplus of exactly five seconds is allowed
+        x = self.one(self.IN, ("s", "stop", "sell", 4, "filled", {"submitted_at": 0}, [(90, 4)]), ("s", "stop", "sell", 2, "canceled", {"submitted_at": 20, "canceled_at": 25}, []))
+        self.assertEqual(x("surplus", "over"), (5, False))
+
+    def test_a_leg_that_wakes_up_is_not_a_touched_one(self):
+        for sent, triggered in ((2, 0), (2.5, 7.5)):
+            x = self.one(self.IN, ("s", "stop", "sell", 4, "filled", {"created_at": 0, "submitted_at": sent}, [(10, 4)]))
+            self.assertEqual(x("triggered"), (triggered,), sent)
+
+
+class PaperHelpers(unittest.TestCase):
+    """What decides about protection in paper.py, each at its own limit."""
+
+    def test_when_the_broker_is_slow(self):
+        def slow(took=(), lame=()):
+            return bool(paper.AlpacaPaper.slow(SimpleNamespace(took=took, lame=lame)))
+        s, h = paper.SLOW_S, paper.HUNG_S
+        self.assertEqual([slow([.1] * 9, lame) for lame in ((), (True, False), (True, True), (True, False, True))], [False, False, True, True])
+        self.assertEqual([slow(x) for x in ([s] * 5, [s + .01] * 5, [s + .01] * 4, [h], [h + .01], [h + .01] + [.1] * 5, [h + .01] + [.1] * 4)], [False, True, False, False, True, False, True])
+        self.assertIn("2 of the last 3", paper.AlpacaPaper.slow(SimpleNamespace(took=[], lame=(True, True, False))))
+
+    def test_whose_position_it_is(self):
+        owns = lambda ours, total, qty: paper.Runner.owns(None, SimpleNamespace(qty=ours, total=total), qty)  # noqa: E731
+        self.assertEqual([owns(*x) for x in ((5, 5, 5), (5, 5, 4), (5, 8, 8), (5, 8, 9), (5, 3, 3), (5, -5, -5), (0, 7, 7), (0, 7, 0), (-5, -8, -8), (-5, -5, 5), (.3, .3, .3), (.3, .3, .9), (.3, -.4, -.4))],
+                         [True, False, True, False, False, False, True, True, True, False, True, False, False])
+
+    def test_exactly_covered(self):
+        def covered(qty, *stops):
+            b = paper.Book(qty=qty, open_ours=[{"type": "stop", "side": side, "qty": str(n), "filled_qty": str(f), "status": st} for side, n, f, st in stops])
+            return paper.Runner.covered(None, b)
+        self.assertTrue(covered(5, ("sell", 5, 0, "new")))
+        self.assertTrue(covered(5, ("sell", 7, 2, "new")))
+        self.assertTrue(covered(-5, ("buy", 3, 0, "accepted"), ("buy", 2, 0, "new")))
+        self.assertTrue(covered(.4, ("sell", .4, 0, "new")))
+        for qty, *s in ((5, ("sell", 4, 0, "new")), (5, ("sell", 6, 0, "new")), (5, ("buy", 5, 0, "new")), (5, ("sell", 5, 0, "pending_cancel")), (5,), (0,), (.4, ("buy", .4, 0, "new")), (.4,)):
+            self.assertFalse(covered(qty, *s), (qty, s))
+
+    def test_a_stop_at_a_wrong_price(self):
+        def wrong(at, plan=None, entry=100.0, qty=5, cid="t-s-k-0"):
+            r = SimpleNamespace(planned={"k": plan} if plan else {}, prefix="t")
+            return paper.Runner.wrong_price(r, SimpleNamespace(key="k", entry_price=entry, qty=qty), [{"client_order_id": cid, "stop_price": at}])
+        self.assertEqual([wrong(x, 99.0) for x in ("99.00", "99.01", "98.99", "99.02", "98.98", None)], [None, None, None, 99.0, 99.0, 99.0])
+        self.assertEqual([wrong(x) for x in ("90.01", "89.9", "109.99", "110.1", None)], [None, 99.0, None, 99.0, 99.0])
+        self.assertEqual((wrong("50", qty=-5), wrong("50", qty=.5), wrong("50", qty=-.5)), (101.0, 99.0, 101.0))
+        self.assertEqual((wrong("50", 99.0, cid="t-x-k-0"), wrong("50", entry=None)), (None, None))
+
+    def order(self, i, cid, side, qty, filled, px="100", at="2026-01-20T15:00:00Z", kind="market", **k):
+        return {"id": i, "client_order_id": cid, "symbol": "QQQ", "side": side, "type": kind, "qty": str(qty), "filled_qty": str(filled), "filled_avg_price": px if filled else None,
+                "status": "filled" if filled == qty else "new", "filled_at": at if filled == qty else None, "updated_at": at, "submitted_at": at, "legs": [], **k}
+
+    def test_a_moved_order_does_not_count_twice(self):
+        old = self.order("a", "l", "sell", 6, 5, "100", kind="stop")
+        new = self.order("b", "t-x-k-0", "sell", 6, 6, "101", kind="stop", replaces="a")
+        got = lambda n, by: paper.own_fills([old, {**new, **n}], by)[1]  # noqa: E731
+        x = got({}, {"b": 1})
+        self.assertEqual((x["qty"], x["filled_qty"], float(x["filled_avg_price"])), ("1", "1", 106.0))
+        x = got({"filled_qty": "5"}, {})
+        self.assertEqual((x["qty"], x["filled_qty"], x["filled_avg_price"], x["filled_at"]), ("1", "0", None, None))
+        self.assertEqual(got({}, {"b": 6})["filled_qty"], "6")
+        self.assertEqual(paper.own_fills([{**old, "filled_qty": "0"}, new], {})[1]["filled_qty"], "6")       # nothing to take over
+        x = paper.own_fills([{**old, "filled_qty": "0.4", "qty": "0.6"}, {**new, "qty": "0.6", "filled_qty": "0.6"}], {"b": .2})[1]
+        self.assertAlmostEqual(float(x["filled_qty"]), .2)
+        for by in ({"b": 2}, {"b": .5}, {}):
+            with self.assertRaises(paper.BrokerError):
+                got({}, by)
+
+    def test_the_book_of_a_day(self):
+        T0 = "2026-01-20T1{}:00:00Z"
+        leg = self.order("l", "leg", "sell", 5, 0, kind="stop", stop_price="99")
+        rows = [self.order("e0", "t-e-old", "buy", 3, 3, at="2026-01-19T15:00:00Z"), self.order("x0", "t-x-old-0", "sell", 3, 3, "101", at="2026-01-19T16:00:00Z"),
+                self.order("z", "z", "buy", 2, 2, at=T0.format(4)), self.order("e", "t-e-k", "buy", 5, 5, "100.5", at=T0.format(5), legs=[leg]),
+                self.order("s", "t-s-k-0", "sell", 2, 0, kind="stop", stop_price="98.5"), self.order("x3", "t-x-k-3", "sell", 2, 2, "102", at=T0.format(6)), self.order("z1", "z1", "sell", 4, 4, "103", at=T0.format(7))]
+        b = paper.build_book(rows, "t", date(2026, 1, 20))
+        self.assertEqual((b.qty, b.total, b.trades_today, b.key, b.entry_price, b.entry_side, b.last_stop, b.n_exits, b.n_stops, b.pending_exit), (1, 1, 1, "k", 100.5, 1, 98.5, 4, 1, False))
+        self.assertEqual(([q for _, q in b.cuts], b.closed_by_others, b.fills[-1][1:], len(b.open_ours)), ([-2], date(2026, 1, 20), (-2, 103), 2))
+        self.assertEqual(paper.build_book(rows[:4], "t", date(2026, 1, 20)).last_stop, 99)
+        b = paper.build_book([self.order("e", "t-e-k", "sell", .5, .5, at=T0.format(5)), self.order("z", "z", "buy", .2, .2, at=T0.format(6)), self.order("x", "t-x-k-0", "buy", .3, 0)], "t", date(2026, 1, 20))
+        self.assertAlmostEqual(b.qty, -.3)
+        self.assertEqual((b.entry_side, b.pending_exit, b.n_exits), (-1, True, 1))
+        # the other client bought before and sells no more than that: ours stays whole
+        b = paper.build_book([self.order("z", "z", "buy", 4, 4, at=T0.format(4)), self.order("e", "t-e-k", "buy", 5, 5, at=T0.format(5)), self.order("z1", "z1", "sell", 4, 4, at=T0.format(6))], "t", date(2026, 1, 20))
+        self.assertEqual((b.qty, b.cuts), (5, []))
 
 
 if __name__ == "__main__":

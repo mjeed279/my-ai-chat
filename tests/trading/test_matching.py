@@ -321,7 +321,7 @@ class Edges(unittest.TestCase):
     def test_the_first_and_the_last_moment_of_the_session_belong_to_it(self):
         self.assertEqual(self.trade(held="14:30:00", covered="14:30:00", bare="21:00:00", out="21:00:00")[0], "ok")
         self.assertEqual(self.trade(held="14:29:59", covered="14:29:59", bare="21:00:00", out="21:00:00")[0], "breach")
-        self.assertEqual(self.trade(held="14:30:00", covered="14:30:00", bare="21:00:01", out="21:00:01")[0], "breach")
+        self.assertEqual(self.trade(held="14:30:00", covered="14:30:00", bare="21:00:00", out="21:00:00.5")[0], "breach")
 
     def test_a_part_of_a_share_needs_its_stop_too_and_on_the_right_side(self):
         self.assertEqual(self.trade(qty=.4)[0], "ok")

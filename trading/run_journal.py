@@ -157,10 +157,12 @@ def listed(answer: bytes, key: str) -> list[dict]:
     return rows
 
 
-def unresolved(repo: str, token: str, run_id: str, day: date, get=_get) -> Unknown:
+def unresolved(repo: str, token: str, run_id: str, day: date, get=_get, attempt: int = 1) -> Unknown:
     """Walk back to the newest log that accounts for everything before it, then forward again."""
     base = f"{API}/repos/{repo}/actions"
     logs, broken, seen, every, done = [], None, set(), set(), False
+    if attempt > 1:                                # GitHub may hide what the attempts before this one sent
+        broken = "this run was started again: start a new one"
     for page in range(1, PAGES + 1):
         answer = json.loads(get(f"{base}/workflows/{WORKFLOW}/runs?per_page=100&page={page}", token))
         runs, total = answer["workflow_runs"], answer["total_count"]
@@ -177,15 +179,15 @@ def unresolved(repo: str, token: str, run_id: str, day: date, get=_get) -> Unkno
                 raise RuntimeError(f"run {r['id']} is still {r['status']}")
             name = f"paper-log-{r['id']}"
             found = [a for a in listed(get(f"{base}/runs/{r['id']}/artifacts", token), "artifacts") if a["name"] == name and not a.get("expired")]
-            if not found:
-                jobs = listed(get(f"{base}/runs/{r['id']}/jobs", token), "jobs")
-                if r["display_title"] != "resume" and (
-                        any(st.get("name", "").startswith("Run the paper session") and st.get("conclusion") != "skipped" for j in jobs for st in j.get("steps") or [])
-                        or any(j.get("runner_id") and not j.get("steps") for j in jobs)):
-                    broken = broken or f"run {r['id']} worked and left no log"
-                continue                            # cancelled while it waited: it never sent anything
-            if len(found) < (r.get("run_attempt") or 1):     # a run started again: every attempt that worked has its own log
-                broken = broken or f"run {r['id']} was started again and an earlier log is missing"
+            again = (r.get("run_attempt") or 1) > 1
+            if not found or again:                  # of a run started again every attempt counts, not only the last
+                jobs = listed(get(f"{base}/runs/{r['id']}/jobs?filter=all&per_page=100", token), "jobs")
+                worked = {j.get("run_attempt") or 1 for j in jobs if (j.get("runner_id") and not j.get("steps")) or any(
+                    st.get("name", "").startswith("Run the paper session") and st.get("conclusion") != "skipped" for st in j.get("steps") or [])}
+                if len(found) < len(worked) and r["display_title"] != "resume":
+                    broken = broken or f"run {r['id']} worked {len(worked)} times and left {len(found)} logs"
+                if not found:
+                    continue                        # cancelled while it waited: it never sent anything
             whole = len(found) == 1
             for a in sorted(found, key=lambda a: (str(a.get("created_at")), a["id"]), reverse=True):       # newest first, like the runs
                 try:

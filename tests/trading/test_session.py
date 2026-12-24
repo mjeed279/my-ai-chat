@@ -169,7 +169,7 @@ class Collect(unittest.TestCase):
             if url.endswith("/zip"):
                 return logs[url.split("/")[-2]]
             i = url.split("/")[-2]
-            if url.endswith("/jobs"):
+            if "/jobs" in url:
                 return json.dumps({"jobs": (jobs or {}).get(i, [])}).encode()
             return json.dumps({"artifacts": [{"id": int(i), "name": f"{p}-{i}", "expired": False} for p in ("paper-log", "closer-log") if i in logs]}).encode()
         return get

@@ -105,15 +105,19 @@ class Moving(unittest.TestCase):
         self.assertGreaterEqual(min(q for _, q in w.signs), 0)
         self.assertIsNone(b.position("QQQ"))
 
-    def test_close_to_the_stop_the_old_exit_is_used(self):
-        """0.03% above its stop the stop could be touched while it is moved. It is cancelled, counted, then the rest is sold."""
+    def test_close_to_the_stop_it_is_watched_and_then_moved_never_taken_away(self):
+        """0.03% above its stop, for good. The stop is watched for 20 s; then it is moved like any other. The 48 stress
+        sessions of 2026-12-24 over 5 s had one cause: here the stop was cancelled and a market order had to fill."""
         data = [replace(x, open=100.23, high=100.24, low=100.21, close=100.23) if x.ts.date() == TODAY and x.ts.hour * 60 + x.ts.minute >= 11 * 60 - 1 else x for x in tape(None)]
-        r, b, w, _ = moving(data=data, race="loose")
-        r.run(max_minutes=80)
-        self.assertIn("exit_near_stop", kinds(r))
-        self.assertEqual([x for x in b.log if x[0] == "move"], [])
-        self.assertFalse(r.failed)
-        self.clean(r, b, w)
+        for race in (None, "full", "part", "part_shown", "rest"):
+            for delay in (0, 3, 25):
+                with self.subTest(race=race, delay=delay):
+                    r, b, w, _ = moving(data=data, race=race, exit_delay=delay)
+                    r.run(max_minutes=80)
+                    self.assertIn("exit_near_stop", kinds(r))
+                    self.assertFalse(r.failed)
+                    self.clean(r, b, w)
+                    self.assertEqual(measured(r)["positions"][0]["exit_no_stop_s"], 0.0)
 
     def test_the_rest_of_the_entry_fills_while_it_is_cancelled(self):
         """Whatever the cancel finds, the shares are counted again and exactly one stop covers them all."""
@@ -281,6 +285,39 @@ class Compound(unittest.TestCase):
         x = measured(r)["positions"][0]
         self.assertEqual((x["end"][11:16], x["exit_no_stop_s"], r.failed), ("15:59", 1.0, True))
 
+    def test_a_quote_that_grows_old_before_it_is_used_is_read_again(self):
+        r, b, w, clock = moving(exit_delay=1)
+        real, slow = r.near, []
+
+        def near(*x):
+            if len(slow) < 2:
+                slow.append(1)
+                clock.sleep(3)                                  # something between the read and the request took long
+            return real(*x)
+        r.near = near
+        r.run(max_minutes=80)
+        self.assertEqual(kinds(r).count("exit_price_stale"), 2)
+        self.assertLessEqual(next(e for e in r.events if e["kind"] == "exit_moved")["price_age_s"], 2)
+        self.assertEqual((len(b.patched), measured(r)["positions"][0]["no_stop_s"], b.position("QQQ")), (1, 0.0, None))
+
+    def test_the_position_changes_while_a_quote_is_awaited(self):
+        """Somebody sells 20 of the 49 in the four seconds without a quote: the stop for 49 is not sent through the price."""
+        start = utc(11, 0, 2)
+        for gone in (20, 49):
+            r, b, w, clock = moving(quote_age=lambda n: None if n < start + timedelta(seconds=4) else 0, exit_delay=1)
+            real, sold = b.quote, []
+
+            def quote(s, b=b, real=real, sold=sold, gone=gone):
+                if b.position("QQQ") and not sold:
+                    sold.append(b._add(dict(client_order_id="somebody", side="sell", type="market", qty=str(gone), filled_qty="0", status="new")))
+                    b._fill(sold[0], gone, 100.3)
+                return real(s)
+            r.quote_fn = quote
+            r.run(max_minutes=80)
+            self.assertGreaterEqual(min(q for _, q in w.signs), 0, gone)
+            self.assertIsNone(b.position("QQQ"))
+            self.assertEqual([o["id"] for o in b._all() if o["status"] in LIVE and o["client_order_id"] != "someone-else-limit"], [])
+
     def test_the_owner_s_order_to_close_does_not_wait_for_a_quote(self):
         r, b, w, clock = moving(quote_age=lambda n: None, path=hold)
         r.run(max_minutes=20)
@@ -358,6 +395,23 @@ class Inherited(unittest.TestCase):
         self.assertEqual((new["qty"], new["filled_qty"], new["filled_at"]), ("1", "0", None))
         for x in all_.values():
             self.assertEqual(sum(abs(q) for _, q in ex.get(x["id"], [])), float(x["filled_qty"]))
+
+    def test_orders_and_executions_read_while_it_sells_are_not_mixed(self):
+        """12 of 38 sold, moved, 12 more sold and shown as 24; then 12 more before the executions are read: 24 of its own.
+        The pair looks like a new order that took over nothing. It is read again until it stands still."""
+        o = lambda i, qty, filled, status, **kw: {"id": i, "client_order_id": i, "symbol": "QQQ", "side": "sell", "type": "stop", "qty": str(qty), "filled_qty": str(filled), "filled_avg_price": "100", "status": status, "submitted_at": "2026-01-20T15:00:00Z", **kw}  # noqa: E731
+        first = [o("a", 38, 12, "replaced", replaced_by="b"), o("b", 38, 24, "partially_filled", replaces="a")]
+        for fills, left in (([36, 36], 2), ([36, 38], None), ([36, 37, 38, 38], None)):
+            b, seen = P.AlpacaPaper("PK-test", "s", http=None, sleep=lambda s: None), list(fills)
+            b.order = lambda i, seen=seen: o("b", 38, seen.pop(0) if len(seen) > 1 else seen[0], "partially_filled", replaces="a")
+            now = [24]
+            b.executions = lambda *a, seen=seen: {"a": [(0, -12, 100)], "b": [(0, -(seen[0] - 12), 100)]}
+            if left is None and len(fills) > 3:
+                with self.assertRaises(P.BrokerError):
+                    b.with_replaced(first)
+                continue
+            new = b.with_replaced(first)[1]
+            self.assertEqual(float(new["qty"]) - float(new["filled_qty"]), 38 - seen[0])
 
     def test_every_other_shape(self):
         old = {"id": "a", "qty": "6", "filled_qty": "5", "filled_avg_price": "10"}

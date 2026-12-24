@@ -1,19 +1,27 @@
 """E5: the independent closer. A second process on another machine, for the day the runner dies.
 
-It watches the whole session and can do one thing: close the bot's own position. It never enters,
-never moves a stop and never blocks or releases entries. It acts in three cases:
+It watches the broker's own records the whole session, every second or two, and does what a runner that died
+left undone. It never enters and never moves a stop. It acts in three cases:
 
-  bare    our position has had no confirmed stop for ``GRACE`` (a normal exit takes seconds);
+  bare    our position has had no working stop of the right side, size and price for ``GRACE``:
+          - it never had one (the runner died in an entry): what is left of the entry is cancelled and the
+            stop is placed;
+          - the stop was cancelled (the runner died in an exit): the exit is finished, never a new stop beside it;
   alone   our position is open and no runner has been at work for ``ALONE``;
   close   ``LEAD`` before the exchange's close (the broker's calendar, early closes included),
           two minutes after the runner should have been flat.
 
-Both processes may act at once. The exit's client id is the runner's own, derived from the
-broker's history, so the broker accepts it once; the loser reads the book again. Only shares that
+It does not ask first whether the runner lives: GitHub needs minutes to know. Both processes may act at once,
+and the broker decides between them: every stop and every exit carries the id that the other process would
+give it too, derived from the broker's history, so it is accepted once; the loser reads the book again.
+What no two processes can exclude: one looks, the other acts, then the first one acts on what it saw (a stop
+for shares just sold). It is cancelled at the next look, and if it sells before that, it is a critical
+breach. Only shares that
 the history proves to be ours are sold (``Runner.owns``); with an unexplained position it refuses
 and says so. Acting at all is a red job: the runner should have done it.
 
-What it cannot do: help when GitHub or the broker is down, or outside market hours. A runner that
+What it cannot do: help while the broker does not answer (``cause`` in the log tells that from a runner that is
+gone; the time without a stop is then a breach like any other), or when GitHub's machines are down. A runner that
 hangs while its stop works is only noticed at the close. The stop at the broker covers that.
 
 The log proves when it was watching: ``coverage`` turns the logs of a day into the gaps in which
@@ -25,17 +33,23 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import threading
 import time as _time
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 from . import public, pulse
-from .paper import AlpacaPaper, Runner, _http, at_work, iex_quote
+from .paper import EPS, FINAL, STOPPING, AlpacaPaper, Runner, _http, at_work, iex_quote
 
-GRACE = timedelta(seconds=45)       # longer than any exit or entry of a living runner
+GRACE = timedelta(seconds=2)        # a living runner is mostly faster; when it is not, the broker takes only one of the two
+WAITS = timedelta(seconds=45)       # an exit of ours that works already is left alone for so long
 ALONE = timedelta(minutes=5)        # longer than the hand-over from one job to the next
 LEAD = timedelta(minutes=3)
-LOOK_S, IDLE_S = 10.0, 20.0         # with a position, without one
+LOOK_S, IDLE_S, BARE_S = 2.0, 1.5, 0.5      # with a covered position (two requests), without one (one request), while it looks bare
+FULL = timedelta(seconds=10)        # the whole history is read at least so often while a position is held
+STALE = 120.0                       # what GitHub said about the runner counts for so many seconds
 BLIND = timedelta(seconds=60)       # unreadable for longer than this is not watching
+UNFIT = timedelta(seconds=15)       # blind for so long: its heartbeat says so, and the runner enters nothing
 MARK = timedelta(seconds=20)        # how often the log proves that it still sees: a freeze shows between two marks
 
 
@@ -62,9 +76,42 @@ def every(seconds: float, fn, clock=_time.monotonic):
     return ask
 
 
+class Aside:
+    """``fn`` asked by a thread of its own, so that a GitHub that hangs never delays a stop. Calling it gives the last
+    answer or raises the last error; an answer older than ``STALE`` is none."""
+
+    def __init__(self, seconds: float, fn, clock=_time.monotonic):
+        self.fn, self.clock, self.seconds = fn, clock, seconds
+        self.last: tuple | None = None
+        self.end = threading.Event()
+
+    def ask(self) -> None:
+        try:
+            self.last = (self.clock(), self.fn(), None)
+        except Exception as e:
+            self.last = (self.clock(), None, e)
+
+    def loop(self) -> None:
+        while not self.end.is_set():
+            self.ask()
+            self.end.wait(self.seconds)
+
+    def start(self) -> "Aside":
+        threading.Thread(target=self.loop, name="runner-watch", daemon=True).start()
+        return self
+
+    def __call__(self):
+        if self.last is None or self.clock() - self.last[0] > STALE:
+            raise RuntimeError("GitHub has not said lately")
+        if self.last[2] is not None:
+            raise self.last[2]
+        return self.last[1]
+
+
 class Closer:
-    def __init__(self, runner: Runner, alive_fn):
-        self.r, self.alive_fn = runner, alive_fn
+    def __init__(self, runner: Runner, alive_fn, fit_fn=lambda fit: None):
+        self.r, self.alive_fn, self.fit_fn = runner, alive_fn, fit_fn
+        self.full_at: datetime | None = None
         self.bare_since: datetime | None = None
         self.alone_since: datetime | None = None
         self.acted = False
@@ -84,11 +131,66 @@ class Closer:
             self.r.log("runner_unknown", error=f"{type(e).__name__}: {e}"[:160], absent_since=self.alone_since)
         if now >= close - LEAD:
             return "close"
-        if self.bare_since and now - self.bare_since >= GRACE:
+        if self.bare_since and now - self.bare_since >= (WAITS if b.pending_exit else GRACE):
             return "bare"
         if absent and now - self.alone_since >= ALONE:     # and seen absent right now: it may have come back unseen
             return "alone"
         return None
+
+    def glance(self, last) -> str:
+        """"flat", "covered" or "look", from the position and today's orders alone. It decides nothing but
+        whether the whole history has to be read now."""
+        r = self.r
+        qty = r.broker_qty()[0]
+        if not qty:
+            return "flat" if last is not None and not last.qty and not last.open_ours else "look"
+        if last is None or not last.qty or self.full_at is None or r.now() - self.full_at >= FULL:
+            return "look"
+        rows, out = r.broker.orders(r.sym, f"{r._local(r.now()).date()}T00:00:00Z"), 0.0
+        for o in rows:
+            cid = str(o.get("client_order_id", ""))
+            if not cid.startswith(r.prefix + "-") or cid.startswith(r.prefix + "-e-") and o.get("status") not in FINAL and o.get("status") != "filled":
+                if cid.startswith(r.prefix + "-"):
+                    return "look"                    # an entry still works: its size changes and its stop sleeps
+                continue
+            stops = (o.get("legs") or []) if cid.startswith(r.prefix + "-e-") else [o]
+            if cid.startswith(r.prefix + "-e-") and o.get("status") != "filled":
+                continue                             # it ended in part: its own stop never wakes
+            out += sum(float(x["qty"]) - float(x.get("filled_qty") or 0) for x in stops if x.get("type") == "stop" and x.get("status") in STOPPING and (x.get("side") == "buy") == (qty < 0))
+        return "covered" if abs(out - abs(qty)) < EPS and abs(qty - last.qty) < EPS else "look"
+
+    def help(self, b) -> None:
+        """A bare position, for ``GRACE``: the stop that is missing, or the exit that was begun."""
+        r = self.r
+        for o in r.orders_seen or []:                # the price that the signal asked for is in the entry's own stop
+            if str(o.get("client_order_id", "")) == f"{r.prefix}-e-{b.key}":
+                first = [x for x in o.get("legs") or [] if x.get("type") == "stop" and not x.get("replaces")]
+                if first and first[0].get("stop_price") is not None:
+                    r.planned[b.key] = round(float(first[0]["stop_price"]), 2)
+        entries = b.working_entries(r.prefix)
+        if entries:                                  # nobody finishes it: it must not grow behind the stop
+            r.log("entry_cancelled_by_closer", count=len(entries))
+            cid = str(entries[0].get("client_order_id"))
+            if len(entries) == 1 and cid == f"{r.prefix}-e-{b.key}" and b.key in r.planned:      # as the runner does it, with the fewest requests
+                r.cancel(entries[0]["id"])
+                cur = r._wait(entries[0]["id"], seconds=5, again=True)
+                r.cover_part(cur, SimpleNamespace(side=1 if b.qty > 0 else -1, stop=r.planned[b.key]), cid)
+            else:
+                r.cancel_and_settle(entries)
+            return                                   # the look that follows at once confirms it or goes on
+        qty = r.broker_qty()[0]
+        if not r.owns(b, qty) or b.pending_exit:
+            return                                   # a fill in flight, others' shares, or an exit at work: looked at again at once
+        r.ensure_protection(b)                       # places the stop, or finishes the exit when a stop had been cancelled
+
+    def cause(self) -> str:
+        """Whose fault: told apart, because one is ours and the other is not."""
+        if sum(self.r.broker.lame) >= 3:
+            return "broker"
+        try:
+            return "runner_at_work_but_late" if self.alive_fn() else "runner_gone"
+        except Exception:
+            return "runner_unknown"
 
     def run(self, max_minutes: float = 340) -> bool:
         """True when there was nothing to do. Anything else is a red job."""
@@ -112,15 +214,23 @@ class Closer:
         close = datetime.fromisoformat(clock["next_close"]).astimezone(timezone.utc)
         r.close_utc = close
         r.log("closer_watching", close=close.isoformat())
-        ok, qty, seen, mark, blind = True, None, r.now(), r.now(), False
+        ok, qty, seen, mark, blind, last = True, None, r.now(), r.now(), False, None
         while r.now() < close - timedelta(seconds=10):
             if r.now() >= deadline:
                 if qty is None:                      # the last look showed nothing: not a watch handed over in order
                     ok = False
                 r.log("closer_handoff", qty=qty, blind=qty is None, note="nobody watches from here until another closer does")
                 return ok
-            b = r.guarded(r.safe_book)
+            sight = None if blind or self.bare_since else r.guarded(self.glance, last)       # bare: no request that decides nothing
+            if sight in ("flat", "covered"):
+                b = last
+            else:
+                b = r.guarded(r.safe_book)
+                if b is not None:
+                    self.full_at = r.now()
+            last = b
             qty = None if b is None else b.qty
+            self.fit_fn(b is not None or r.now() - seen <= UNFIT)
             if b is not None:
                 if blind:
                     r.log("closer_sees", qty=qty)
@@ -131,18 +241,33 @@ class Closer:
                 seen, blind = r.now(), False
             elif not blind and r.now() - seen > BLIND:
                 ok, blind = False, True
-                r.log("closer_blind", since=seen.strftime("%Y-%m-%dT%H:%M:%SZ"), note="the broker's history cannot be read")
+                r.log("closer_blind", since=seen.strftime("%Y-%m-%dT%H:%M:%SZ"), cause="broker", note="the broker's history cannot be read")
             why = self.reason(b, close) if b is not None else None
+            if why == "bare" and not b.pending_exit and r.now() - self.bare_since < WAITS:       # later it is closed, or refused aloud
+                sent = len(r.confirmed)
+                if not self.acted:
+                    r.log("closer_acting", reason=why, qty=b.qty, cause=self.cause())
+                self.acted = True
+                r.guarded(self.help, b)
+                if len(r.confirmed) > sent or r.failed:      # an order of its own was taken: the runner should have done it
+                    ok = False
+                self.full_at = None
+                r.sleep(BARE_S)
+                continue
             if why:
                 ok = False
                 if not self.acted:
-                    r.log("closer_acting", reason=why, qty=b.qty)
+                    r.log("closer_acting", reason=why, qty=b.qty, cause=self.cause())
                 self.acted = True
                 until = min(close - timedelta(seconds=10), r.now() + timedelta(minutes=2))
                 if r.guarded(r.close_out, f"closer_{why}", until):
                     self.acted, self.bare_since, self.alone_since = False, None, None
                 continue
-            r.sleep(IDLE_S if qty == 0 else LOOK_S)
+            if b is not None and not self.bare_since:
+                self.acted = False
+            if b is None or self.bare_since:
+                self.full_at = None                          # nothing or something bare was seen: the next look is a whole one
+            r.sleep(IDLE_S if qty == 0 else BARE_S if self.bare_since else LOOK_S if qty is not None else 1.0)
         b = r.guarded(r.safe_book)
         if b is None or b.qty:
             r.log("leftover_position", qty=None if b is None else b.qty, note="the independent closer could not close it")
@@ -206,10 +331,11 @@ def main(argv=None) -> int:
             public.show(line)
             out.write(line + "\n")
             out.flush()
-        beat = pulse.Pulse("paper-closer").start()
+        beat = pulse.Pulse("paper-closer", every=60.0).start()
         try:
             r = Runner(cfg, broker, lambda *x: [], log=log, sleep_fn=beat.sleep, quote_fn=lambda s: iex_quote(s, key, secret))
-            return 0 if Closer(r, every(30, lambda: runner_at_work(repo, token))).run(a.max_minutes) else 1
+            seen = Aside(30, lambda: runner_at_work(repo, token)).start()
+            return 0 if Closer(r, seen, beat.fit).run(a.max_minutes) else 1
         finally:
             beat.stop()
 

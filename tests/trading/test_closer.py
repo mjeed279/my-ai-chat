@@ -58,11 +58,12 @@ class Quiet(unittest.TestCase):
         self.assertTrue(c.run(max_minutes=400))
         self.assertEqual({m for _, m, _, _ in wire.seen}, {"GET"})
         self.assertEqual(kinds(cr)[-1], "closer_done")
-        self.assertLess(len(wire.seen), 400 * 2 * 1.5)                       # two looks a minute: the quota belongs to the runner
-
-    def test_a_normal_exit_of_the_runner_is_faster_than_its_patience(self):
-        self.assertGreater(closer.GRACE, timedelta(seconds=30))
-        self.assertGreater(closer.ALONE, timedelta(minutes=2))
+        self.assertLess(len(wire.seen), 390 * 41)                            # 40 a minute of the 200 that Alpaca allows
+        r, b, _, clock = session(path=hold)
+        r.run(max_minutes=20)
+        c, cr, wire = beside(b, clock, alive=lambda: True)
+        c.run(max_minutes=60)
+        self.assertLess(len(wire.seen), 60 * 75)                             # 60 and the full looks while a position is held
 
 
 class Dead(unittest.TestCase):
@@ -134,14 +135,15 @@ class Dead(unittest.TestCase):
 
 
 class Judgement(unittest.TestCase):
-    def test_half_a_minute_without_a_stop_is_the_runners_business(self):
-        b, clock = killed_after_the_stop_was_cancelled()
+    def test_a_runner_that_is_quick_is_left_alone(self):
+        """The stop is gone and comes back: within the grace the closer only looks."""
+        r, b, _, clock = session(path=hold)
+        r.run(max_minutes=20)
         t, real = clock.now(), b.orders
-        back = lambda: clock.now() - t >= timedelta(seconds=35)           # noqa: E731
+        stop = next(o for o in b._all() if o["type"] == "stop")
 
         def orders(*a):
-            if back() and not [o for o in b._all() if o["client_order_id"] == "t-s-x-0"]:
-                b.submit_stop("QQQ", 49, -1, 90.0, "t-s-x-0")             # the living runner puts it back
+            stop["status"] = "pending_replace" if timedelta(seconds=60) <= clock.now() - t < timedelta(seconds=61.5) else "new"
             return real(*a)
         b.orders = orders
         c, cr, wire = beside(b, clock, alive=lambda: True)

@@ -91,12 +91,14 @@ class Shared(Clock):
             raise self.errors[0]
 
 
-def storm(seed, closer=False, mode=None, near=False, family=False, speed=0.35, calm_=False, hard=False):
+def storm(seed, closer=False, mode=None, near=False, family=False, speed=0.35, calm_=False, hard=False, bold=False):
     """``closer``: the independent closer runs beside the runner, on its own connection, and the
     runner may die for good. ``mode``: the exit to use, "cancel" or "stop", both on the same broker
     that can move stops, with the same faults at the same moments of the seed. Every request then takes a moment, so the two meet inside each other's.
     ``speed``: 1 = a slow broker, 0.42 s a request; 0.35 = as measured live on 2026-12-24 (0.14 s in the median).
     ``calm_``: the same day without a single fault or death: whatever is late then is our own doing."""
+    # ``bold``: enters although the broker is slow or loses answers. The runner refuses that, and with it nearly every entry
+    # of a bad day: without ``bold`` the protection is hardly tested.
     rng = random.Random(seed)
     data = history(walk(rng))
     p, names = rng.choice((0.002, .01, .05, .15, .4)), rng.sample(sorted(FAULTS), rng.choice((1, 3, len(FAULTS))))
@@ -116,14 +118,17 @@ def storm(seed, closer=False, mode=None, near=False, family=False, speed=0.35, c
                   quote_age=lambda now: None if any(d <= now < d + timedelta(seconds=90) for d in dark) else 0.5)
     old, clock, fake, runs, sides = [], Shared(utc(9, 31)) if closer else None, None, [], []
     state = {"working": False, "watch": None}
+    deaths, failed = [], []                                       # when the runner died; when a request failed
     lag = random.Random(seed + 1)
 
     def plan(i, method, path, at):
         if kills and at >= kills[0]:
             if method != "GET" or rng.random() < .05:            # mostly at the worst moment
                 kills.pop(0)
+                deaths.append(at)
                 return boom(Killed), rng.choice(("before", "after"))
         if lo <= at < min(hi, HEAL) and rng.random() < p:
+            failed.append(at)
             return FAULTS[rng.choice(names)], rng.choice(("before", "after"))
         return None
     def slow(wire):
@@ -152,6 +157,7 @@ def storm(seed, closer=False, mode=None, near=False, family=False, speed=0.35, c
 
     def plan2(i, method, path, at):
         if lo <= at < min(hi, HEAL) and lag.random() < p:
+            failed.append(at)
             return FAULTS[lag.choice(names)], lag.choice(("before", "after"))
         return None
 
@@ -183,6 +189,8 @@ def storm(seed, closer=False, mode=None, near=False, family=False, speed=0.35, c
                 fake.held_at_entry.append(fake.position("QQQ"))
                 return send(*a)
             fake.submit_entry = watched
+        if bold:
+            r.broker.slow = lambda: None
         bars = r.bars_fn
 
         def shaky(*a, bars=bars):
@@ -220,7 +228,23 @@ def storm(seed, closer=False, mode=None, near=False, family=False, speed=0.35, c
     else:
         runner()
     fake.faults = {"rate": p, "kinds": names, "kills": n_kills, "exit_delay": kw["exit_delay"], "partial": kw["partial"]}
+    fake.deaths, fake.failed = deaths, failed
     return fake, runs, sides
+
+
+def blame(b, rep) -> list:
+    """Every stretch over the limit: which part of the trade, how long, and what happened in it."""
+    out = []
+    for x in rep["positions"]:
+        s, e = exposure.ts(x["start"]), exposure.ts(x["end"])
+        for part, sec in ((k, x[f"{k}_no_stop_s"]) for k in ("entry", "exit", "other")):
+            if sec <= exposure.LIMIT_S:
+                continue
+            a, z = (s, s + timedelta(seconds=sec)) if part == "entry" else (e - timedelta(seconds=sec), e) if part == "exit" else (s, e)
+            n = sum(a <= t <= z for t in b.failed)
+            why = "runner died" if any(a - timedelta(seconds=2) <= t <= z for t in b.deaths) else "requests failed" if n else "slow fill" if part == "exit" and b.faults["exit_delay"] else "our own time"
+            out.append({"part": part, "s": sec, "why": why, "failed_requests": n})
+    return out
 
 
 def flaws(seed, closer=False, mode=None, **more):
@@ -256,7 +280,7 @@ def flaws(seed, closer=False, mode=None, **more):
         if late or rep["status"] == "unknown":
             out.append(f"no fault, and an entry was bare for {late}, {rep.get('error')}")
     longest = lambda k: max((x[f"{k}_no_stop_s"] for x in rep["positions"]), default=0.0)  # noqa: E731
-    b.facts = {**{k: longest(k) for k in ("entry", "exit", "other")}, "entries": len(ids), "exposure": rep["status"], "worst_no_stop_s": rep.get("worst_no_stop_s"), "red": any(r.failed for r in runs), "runs": len(runs),
+    b.facts = {"over": blame(b, rep), **{k: longest(k) for k in ("entry", "exit", "other")}, "entries": len(ids), "exposure": rep["status"], "worst_no_stop_s": rep.get("worst_no_stop_s"), "red": any(r.failed for r in runs), "runs": len(runs),
                **({"n_moves": sum(c[0] == "move" for c in b.log), "kinds": dict(Counter(e["kind"] for r in runs for e in r.events if e["kind"].startswith(("exit_", "unsafe", "flatten_", "position_flipped", "book_")))), "n_near": sum(e["kind"] == "exit_near_stop" for r in runs for e in r.events)} if mode else {})}
     return out, runs, b, rep["status"]
 
@@ -269,20 +293,22 @@ if __name__ == "__main__":
     ap.add_argument("--near", action="store_true", help="every exit meets the price 0.03%% from the stop")
     ap.add_argument("--hard", action="store_true", help="also: fills during the move, a move carried out late, executions listed late, no quotes for a while")
     ap.add_argument("--family", action="store_true", help="the kinder broker: a cancelled entry takes its waiting stop along")
+    ap.add_argument("--bold", action="store_true", help="enter also with a broker that is slow or loses answers")
+    ap.add_argument("--speed", type=float, default=0.35, help="1 = a slow broker, 0.42 s a request; 0.35 = as measured live")
     ap.add_argument("--out", help="one JSON line a session")
     args = ap.parse_args()
     a, z = map(int, args.seeds.split(":"))
     bad, n, seen = 0, 0, Counter()
     for s in range(a, z):
         try:
-            f, runs, b, st = flaws(s, args.closer, args.mode, **({"near": args.near, "family": args.family, "hard": args.hard} if args.mode else {}))
+            f, runs, b, st = flaws(s, args.closer, args.mode, speed=args.speed, bold=args.bold, **({"near": args.near, "family": args.family, "hard": args.hard} if args.mode else {}))
         except Exception as e:                                    # the run itself died: the worst flaw
             f, b, st = [f"died: {type(e).__name__}: {e}"], None, "died"
         n += len(calls(b, "entry")) if b else 0
         seen[st] += 1
         if args.out:
             with open(args.out, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps({"seed": s, "closer": args.closer, "mode": args.mode, "near": args.near, "family": args.family, "hard": args.hard, "flaws": f, "faults": getattr(b, "faults", None), **(getattr(b, "facts", None) or {})}) + "\n")
+                fh.write(json.dumps({"seed": s, "closer": args.closer, "mode": args.mode, "near": args.near, "family": args.family, "hard": args.hard, "speed": args.speed, "bold": args.bold, "flaws": f, "faults": getattr(b, "faults", None), **(getattr(b, "facts", None) or {})}) + "\n")
         if f:
             bad += 1
             print(s, f, flush=True)

@@ -106,6 +106,7 @@ class Stock:
     open_volume: float        # mean opening volume on the version's own feed
     sip_open_volume: float    # mean opening volume on the SIP: the size cap, known the day before
     tape: Tape                # the version's own feed, opening window
+    bar: tuple[float, float] | None = None    # (shares, arrival) of the 5-minute bar on the same feed
 
 
 @dataclass(frozen=True)
@@ -133,8 +134,35 @@ def opening(k: Tape) -> dict | None:
             "spread": float(np.median((k.ask - k.bid)[q])) if q.any() else math.nan}
 
 
+def shortlist(day: dict[str, Stock], sent: float) -> tuple[list[tuple[float, str]], list[dict]]:
+    """[(relative volume, symbol)] of the first twenty, and the others with their reason.
+
+    A real run ranks on the opening bar's volume, the same measure as the earlier sessions'
+    mean: reading every trade of about a thousand stocks a day is beyond the free plan.
+    Without a bar (invented prices) the trades of the tape are added up."""
+    rows, no = [], []
+    for s in sorted(day):
+        k = day[s]
+        if k.bar is not None:
+            v = k.bar[0] if k.bar[1] <= sent else math.nan
+            if math.isfinite(v) and v < 0 or not math.isfinite(k.bar[0]):
+                raise MissingData(f"{s}: a volume that cannot exist")
+        else:
+            o = opening(k.tape.known(sent))
+            v = o["volume"] if o else math.nan
+        if not (k.atr > 0 and k.open_volume > 0 and v > 0):
+            no.append({"symbol": s, "reason": "no_data_at_decision"})
+        elif v / k.open_volume < MIN_RVOL:
+            no.append({"symbol": s, "reason": "low_relative_volume"})
+        else:
+            rows.append((-v / k.open_volume, s))
+    rows.sort()                                                 # a tie goes to the alphabet
+    return [(-v, s) for v, s in rows[:TOP]], no + [{"symbol": s, "reason": "outside_top_20"} for _, s in rows[TOP:]]
+
+
 def decide(day: dict[str, Stock], sent: float, equity: float) -> tuple[list[Order], list[dict]]:
-    """Orders leaving at ``sent``, and every stock refused with its reason."""
+    """Orders leaving at ``sent``, and every stock refused with its reason. Only the twenty of
+    ``shortlist`` need a tape."""
     if sent < WINDOW:
         raise ValueError("the opening range is not complete")
     if not (math.isfinite(equity) and equity > 0):
@@ -142,21 +170,16 @@ def decide(day: dict[str, Stock], sent: float, equity: float) -> tuple[list[Orde
     for s, k in day.items():
         if not all(math.isfinite(v) and v >= 0 for v in (k.atr, k.open_volume, k.sip_open_volume)):
             raise MissingData(f"{s}: the 14 previous sessions are incomplete")
-    rows, no = [], []
-    for s in sorted(day):
-        k = day[s]
-        o = opening(k.tape.known(sent)) if k.atr > 0 and k.open_volume > 0 else None
-        if o is None:
-            no.append({"symbol": s, "reason": "no_data_at_decision"})
-        elif o["volume"] / k.open_volume < MIN_RVOL:
-            no.append({"symbol": s, "reason": "low_relative_volume"})
-        else:
-            rows.append((-o["volume"] / k.open_volume, s, o))
-    rows.sort(key=lambda r: r[:2])                              # a tie goes to the alphabet
-    no += [{"symbol": s, "reason": "outside_top_20"} for _, s, _ in rows[TOP:]]
+    first, no = shortlist(day, sent)
     out = []
-    for v, s, o in rows[:TOP]:                                  # first the twenty, then the direction: no replacement
+    for v, s in first:                                          # first the twenty, then the direction: no replacement
         k = day[s]
+        if k.tape is None:
+            raise MissingData(f"{s}: one of the twenty has no tape")
+        o = opening(k.tape.known(sent))
+        if o is None:
+            no.append({"symbol": s, "reason": "no_valid_trade"})
+            continue
         if o["close"] <= o["open"]:
             no.append({"symbol": s, "reason": "candle_not_rising"})
             continue
@@ -166,7 +189,7 @@ def decide(day: dict[str, Stock], sent: float, equity: float) -> tuple[list[Orde
         if qty < 1:
             no.append({"symbol": s, "reason": "size_below_one_share"})
             continue
-        x = (-v, o["imbalance"], (o["close"] - o["open"]) / k.atr, o["acceleration"] / k.atr, o["spread"] / (STOP_ATR * k.atr))
+        x = (v, o["imbalance"], (o["close"] - o["open"]) / k.atr, o["acceleration"] / k.atr, o["spread"] / (STOP_ATR * k.atr))
         out.append(Order(s, sent, trigger, limit, k.atr, qty, x))
     return out, no
 
@@ -248,6 +271,8 @@ class Result:
     carried: float = 0.0                 # value kept into the next session against our will
     entry: list = field(default_factory=list)
     exit: list = field(default_factory=list)
+    entry_from: float = math.nan         # the trade that triggered the entry
+    exit_from: float = math.nan          # the trade that hit the stop; for the timed exit, one reaction before it
 
     @property
     def value(self) -> float:
@@ -336,7 +361,7 @@ def simulate(o: Order, k: Tape, fee, halts=(), close: float = CLOSE, next_day: "
     cost = sum(n * (h + p * SLIP) for _, n, p, h in buys + sells)
     return Result(o.symbol, "filled" if qty == o.qty else "partial", qty,
                   sum(n * p for _, n, p, _ in sells) - sum(n * p for _, n, p, _ in buys) - fees,
-                  cost + fees, qty * STOP_ATR * o.atr, o.qty * o.limit, unprotected(buys, k, halts), reason, carried, buys, sells)
+                  cost + fees, qty * STOP_ATR * o.atr, o.qty * o.limit, unprotected(buys, k, halts), reason, carried, buys, sells, hit, start - react)
 
 
 # ---------------------------------------------------------------- models, fixed on the training years

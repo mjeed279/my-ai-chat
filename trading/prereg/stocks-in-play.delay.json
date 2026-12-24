@@ -1,0 +1,20 @@
+{
+ "what": "seconds after 09:35 New York when the SIP trades of the opening window could first be read (polled every 15 s)",
+ "sessions": [
+  {
+   "day": "2026-12-22",
+   "seconds_after_window": 900.0,
+   "run": "https://github.com/mjeed279/my-ai-chat/actions/runs/51075976591"
+  },
+  {
+   "day": "2026-12-23",
+   "seconds_after_window": 900.0,
+   "run": "https://github.com/mjeed279/my-ai-chat/actions/runs/51348876736"
+  },
+  {
+   "day": "2026-12-24",
+   "seconds_after_window": 900.0,
+   "run": "https://github.com/mjeed279/my-ai-chat/actions/runs/51598443655"
+  }
+ ]
+}

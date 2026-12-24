@@ -286,6 +286,70 @@ class Independent(unittest.TestCase):
         self.assertFalse(names & {"exposure", "build_book", "Book", "to_local", "parts"})
 
 
+class Edges(unittest.TestCase):
+    """The limits themselves, asked of exposure.py and of ``recount`` alike."""
+
+    def trade(self, held="17:30:10", covered="17:30:10", bare="18:00:00", out="18:00:00", qty=5, stop=None, stop_side="sell", day=DAY, sleep=None):
+        """Bought at ``held``, a stop from ``covered`` to ``bare``, sold at ``out``."""
+        t = lambda s: f"{day}T{s}Z"  # noqa: E731
+        o = [{"id": "in", "client_order_id": f"{P}-e-1", "symbol": "QQQ", "side": "buy", "type": "market", "qty": str(qty), "filled_qty": str(qty), "filled_avg_price": "0.5", "status": "filled",
+              "created_at": t(held), "submitted_at": t(held), "filled_at": t(held), "legs": []},
+             {"id": "s", "client_order_id": f"{P}-s-1-0", "symbol": "QQQ", "side": stop_side, "type": "stop", "stop_price": "0.4", "qty": str(stop or qty), "filled_qty": "0", "filled_avg_price": None, "status": "canceled",
+              "created_at": t(covered), "submitted_at": t(covered), "canceled_at": t(bare), "legs": []},
+             {"id": "out", "client_order_id": f"{P}-x-1-0", "symbol": "QQQ", "side": "sell", "type": "market", "qty": str(qty), "filled_qty": str(qty), "filled_avg_price": "0.5", "status": "filled",
+              "created_at": t(out), "submitted_at": t(out), "filled_at": t(out), "legs": []}]
+        f = [{**fill("a", "in", "buy", qty, .5, "x", qty), "transaction_time": t(held)}, {**fill("b", "out", "sell", qty, .5, "x", qty), "transaction_time": t(out)}]
+        now = M.ts(f"{day}T21:30:00Z")
+        _, a = judged(o, P, f, now)
+        (y,) = M.recount(o, P, f, now)["positions"]
+        said = [{"kind": "order_confirmed", "order": x["client_order_id"]} for x in o] + [{"kind": "entry", "order": f"{P}-e-1", "side": 1, "filled_qty": qty, "fill_price": .5}] \
+            + [{"kind": "exposure", "status": "breach" if x["start"] in a["breaches"] else "ok", **{k: x[k] for k in ("start", "end", "no_stop_s")}} for x in a["positions"]]
+        self.assertEqual(a["status"] == "breach", y["bad"])
+        self.assertAlmostEqual(a["positions"][0]["no_stop_s"], y["no_stop_s"], delta=M.AGREE_S)
+        self.assertEqual(M.match(day, P, "QQQ", o, f, said)["matched"], not y["bad"])
+        return a["status"], y
+
+    def test_exactly_five_seconds_is_allowed_and_a_moment_more_is_not(self):
+        for k, ok, bad in (("covered", "17:30:15", "17:30:15.001"), ("bare", "17:59:55", "17:59:54.999")):
+            self.assertEqual(self.trade(**{k: ok})[0], "ok")
+            self.assertEqual(self.trade(**{k: bad})[0], "breach")
+
+    def test_a_stop_may_outlive_the_position_by_five_seconds(self):
+        _, y = self.trade(bare="18:00:05")
+        self.assertEqual((y["stray_s"], y["bad"]), (5.0, False))
+
+    def test_the_first_and_the_last_moment_of_the_session_belong_to_it(self):
+        self.assertEqual(self.trade(held="14:30:00", covered="14:30:00", bare="21:00:00", out="21:00:00")[0], "ok")
+        self.assertEqual(self.trade(held="14:29:59", covered="14:29:59", bare="21:00:00", out="21:00:00")[0], "breach")
+        self.assertEqual(self.trade(held="14:30:00", covered="14:30:00", bare="21:00:01", out="21:00:01")[0], "breach")
+
+    def test_a_part_of_a_share_needs_its_stop_too_and_on_the_right_side(self):
+        self.assertEqual(self.trade(qty=.4)[0], "ok")
+        self.assertEqual(self.trade(qty=.4, stop=.3)[0], "breach")
+        self.assertEqual(self.trade(qty=.4, stop_side="buy")[0], "breach")
+
+    def test_a_stop_that_works_without_any_position(self):
+        """Neither before the first entry nor on a day without one does exposure.py look."""
+        lone = {**order("s", f"{P}-s-1-0", "sell", "canceled", qty=5, filled=0, made="15:00:00", type="stop", canceled_at=f"{DAY}T15:00:10Z"), "legs": []}
+        for old in ({}, {"created_at": "2026-12-21T15:00:00Z", "submitted_at": "2026-12-21T15:00:00Z"}, {"created_at": "2026-12-21T15:00:00Z", "submitted_at": "2026-12-21T15:00:00Z", "status": "new", "canceled_at": None}):
+            r = M.match(DAY, P, "QQQ", [{**lone, **old}], [], [{"kind": "order_confirmed", "order": lone["client_order_id"]}])
+            self.assertEqual((r["matched"], public.result(r)["reasons"]), (False, ["exposure_differs"]))
+        self.assertEqual(M.recount([lone], P, [{**fill("y", "z", "buy", 3, 660, "15:00:04", 3)}], M.ts(f"{DAY}T21:00:00Z"))["loose_s"], 10.0)       # over somebody else's trade
+        lone["canceled_at"] = f"{DAY}T15:00:05Z"
+        self.assertTrue(M.match(DAY, P, "QQQ", [lone], [], [{"kind": "order_confirmed", "order": lone["client_order_id"]}])["matched"])
+
+    def test_the_records_themselves_at_their_limits(self):
+        def reasons(change):
+            return Matching.clean(self, change)["reasons"]
+        for put, bad in ((lambda o, f, e: f[1].update(qty="0"), "does not fit"), (lambda o, f, e: o[1].update(filled_qty="0", filled_avg_price=None), "executions give"),
+                         (lambda o, f, e: f[0].update(transaction_time=f"{DAY}T17:30:08.320244Z"), "outside the life"), (lambda o, f, e: o[1].update(canceled_at=f"{DAY}T18:00:16.589551Z"), "outside the life")):
+            self.assertTrue(any(bad in x for x in reasons(put)), bad)
+        for put in (lambda o, f, e: f[0].update(transaction_time=f"{DAY}T17:30:08.320245Z"), lambda o, f, e: o[1].update(canceled_at=f"{DAY}T18:00:16.589552Z")):
+            self.assertFalse(any("outside the life" in x for x in reasons(put)))
+        nothing = [{"kind": "order_confirmed", "order": f"{P}-e-9"}, {"kind": "entry", "order": f"{P}-e-9", "side": 1, "filled_qty": 0.0, "fill_price": None}]
+        self.assertEqual(reasons(lambda o, f, e: (o.append(order("c", f"{P}-e-9", "buy", "canceled", filled=0, canceled_at=f"{DAY}T17:40:00Z")), e.extend(nothing))), [])
+
+
 class Counted(unittest.TestCase):
     def test_only_an_eligible_and_matched_day_counts_and_a_late_failure_takes_it_back(self):
         s = {d: {"day": d, "eligible": ok} for d, ok in (("a", True), ("b", True), ("c", False), ("d", True), ("e", "yes"))}

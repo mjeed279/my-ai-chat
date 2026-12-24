@@ -40,7 +40,7 @@ T = "tests.trading."
 TARGETS = {
     "trading/risk.py": (None, ["test_risk", "test_risk_edges", "test_live_guard.Risk", "test_live_guard.Filter"]),
     "trading/live_guard.py": (None, ["test_live_guard.Risk", "test_live_guard.Filter", "test_mutants.Filter", "test_risk", "test_risk_edges"]),
-    "trading/matching.py": (["ts", "num", "way", "recount", "match", "counted"], ["test_matching.Matching", "test_matching.Counted", "test_matching.Independent"]),
+    "trading/matching.py": (["ts", "num", "way", "recount", "match", "counted"], ["test_matching.Matching", "test_matching.Counted", "test_matching.Edges", "test_matching.Independent"]),
 }
 CMP = {ast.Lt: ast.LtE, ast.LtE: ast.Lt, ast.Gt: ast.GtE, ast.GtE: ast.Gt, ast.Eq: ast.NotEq, ast.NotEq: ast.Eq,
        ast.In: ast.NotIn, ast.NotIn: ast.In, ast.Is: ast.IsNot, ast.IsNot: ast.Is}

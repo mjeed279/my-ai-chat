@@ -146,6 +146,8 @@ FAR_TARGET = 0.20                         # a bracket's target, out of reach unt
 EXIT_PADS = (0.002, 0.01)                 # how far through the last price the moved target goes, first and second try
 EXIT_TRIES = 4                            # moves in one go; then again within the minute, the stop still working
 STOP_PADS = (0.0005, 0.0, -0.0001)       # exit_mode stop: how far through the last price the stop goes; the next one after a refusal
+UNSURE_S = 4.0                            # so long the broker may leave open for how long a position has been bare
+EXPOSED_FAST_S = 15.0                     # after so long the looks come every 5 s: Alpaca allows 200 requests a minute, for both programs
 EXPOSED_LOOK_S = 1.0                      # while our position may be without a stop, the next look comes this soon
 MAX_QUOTE_AGE_S, QUOTE_WAIT_S = 2.0, 5.0  # a stop is moved only on a quote this fresh; for one it waits this long, the stop working
 MAX_SPREAD = 0.002                        # a wider quote is no price
@@ -785,7 +787,8 @@ class Runner:
         self.settled: dict[str, dict] = {}     # how the orders of the last ``cancel_and_settle`` ended
         self.cancelled: set[str] = set()       # orders whose end this process asked for
         self.safe_at: datetime | None = None   # the last look that showed the position covered, or nothing held
-        self.unsure = False                    # the last look could not learn for how long the position has been bare
+        self.unsure: datetime | None = None    # since when the looks cannot learn for how long the position has been bare
+        self.exposed_at: datetime | None = None   # since when the looks come every second
         self.until: datetime | None = None     # a closing must not begin another attempt after this
         self.failed = False
         self._replay: Replay | None = None
@@ -1151,12 +1154,20 @@ class Runner:
         if abs(have - need) < EPS and not wrong:
             self.exposed = any(o.get("status") not in STOPPING for o in stops)
             if not self.exposed:
-                self.safe_at, self.unsure = self.now(), False
+                self.safe_at, self.unsure = self.now(), None
             if not self.exposed and self.restoring:
                 self.log("protection_restored", qty=need, order=self.restoring, note="confirmed later")
                 self.restoring = None
             return not self.exposed
         self.exposed = True
+        good = [o for o in stops if o.get("status") in STOPPING and abs(_num(o.get("qty") or 0, "stop qty") - _filled(o) - need) < EPS and not self.wrong_price(b, [o])]
+        if good and len(stops) > 1 and not b.pending_exit:       # one covers it exactly: only the others go, and it keeps working meanwhile
+            for o in stops:
+                if o is not good[-1] and o.get("status") != "pending_cancel":
+                    self.cancel(o["id"])
+            self.log("extra_stop_ending", keeps=good[-1].get("client_order_id"), had=have, qty=need)
+            self.safe_at, self.unsure = self.now(), None
+            return True                      # still ``exposed``: looked at again until the others have ended
         why = None if self._flattening else self.not_ours_to_protect(b, have >= need - EPS)
         if why == "unknown":
             self.log("bare_time_unknown", qty=need, note="no stop yet: the closer may be selling; looked at again in seconds")
@@ -1225,8 +1236,8 @@ class Runner:
         in one step, so a stop is placed only while no other process of ours can be selling:
         the closer first cancels the stop, and that is visible; or it acts on a position that has been bare
         for 45 s, and we stop placing long before that. ``covered``: a stop works, only its size or price is
-        wrong. "unknown": for how long it has been bare cannot be read; the second time it is closed."""
-        unsure, self.unsure = self.unsure, False
+        wrong. "unknown": for how long it has been bare cannot be read; after ``UNSURE_S`` it is closed."""
+        unsure, self.unsure = self.unsure, None
         now = self._local(self.now())
         if not time(9, 30) <= now.time() < close_time(now.date()):
             return None                              # nobody sells while the market is shut
@@ -1252,7 +1263,8 @@ class Runner:
             except RuntimeError:
                 rep = {"status": "unknown"}
             if rep["status"] == "unknown":
-                why, self.unsure = ("bare_unknown" if unsure else "unknown"), True
+                self.unsure = unsure or self.now()
+                why = "bare_unknown" if (self.now() - self.unsure).total_seconds() >= UNSURE_S else "unknown"
             elif max((x["bare_now_s"] for x in rep["positions"] if x.get("still_open")), default=0.0) > RESTORE_S:
                 why = "bare_too_long"
         if why:
@@ -1859,12 +1871,16 @@ class Runner:
             self.log("alive")
 
     def pause(self, seconds: float) -> None:
-        """Sleep, but look every second while the position may be without a stop."""
+        """Sleep, but look every second while the position may be without a stop, later every 5 s."""
         end = self.now() + timedelta(seconds=seconds)
         while self.exposed and self.now() < end:
-            self.sleep(min(EXPOSED_LOOK_S, max(0.1, (end - self.now()).total_seconds())))
+            self.exposed_at = self.exposed_at or self.now()
+            fast = (self.now() - self.exposed_at).total_seconds() < EXPOSED_FAST_S
+            self.sleep(min(EXPOSED_LOOK_S if fast else 5.0, max(0.1, (end - self.now()).total_seconds())))
             self.guarded(self.minute)
             self.beat()
+        if not self.exposed:
+            self.exposed_at = None
         while (left := (end - self.now()).total_seconds()) > 0:
             self.sleep(min(left, 5.0))
             self.beat()

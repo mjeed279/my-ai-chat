@@ -1,0 +1,503 @@
+"""R3: the evidence report rebuilds the registered QQQ result exactly, and no gate opens by accident.
+
+``Corruption`` is the main one: a record that meets everything, one field at a time replaced by
+what a broken or dishonest writer would leave there. Only the paths in ``WORD`` may survive it."""
+import copy
+import hashlib
+import json
+import math
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from collections import defaultdict
+from datetime import datetime, timedelta
+from unittest import mock
+
+import numpy as np
+
+from trading import evidence as E
+from trading import gate as G
+
+QQQ = os.path.join(os.path.dirname(E.__file__), "prereg", "qqq-2016-2023.result.json")
+with open(QQQ, encoding="utf-8") as f:
+    REAL = json.load(f)
+
+
+FEES = {"verified": True, "verified_through": "2026-12-31", "sec_usd_per_million": [["2016-01-01", 20.0]], "taf_per_share": [["2016-01-01", .0001]]}
+DAYS = E.expected_sessions({"first": "2018-01-02", "last": "2020-05-20"})
+
+
+SAID = {}                    # comment number -> what GitHub would answer
+
+
+def comment(n, body, app="chatgpt-codex-connector"):
+    SAID[n] = {"user": {"login": "mjeed279"}, "performed_via_github_app": app and {"slug": app}, "created_at": "x", "updated_at": "x", "body": body}
+    return n
+
+
+FILES = {"trading/x.py": "a" * 64}
+APPROVAL = f"APPROVE invented {G.digest_of(FILES)}"
+LOCK = json.dumps({"sha256": FILES, "review": {"comment": 1}, "data_sha256": "d" * 64})
+
+
+def setUpModule():
+    folder = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(folder.cleanup)
+    path = os.path.join(folder.name, "lock.json")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(LOCK)
+    period = {"first": DAYS[0], "last": DAYS[-1], "lock": path, "registration": "invented"}
+    comment(1, APPROVAL)
+    seen = {}
+
+    def once(name, f):                                          # the same days give the same draws: compute them once
+        def g(daily, *a, **k):
+            key = (name, repr((a, k)), np.asarray(daily, float).tobytes())
+            if key not in seen:
+                seen[key] = f(daily, *a, **k)
+            return seen[key]
+        return mock.patch.object(E, name, g)
+    for p in (once("bootstrap", E.bootstrap), once("drawdown_paths", E.drawdown_paths), mock.patch.dict(E.PERIODS, {k: period for k in ("invented", "other")}), mock.patch.object(E, "fee_table", lambda: FEES), mock.patch.object(G, "read_comment", lambda n: SAID[n])):
+        p.start()
+        unittest.addModuleCleanup(p.stop)
+
+
+def headline(r):
+    return E.ratios([v for _, v in sorted(r["daily_returns"]["values"].items())], [t[6] for t in r["trades"]])
+
+
+def seal(r, n=2):
+    """The other agent recomputes the record as it stands now, and signs it."""
+    r["recomputed_by"] = {"agent": "chatgpt", "comment": n, "numbers": headline(r)}
+    return resign(r)
+
+
+def resign(r):
+    n = r["recomputed_by"]["comment"]
+    if type(n) is not int or n <= 1:                            # 1 is the approval, and so is True
+        return r
+    comment(n, f"I started from the prices.\nRECOMPUTED {r['id']} {E.statement(r)}")
+    return r
+
+
+def log(days, each=3):
+    """An invented paper account: ``each`` round trips a session of two strategies."""
+    signals, orders, done, trades, life, by, k = [], [], [], [], {}, defaultdict(float), 0
+    for d in days:
+        for _ in range(each):
+            i, k = f"s{k}", k + 1
+            at = lambda m, i=0: (datetime.fromisoformat(f"{d}T15:00:00+00:00") + timedelta(minutes=m, seconds=i)).isoformat()  # noqa: E731, B023
+            out = round(100.6 + math.sin(k * k) * .9, 2)
+            signals.append({"id": i, "strategy": "ab"[k % 2], "side": 1, "time": at(10 * k % 60)})
+            t0, t1 = at(10 * k % 60, 1), at(10 * k % 60 + 5)
+            orders += [{"id": f"{i}-e", "signal": i, "role": "entry"}, {"id": f"{i}-x", "signal": i, "role": "exit"}]
+            done += [{"id": f"{i}-e1", "order": f"{i}-e", "time": t0, "shares": 100, "price": 100.0, "mid": 99.99, "half_spread": .01},
+                     {"id": f"{i}-x1", "order": f"{i}-x", "time": t1, "shares": 100, "price": out, "mid": out + .01, "half_spread": .01}]
+            pnl = 100 * (out - 100) - E.sale_fee(FEES, d, [(0, 100, out, 0)])
+            trades.append({"id": i, "strategy": "ab"[k % 2], "pnl": pnl})
+            life[i] = {"start": t0, "end": t1, "no_stop_s": .4}
+            by[d] += pnl
+    signals.append({"id": "no", "strategy": "a", "side": 1, "time": f"{days[0]}T15:00:00+00:00"})
+    return ({"equity": 1e5, "equity_basis": "constant", "daily": {d: by[d] / 1e5 for d in days}, "not_counted": [], "trades": trades, "protection": life, "risk_breaches": []},
+            {"signals": signals, "refused": {"no": "spread too wide"}, "orders": orders, "executions": done, "cost_gap_ok": True})
+
+
+def good(mean=0.0012, sd=0.005, seed=1, name="invented", n=2):
+    """An invented record that meets every criterion."""
+    x = np.random.default_rng(seed).normal(0, sd, len(DAYS))
+    x = x - x.mean() + mean
+    eq, values, trades, fills, q = 1e5, {}, [], [], 1000
+    for d, r in zip(DAYS, x):
+        a = float(r) * eq
+        for k, part in enumerate((a * .5 + 40, a * .5 - 40)):
+            out, at = (part + 100.0 * q + q * .0001) / q / (1 - 20 / 1e6), 1801.0 + 3600 * k
+            fills.append({"entry": [[at, q, 100.0, .005]], "exit": [[at + 400, q, out, .005]], "entry_from": at - 1, "exit_from": at + 399})
+            trades.append([f"{d}T{10 + k}:00:01", f"{d}T{10 + k}:06:41", 1, q, 100.0, out, part, 0.5, "x"])
+        values[d] = float(r)
+        eq *= 1 + float(r)
+    r = {"id": name, "developer": "claude", "equity_basis": "compounding", "lock_sha256": hashlib.sha256(LOCK.encode()).hexdigest(), "code_sha256": G.digest_of(FILES), "data_sha256": "d" * 64,
+         "approval": {"comment": 1, "sha256": hashlib.sha256(APPROVAL.encode()).hexdigest()}, "daily_returns": {"values": values}, "trades": trades, "fills": fills,
+         "portfolio": {"members": [{"weight": 1.0, "record": "self"}]}}
+    r["main"] = {k: v for k, v in headline(r).items() if k in E.CLAIMS}
+    r["paper"], r["match"] = log(DAYS[:210])
+    return seal(r, n)
+
+
+GOOD = good()
+
+
+def weak():
+    """A member that loses about what the good one earns."""
+    return {**good(-.0012, seed=2, name="other", n=3), "portfolio": None}
+
+
+class Reproduction(unittest.TestCase):
+    def test_registered_result_is_rebuilt_from_the_raw_trades(self):
+        r = E.evaluate(REAL, 1e5)
+        m, was = r["profitability"]["measured"], REAL["main"]
+        for k, digits in (("sessions", 0), ("trades", 0), ("mean_daily_bps", 4), ("sharpe", 3), ("total_return", 5), ("max_drawdown", 5),
+                          ("profit_factor", 3), ("p_one_sided", 4), ("mean_daily_bps_p05", 4), ("mean_daily_bps_p95", 4), ("sharpe_p05", 4), ("sharpe_p95", 4)):
+            self.assertAlmostEqual(m[k], was[k], delta=.5 * 10 ** -digits + 1e-9, msg=k)
+        g = r["profitability"]["gates"]
+        self.assertEqual(g["record_agrees_with_its_trades"], {**g["record_agrees_with_its_trades"], "value": [], "result": "pass"})
+        self.assertAlmostEqual(g["without_best_1pct"]["value"]["net_pnl_left"], REAL["without_best_trades"]["1%"]["net_pnl_left"], delta=.1)
+
+    def test_noise_momentum_is_not_accepted(self):
+        r = E.evaluate(REAL | {"timing": {"bps_per_side": 2.0, "mean_daily_bps": -0.1451}}, 1e5)
+        self.assertEqual((r["profitability"]["verdict"], r["paper"]["verdict"], r["real_money"]["verdict"]), ("not_met", "incomplete", "not_granted"))
+        self.assertEqual(r["profitability"]["gates"]["timing_cost"]["result"], "fail")
+        self.assertEqual(r["profitability"]["gates"]["deflated_sharpe"]["result"], "fail")
+
+
+class Gates(unittest.TestCase):
+    def result(self, change=None, trials=10, again=True):
+        """``again``: the reviewer signs the changed record too, so that only its content can fail it."""
+        rec = copy.deepcopy(GOOD)
+        SAID.pop(2, None)
+        resign(rec)
+        if change:
+            change(rec)
+            if again and (rec.get("recomputed_by") or {}).get("numbers") == GOOD["recomputed_by"]["numbers"]:
+                resign(rec)
+        return E.evaluate(rec, 1e5, trials)
+
+    def test_everything_met_still_grants_no_real_money(self):
+        r = self.result()
+        self.assertEqual((r["profitability"]["verdict"], r["paper"]["verdict"]), ("met", "met"), E.report(r))
+        self.assertEqual((r["real_money"]["verdict"], r["engineering"]["verdict"]), ("not_granted", "not_judged_here"))
+
+    def test_missing_evidence_never_passes(self):
+        for part, keys in (("profitability", ("fills", "recomputed_by", "portfolio", "lock_sha256", "code_sha256", "data_sha256", "approval")), ("paper", ("paper", "match"))):
+            for k in keys:
+                with self.subTest(k):
+                    self.assertEqual(self.result(lambda r: r.pop(k))[part]["verdict"], "incomplete")
+        for k in ("risk_breaches", "protection"):
+            with self.subTest(k):
+                self.assertEqual(self.result(lambda r: r["paper"].pop(k))["paper"]["verdict"], "incomplete")
+
+    def test_each_gate_closes_alone(self):
+        P, Q = "profitability", "paper"
+        halves = lambda other: [{"weight": .5, "record": "self"}, {"weight": .5, "record": other}]  # noqa: E731
+        fill = lambda r, i, side="exit": r["fills"][i][side][0]  # noqa: E731
+        cases = [
+            (P, "bound_to_its_lock", lambda r: r.update(lock_sha256="0" * 64)),
+            (P, "bound_to_its_lock", lambda r: r.update(code_sha256="0" * 64)),
+            (P, "bound_to_its_lock", lambda r: r.update(data_sha256="0" * 64)),
+            (P, "bound_to_its_lock", lambda r: r["approval"].update(comment=2)),
+            (P, "bound_to_its_lock", lambda r: r["approval"].update(sha256="0" * 64)),
+            (P, "every_registered_session", lambda r: r["daily_returns"]["values"].popitem()),
+            (P, "record_agrees_with_its_trades", lambda r: r.update(stressed_costs_x2={"mean_daily_bps": 999.0})),
+            (P, "record_agrees_with_its_trades", lambda r: fill(r, 7).__setitem__(2, fill(r, 7)[2] + .01)),
+            (P, "doubled_costs", lambda r: [x.__setitem__(3, .2) for f in r["fills"] for x in f["entry"] + f["exit"]]),
+            (P, "timing_cost", lambda r: (r["fills"][0].update(entry_from=1800.1), r.update(timing={"mean_daily_bps": 0.0}))),
+            (P, "timing_cost", lambda r: (r["fills"][0].pop("exit_from"), r.update(timing={"included": True, "mean_daily_bps": -1.0}))),
+            (P, "independent_recomputation", lambda r: r["recomputed_by"].update(agrees=True, numbers={})),
+            (P, "independent_recomputation", lambda r: r["recomputed_by"]["numbers"].update(sharpe=r["recomputed_by"]["numbers"]["sharpe"] * 1.01)),
+            (P, "independent_recomputation", lambda r: r["recomputed_by"].update(agent="claude")),
+            (P, "independent_recomputation", lambda r: r["recomputed_by"].update(agent="somebody")),
+            (P, "independent_recomputation", lambda r: r.update(developer="chatgpt")),
+            (P, "independent_recomputation", lambda r: r["recomputed_by"].update(comment="https://x")),
+            (P, "portfolio_sharpe", lambda r: r["portfolio"].update(members=halves(weak()))),
+            (P, "portfolio_profit_factor", lambda r: r["portfolio"].update(members=halves(weak()))),
+            (P, "portfolio_sharpe", lambda r: r["portfolio"].update(members=[{"weight": 1.01, "record": "self"}])),
+            (P, "portfolio_sharpe", lambda r: r["portfolio"].update(members=halves("self"))),
+            (P, "portfolio_sharpe", lambda r: r["portfolio"].update(members=[{"weight": 1.0, "record": good(seed=11, name="other", n=3)}])),
+            (P, "portfolio_sharpe", lambda r: r.update(portfolio={"daily": [.01, .011], "trades": [5.0, -1.0]})),
+            (Q, "sessions", lambda r: r["paper"].update(not_counted=DAYS[:121])),
+            (Q, "every_session", lambda r: r["paper"]["daily"].pop(DAYS[50])),
+            (Q, "risk_breaches", lambda r: r["paper"].update(risk_breaches=[{"kind": "daily loss"}])),
+            (Q, "unprotected", lambda r: r["paper"]["protection"]["s9"].update(no_stop_s=5.01)),
+            (Q, "unprotected", lambda r: r["paper"]["protection"]["s9"].update(no_stop_s=None)),
+            (Q, "unprotected", lambda r: r["paper"]["protection"]["s9"].update(no_stop_s=math.nan)),
+            (Q, "unprotected", lambda r: r["paper"]["protection"].pop("s9")),
+            (Q, "duplicate_orders", lambda r: r["match"]["orders"].append(r["match"]["orders"][0])),
+            (Q, "duplicate_orders", lambda r: r["match"]["orders"].append({"id": "again", "signal": "s3", "role": "entry"})),
+            (Q, "match", lambda r: r["match"].update(refused={})),
+            (Q, "match", lambda r: r["match"]["refused"].update(no=" ")),
+            (Q, "match", lambda r: r["match"]["executions"].pop()),
+            (Q, "match", lambda r: r["paper"]["trades"].pop()),
+            (Q, "match", lambda r: r["match"]["orders"].append({"id": "x", "signal": "never", "role": "entry"})),
+            (Q, "cost_gap", lambda r: r["match"].update(cost_gap_ok="yes")),
+            (Q, "cost_gap", lambda r: [x.update(mid=x["mid"] - .1) for x in r["match"]["executions"] if x["order"].endswith("-e")]),
+        ]
+        for i, (part, name, change) in enumerate(cases):
+            with self.subTest(name, case=i):
+                r = self.result(change)[part]
+                self.assertEqual(r["gates"][name]["result"], "fail")
+                self.assertEqual(r["verdict"], "not_met")
+        self.assertEqual(self.result(trials=10 ** 9)["profitability"]["gates"]["deflated_sharpe"]["result"], "fail")
+
+    def test_counts_come_from_the_rows(self):
+        """600 trades that somebody states are the trades that are there."""
+        def few(sessions, each):
+            return lambda r: r.update(zip(("paper", "match"), log(DAYS[:sessions], each)))
+        for change, name in ((few(89, 6), "sessions"), (few(100, 4), "trades"), (few(166, 3), "trades"), (few(130, 3), "trades_per_strategy")):
+            with self.subTest(name):
+                self.assertEqual(self.result(change)["paper"]["gates"][name]["result"], "fail")
+
+        def stated(r):
+            r["paper"].update(strategies={"a": 600}, duplicate_orders=0, trades=r["paper"]["trades"][:4])
+        self.assertEqual(self.result(stated)["paper"]["verdict"], "not_met")
+
+        def third(r):                                           # a strategy that signalled and never traded has not shown 200 trades
+            r["match"]["signals"][-1]["strategy"] = "c"
+        self.assertEqual(self.result(third)["paper"]["gates"]["trades_per_strategy"]["result"], "fail")
+        out = self.result(lambda r: r["paper"].update(not_counted=DAYS[:5]))["paper"]["gates"]
+        self.assertEqual((out["sessions"]["value"], out["trades"]["value"], out["sessions"]["result"]), (205, 615, "pass"))
+
+    def test_only_the_reviewers_own_comment_signs(self):
+        """A link, a name, an owner's hand or another record's signature is not the reviewer."""
+        def forged(**c):
+            def f(r):
+                comment(2, f"RECOMPUTED invented {E.statement(r)}", **c)
+            return f
+        gate = lambda c: self.result(c, again=False)["profitability"]["gates"]["independent_recomputation"]  # noqa: E731
+        self.assertEqual((gate(forged())["result"], gate(forged())["basis"]), ("pass", "word"))
+        for c in (forged(app="claude"), forged(app=None), lambda r: r["fills"][5]["entry"][0].__setitem__(3, 0.0), lambda r: SAID[2].update(updated_at="later")):
+            self.assertEqual(gate(c)["result"], "fail")
+        self.assertEqual(gate(lambda r: SAID.pop(2))["result"], "missing")       # nobody could read it
+
+    def test_a_member_must_pass_alone(self):
+        """The book of a strong and a slightly weaker strategy is good; the weaker one has no recomputation."""
+        halves = lambda other: lambda r: r["portfolio"].update(members=[{"weight": .5, "record": "self"}, {"weight": .5, "record": other}])  # noqa: E731
+        two = good(seed=11, name="other", n=3)
+        self.assertEqual(self.result(halves(two))["profitability"]["verdict"], "met")
+        for k in ("recomputed_by", "fills", "lock_sha256"):
+            g = self.result(halves({a: b for a, b in two.items() if a != k}))["profitability"]
+            self.assertEqual((g["gates"]["portfolio_sharpe"]["result"], g["verdict"]), ("fail", "not_met"))
+
+    def test_a_stock_written_off_must_be_declared(self):
+        def lost(reason):
+            def f(r):
+                t, d = r["trades"][0], DAYS[0]
+                x, fee = r["fills"][0], 1000 * .0001
+                x["exit"][0][2:], t[5], t[8] = [0.0, 0.0], 0.0, reason
+                r["trades"][0] = t[:3] + [1000, 100.0, 0.0, -100 * 1000 - fee, -1.0, reason]
+                r["daily_returns"]["values"][d] = (r["trades"][0][6] + r["trades"][1][6]) / 1e5
+            return f
+        ask = lambda reason: self.result(lost(reason))["profitability"]["gates"]["record_agrees_with_its_trades"]["value"]  # noqa: E731
+        self.assertTrue(any("from 100.0 to 0.0" in x or "worthless" in x for x in ask("close")))
+        self.assertFalse(any("from 100.0 to 0.0" in x or "nobody declared" in x for x in ask("worthless")))
+        self.assertIn("nobody declared", E.fill_faults(["2018-01-02T10:00:01", "2018-01-02T10:01:01", 1, 1, 1.0, 1.0, 0, 0, "worthless"],
+                                                       {"entry": [[1801, 1, 0.0, 0.0]], "exit": [[1861, 1, 1.0, 0.0]]}, False))       # nothing is bought for nothing
+
+    def test_impossible_trades_are_refused(self):
+        """The proven holes, without fills to give them away."""
+        for change in (lambda r: r["trades"][0].__setitem__(2, 7), lambda r: r["trades"][0].__setitem__(1, r["trades"][0][0][:10] + "T09:00:00"), lambda r: r["trades"][0].__setitem__(5, 0.0),
+                       lambda r: r["main"].update(sharpe=math.nan), lambda r: r["main"].update(total_return=0), lambda r: r["main"].pop("sharpe"),
+                       lambda r: r["daily_returns"]["values"].update({DAYS[-1]: -1.5}), lambda r: r["daily_returns"]["values"].update({DAYS[3]: -1.0})):
+            r = self.result(lambda r: (r.pop("fills"), change(r)), again=False)
+            self.assertEqual(r["profitability"]["gates"]["record_agrees_with_its_trades"]["result"], "fail")
+
+    def test_losing_everything_is_a_verdict_and_not_a_crash(self):
+        def ruin(r):
+            d = DAYS[3]
+            r["trades"][6][6] = -E.equity_on(r["daily_returns"]["values"], 1e5, True)[d] - r["trades"][7][6]
+            r["daily_returns"]["values"][d] = -1.0
+        r = self.result(ruin)["profitability"]
+        self.assertEqual((r["verdict"], r["measured"]["max_drawdown"]), ("not_met", 1.0))
+
+    def test_two_assumptions_must_both_pass(self):
+        with mock.patch.dict(E.PERIODS, {"invented": {**E.PERIODS["invented"], "variants": ("b",)}}):
+            def attach(v):
+                m = E.ratios(list(v["daily_returns"]["values"].values()), [t[6] for t in v["trades"]])
+                return lambda r: (r.update(variants={"b": v}), r["recomputed_by"].update(variants={"b": m}), resign(r))
+            res = lambda c=None: (lambda r: (r["profitability"]["verdict"], r["profitability"]["gates"]["also_b"]["result"]))(self.result(c))  # noqa: E731
+            self.assertEqual(res(), ("incomplete", "missing"))
+            self.assertEqual(res(attach(good(seed=3))), ("met", "pass"))
+            self.assertEqual(res(attach(good(-.0012, seed=3))), ("not_met", "fail"))
+            self.assertEqual(res(lambda r: r.update(variants={"b": good(seed=3)})), ("not_met", "fail"))     # nobody recomputed the second
+
+    def test_a_few_lucky_trades_are_not_an_edge(self):
+        def lucky(r):
+            for t in r["trades"]:
+                t[6] = -10.0
+            for t in r["trades"][:12]:
+                t[6] = 5000.0
+        g = self.result(lucky)["profitability"]["gates"]
+        self.assertEqual(g["without_best_1pct"]["result"], "fail")
+
+    def test_a_record_that_disagrees_with_its_trades_fails(self):
+        def better_day(r):
+            d = sorted(r["daily_returns"]["values"])[100]
+            r["daily_returns"]["values"][d] += 1e-4
+        for change in (better_day, lambda r: r["trades"].pop(50), lambda r: r["main"].update(sharpe=9.9), lambda r: r["main"].update(trades=5),
+                       lambda r: r["trades"].append(["2031-01-01T10:00:00", "2031-01-01T11:00:00", 1, 1, 1., 1., 5., 0., "x"])):
+            self.assertEqual(self.result(change)["profitability"]["gates"]["record_agrees_with_its_trades"]["result"], "fail")
+
+    def test_constant_equity_is_declared_not_guessed(self):
+        def constant(r):
+            for d in r["daily_returns"]["values"]:
+                r["daily_returns"]["values"][d] = sum(t[6] for t in r["trades"] if t[0][:10] == d) / 1e5
+            r["main"] = {k: v for k, v in headline(r).items() if k in E.CLAIMS}
+        gate = lambda c: self.result(c)["profitability"]["gates"]["record_agrees_with_its_trades"]["result"]  # noqa: E731
+        self.assertEqual(gate(constant), "fail")
+        self.assertEqual(gate(lambda r: (constant(r), r.update(equity_basis="constant"))), "pass")
+        for bad in (None, "both"):
+            self.assertEqual(gate(lambda r: r.update(equity_basis=bad)), "fail")
+        with mock.patch.dict(E.PERIODS, {"invented": {**E.PERIODS["invented"], "equity_basis": "compounding"}}):
+            self.assertEqual(gate(lambda r: (constant(r), r.update(equity_basis="constant"))), "fail")
+
+    def test_numbers_that_are_not_numbers_stop_the_report(self):
+        with self.assertRaises(ValueError):
+            self.result(lambda r: r["trades"][0].__setitem__(6, math.nan), again=False)
+        self.assertEqual(self.result(lambda r: r["fills"][0]["entry"][0].__setitem__(2, math.nan), again=False)["profitability"]["verdict"], "not_met")
+        with self.assertRaises(ValueError):
+            E.ratios([], [])
+
+
+class Paths(unittest.TestCase):
+    def test_drawdown_grows_with_time_and_with_risk(self):
+        d = list(GOOD["daily_returns"]["values"].values())
+        a, b = E.drawdown_paths(d, paths=300), E.drawdown_paths([3 * x for x in d], paths=300)
+        self.assertLess(a["1y"]["median"], a["5y"]["median"])
+        self.assertLess(a["1y"]["p95"], b["1y"]["p95"])
+
+
+# What may be anything without changing the verdict, and why. Everything else must close it.
+WORD = {
+    "trades.#.7": "the result in units of risk: described, never judged",
+    "trades.#.8": "the reason of the exit: described; only 'worthless' has a meaning, and only with a price of zero",
+    "match.cost_gap_ok": "somebody's opinion: it may only fail the gate, so leaving it out changes nothing",
+}
+# Values another honest record could have had. Before the reviewer signs, nothing distinguishes them;
+# afterwards any change breaks the signature. For the paper log the broker's own files must be compared (trading/matching.py).
+PLAUSIBLE = {
+    ("fills.#.entry.#.3", "zero"), ("fills.#.exit.#.3", "zero"),        # a locked quote
+    ("fills.#.entry_from", "zero"),                                       # decided at the bell
+    ("paper.protection.*.no_stop_s", "zero"),                             # a stop that came with the entry
+    ("match.executions.#.half_spread", "zero"),                           # makes the cost gap larger, never smaller
+    ("match.executions.#.id", "text"), ("match.refused.*", "text"),       # any name that is not taken, any reason that is given
+    ("paper.not_counted", "missing"),                                     # nothing was left out, which is what the empty list says
+}
+
+
+def paths(x, at=()):
+    """Every place of the record, containers too."""
+    yield at
+    for k, v in x.items() if isinstance(x, dict) else enumerate(x) if isinstance(x, list) else ():
+        yield from paths(v, (*at, k))
+
+
+def shape(at):
+    """Rows of one table have one shape; the columns of a trade and of a fill are told apart."""
+    column = {"trades": 2, "fills": 4}.get(at[0])
+    return ".".join("*" if i and at[i - 1] in ("values", "daily", "protection", "refused") else str(k) if not isinstance(k, int) or i == column else "#" for i, k in enumerate(at))
+
+
+BROKEN = {"nan": math.nan, "infinite": math.inf, "none": None, "true": True, "text": "x", "negative": "-", "zero": 0, "missing": "-", "twice": "-"}
+
+
+class Corruption(unittest.TestCase):
+    """One field at a time, random rows of every shape, each way of being wrong."""
+
+    def survivors(self, sign, rows):
+        rng, by, out, tried = np.random.default_rng(5), defaultdict(list), set(), 0
+        rec = copy.deepcopy(GOOD)
+        for at in paths(rec):
+            if at:
+                by[shape(at)].append(at)
+        for name, places in sorted(by.items()):
+            for j in sorted(set(rng.integers(0, len(places), rows).tolist())):
+                for kind, new in BROKEN.items():
+                    at = places[j]
+                    rec = {**GOOD, at[0]: copy.deepcopy(GOOD[at[0]])}
+                    spot = rec
+                    for k in at[:-1]:
+                        spot = spot[k]
+                    old = spot[at[-1]]
+                    if kind == "missing":
+                        del spot[at[-1]]
+                    elif kind == "twice":                       # a key written twice is refused at load, see below
+                        if not isinstance(spot, list):
+                            continue
+                        spot.insert(at[-1], copy.deepcopy(old))
+                    elif kind == "negative":
+                        if not isinstance(old, (int, float)) or old == 0:
+                            continue
+                        spot[at[-1]] = -old
+                    elif new == old and type(new) is type(old):
+                        continue
+                    else:
+                        spot[at[-1]] = new
+                    tried += 1
+                    if sign:
+                        try:
+                            resign(rec)
+                        except Exception:                       # it cannot even be signed
+                            continue
+                    try:
+                        met = E.verdict(E.paper(rec) if at[0] in ("paper", "match") else E.judged(rec, 1e5, 10, True)[0]) == "met"
+                    except E.Invalid:
+                        met = False
+                    if met:
+                        out.add((name, kind))
+        return out, tried
+
+    def test_no_corrupted_field_keeps_the_verdict(self):
+        resign(copy.deepcopy(GOOD))
+        self.assertTrue(E.evaluate(GOOD, 1e5, 10)["met"])
+        out, tried = self.survivors(sign=False, rows=1)
+        self.assertGreater(tried, 500)
+        self.assertLessEqual({n for n, _ in out}, {"match.cost_gap_ok", *(n for n, _ in PLAUSIBLE if not n.startswith("fills"))})   # the signature covers all the rest
+        out, _ = self.survivors(sign=True, rows=3)
+        self.assertEqual({(n, k) for n, k in out if n not in WORD} - PLAUSIBLE, set())
+        self.assertEqual({n for n, _ in out} - set(WORD) - {n for n, _ in PLAUSIBLE}, set())
+        self.assertNotIn(("match.cost_gap_ok", "none"), out)
+        resign(copy.deepcopy(GOOD))
+
+
+class CommandLine(unittest.TestCase):
+    def run_it(self, more, record=QQQ, text=None):
+        with tempfile.TemporaryDirectory() as t:
+            p, out = os.path.join(t, "m.json"), os.path.join(t, "o.json")
+            with open(p, "w") as f:
+                f.write(json.dumps(more) if text is None else text)
+            r = subprocess.run([sys.executable, "-m", "trading.evidence", "--record", record, "--equity", "100000", "--add", p, "--out", out], capture_output=True, text=True)
+            if not os.path.exists(out):
+                return r.returncode, r.stdout
+            with open(out) as f:
+                return r.returncode, json.load(f)
+
+    def test_later_evidence_cannot_replace_the_registered_result(self):
+        self.assertEqual(self.run_it({"trades": []})[0], 2)
+        self.assertEqual(self.run_it({"main": {}})[0], 2)
+        code, out = self.run_it({"timing": {"bps_per_side": 2, "mean_daily_bps": -.1}})
+        self.assertEqual((code, out["profitability"]["verdict"]), (1, "not_met"))
+
+    def test_the_exit_code_says_what_the_verdict_says(self):
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "r.json")
+            G.write_json(p, resign(copy.deepcopy(GOOD)))
+            args = ["--record", p, "--equity", "100000", "--out", os.path.join(t, "o.json")]
+            with mock.patch("builtins.print"), mock.patch.object(E, "trials_total", lambda: 10):
+                self.assertEqual(E.main(args), 0)
+                for k in ("paper", "fills", "recomputed_by"):
+                    G.write_json(p, {a: b for a, b in GOOD.items() if a != k})
+                    self.assertEqual(E.main(args), 1)
+                G.write_json(p, {**GOOD, "trades": 5})
+                self.assertEqual(E.main(args), 2)
+                for bad in ("0", "-5", "nan", "inf"):
+                    self.assertEqual(E.main(["--record", QQQ, "--equity", bad]), 2)
+
+    def test_the_line_to_sign(self):
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "r.json")
+            G.write_json(p, resign(copy.deepcopy(GOOD)))
+            with mock.patch("builtins.print") as said:
+                self.assertEqual(E.main(["--record", p, "--equity", "1", "--statement"]), 0)
+                self.assertIn(said.call_args[0][0], G.lines(SAID[2]["body"]))
+                self.assertEqual(E.main(["--record", QQQ, "--equity", "1", "--statement"]), 2)
+
+    def test_json_that_hides_something_is_refused(self):
+        for text in ('{"timing": {"mean_daily_bps": NaN}}', '{"timing": {"mean_daily_bps": Infinity}}', '{"timing": {"mean_daily_bps": -1}, "timing": {"mean_daily_bps": 1}}', "[]", "{"):
+            code, out = self.run_it(None, text=text)
+            self.assertEqual((code, out[:7]), (2, "REFUSED"), text)
+        code, out = self.run_it(None, text='{"timing": {"mean_daily_bps": 1e999}}')
+        self.assertEqual((code, out["profitability"]["gates"]["timing_cost"]["result"]), (1, "fail"))
+
+
+if __name__ == "__main__":
+    unittest.main()

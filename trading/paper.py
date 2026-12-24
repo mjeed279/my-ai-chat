@@ -66,6 +66,7 @@ import http.client
 import json
 import math
 import os
+import re
 import statistics
 import sys
 import time as _time
@@ -140,6 +141,9 @@ FAR_TARGET = 0.20                         # a bracket's target, out of reach unt
 EXIT_PADS = (0.002, 0.01)                 # how far through the last price the moved target goes, first and second try
 EXIT_TRIES = 4                            # moves in one go; then again within the minute, the stop still working
 STOP_PADS = (0.0005, 0.0, -0.0001)       # exit_mode stop: how far through the last price the stop goes; the next one after a refusal
+MAX_QUOTE_AGE_S, QUOTE_WAIT_S = 2.0, 5.0  # a stop is moved only on a quote this fresh; for one it waits this long, the stop working
+MAX_SPREAD = 0.002                        # a wider quote is no price
+NEAR_WAIT_S = 20.0                        # so long a stop next to the price is only watched: it is about to do the exit itself
 STOP_GAP = 0.0005                         # a stop this near to the price could be triggered while it is moved: it is cancelled instead
 CALL_S, RETRY_S = 2.2, 2.4                 # one wait of a request may take so long; none is repeated once so much time has gone: 4.6 s when it hangs
 CANCEL_S = 1.0                            # a cancel can be repeated without harm: the repetition comes sooner than for anything else
@@ -455,6 +459,15 @@ class AlpacaPaper:
             "type": "stop", "stop_price": f"{stop:.2f}", "time_in_force": "day", "client_order_id": client_id})
 
 
+def iex_quote(symbol: str, key: str, secret: str, http=_http) -> tuple:
+    """(bid, ask, the exchange's time) of IEX's last quote: the free plan has no fresher source with a time."""
+    status, d = http("GET", f"https://data.alpaca.markets/v2/stocks/{symbol}/quotes/latest?feed=iex", {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret}, None, 2)
+    if status != 200 or not isinstance(d, dict) or not isinstance(d.get("quote"), dict):
+        raise RuntimeError(f"GET latest quote -> {status}")
+    q = d["quote"]
+    return _num(q.get("bp"), "bid"), _num(q.get("ap"), "ask"), datetime.fromisoformat(re.sub(r"(\.\d{6})\d*", r"\1", str(q["t"])).replace("Z", "+00:00"))
+
+
 def live_bars(symbol, start_utc: datetime, end_utc: datetime, key, secret, getter=_get, raw: bool = False) -> list[Bar]:
     """Regular-session bars. ``raw``: prices as they were traded, not adjusted for later splits and dividends."""
     kw = {"getter": (lambda url, h: getter(url.replace("adjustment=all", "adjustment=raw"), h)) if raw else getter}
@@ -713,11 +726,12 @@ def github_control(repo: str, token: str, http=_http, memory: dict | None = None
 
 class Runner:
     def __init__(self, cfg: dict, broker: AlpacaPaper, bars_fn, now_fn=None, sleep_fn=_time.sleep, log=print,
-                 control_fn=None, earlier_fn=None, raw_fn=None, closer_fn=None):
+                 control_fn=None, earlier_fn=None, raw_fn=None, closer_fn=None, quote_fn=None):
         self.closer_fn = closer_fn             # is the independent closer at work? None: nobody can be asked (tests)
         self.closer_seen: datetime | None = None
         self.raw_fn = raw_fn                   # like bars_fn, in traded prices: our fills are marked with these
         self.raw: dict[datetime, float] = {}   # bar time -> traded close, for the days before today
+        self.quote_fn = quote_fn               # symbol -> (bid, ask, the source's own time); only ``exit_mode: stop`` asks
         self.earlier_fn = earlier_fn           # today's entries that earlier runs sent without learning their fate
         self.earlier_read = earlier_fn is None
         self.cfg, self.broker, self.bars_fn, self.log_fn = cfg, broker, bars_fn, log
@@ -1291,8 +1305,9 @@ class Runner:
             self.until = None
 
     def _flatten(self, why: str) -> bool:
-        t0, before, cur, mismatch, moved, refused = self.now(), None, {}, 0, 0, 0
-        for attempt in range({"replace": 8, "stop": 10}.get(self.exit_mode, 5)):
+        t0, before, cur, mismatch, moved, refused, near_looks, attempt = self.now(), None, {}, 0, 0, 0, 0, -1
+        while attempt + 1 < {"replace": 8, "stop": 10}.get(self.exit_mode, 5) + near_looks:
+            attempt += 1
             if self.until is not None and self.now() >= self.until:
                 break
             b = self.safe_book()
@@ -1350,14 +1365,25 @@ class Runner:
                 self.sleep(1)
                 moved += 1
                 continue
-            near = self.exit_mode == "stop" and self.movable(b) and self.near(b, p)
-            if near:
-                self.log("exit_near_stop", reason=why, note="the stop could be triggered while it is moved: cancel, count, then sell the rest")
+            near, quote = False, None
+            if self.exit_mode == "stop" and self.movable(b) and not self.triggered(b) and not self.last_resort(why, moved) and moved < EXIT_TRIES:
+                quote = self.fresh_quote()
+                if quote is None:                  # no price: the stop stays and works. Without one it goes only at the last resort
+                    self.log("exit_price_stale", reason=why, note="no fresh quote: the stop is neither moved nor taken away")
+                    moved += why in EMERGENCY      # the owner's order to close now waits only for so many
+                    continue
+                near = self.near(b, quote)
+                if near and (self.now() - t0).total_seconds() < NEAR_WAIT_S:
+                    self.sleep(1)                  # it is triggered in a moment, at this price, or the price leaves it
+                    near_looks += 1
+                    continue
+                if near:
+                    self.log("exit_near_stop", reason=why, note="the stop could be triggered while it is moved: cancel, count, then sell the rest")
             if self.exit_mode == "stop" and self.movable(b) and not near and not self.last_resort(why, moved):
                 keep = True
                 if moved >= EXIT_TRIES:
                     break                          # the stop works: leave it at the price and try again later
-                got = self.exit_by_stop(b, p, STOP_PADS[min(refused, len(STOP_PADS) - 1)], why)
+                got = self.exit_by_stop(b, quote, STOP_PADS[min(refused, len(STOP_PADS) - 1)], why)
                 refused += got == {}
                 cur = got or cur
                 moved += 1
@@ -1443,30 +1469,49 @@ class Runner:
         """One single working stop for exactly the position, and nothing else of ours on its way out."""
         return self.covered(b) and len(b.stops()) == 1 and not [o for o in b.open_ours if o not in b.stops()]
 
-    def near(self, b: Book, p: dict | None) -> bool:
+    def triggered(self, b: Book) -> bool:
+        s = b.stops()[0]
+        return _filled(s) > EPS or s.get("status") == "partially_filled"
+
+    def fresh_quote(self) -> tuple | None:
+        """(bid, ask, age in seconds) by the source's own time, or None when there is none fresh enough within
+        ``QUOTE_WAIT_S``. The position's own price comes without a time: nobody can tell how old it is
+        (IEX's last trade was up to 20.6 s old on 2026-12-24). The stop works all the while."""
+        t0 = self.mono()
+        while self.quote_fn is not None:
+            try:
+                bid, ask, at = self.quote_fn(self.sym)
+                age = (self.now() - at).total_seconds()
+                if is_price(bid) and is_price(ask) and bid <= ask <= bid * (1 + MAX_SPREAD) and -1 <= age <= MAX_QUOTE_AGE_S:
+                    return bid, ask, age
+            except (RuntimeError, OSError, ValueError, TypeError, KeyError):
+                pass
+            if self.mono() - t0 >= QUOTE_WAIT_S:
+                break
+            self.sleep(0.5)
+        return None
+
+    def near(self, b: Book, quote: tuple) -> bool:
         """Is the untouched stop so close that it could be triggered in the moment it is moved? Only then could a
         broker that gives the new stop the whole size sell too much. The old exit has no such moment: it
         waits for the final count of the cancelled stop, and sells what is left. It costs bare seconds."""
-        s, side, ref = b.stops()[0], (1 if b.qty > 0 else -1), self.mark(p)
-        if not is_price(ref) or _filled(s) > EPS or s.get("status") == "partially_filled":
-            return False
+        s, side = b.stops()[0], (1 if b.qty > 0 else -1)
+        ref = quote[0] if side > 0 else quote[1]              # the side of the market that would touch it first
         return 0 < (ref - _num(s.get("stop_price"), "stop price")) * side < STOP_GAP * ref
 
-    def exit_by_stop(self, b: Book, p: dict | None, pad: float, why: str) -> dict | None:
+    def exit_by_stop(self, b: Book, quote: tuple | None, pad: float, why: str) -> dict | None:
         """Close by moving the position's own stop through the last price. There is one order all the
         time: it is the protection until it is triggered and the exit from then on, so a lost
         answer, a refusal, a halt or the end of this process leaves the position under a working stop.
         Returns the order as last seen, ``{}`` after a refusal, None when nothing is known."""
-        s, side, ref = b.stops()[0], (1 if b.qty > 0 else -1), self.mark(p)
-        if _filled(s) > EPS or s.get("status") == "partially_filled":      # triggered: only time finishes it
+        s, side = b.stops()[0], (1 if b.qty > 0 else -1)
+        if self.triggered(b):                                 # only time finishes it
             return self._wait(s["id"], seconds=EXIT_WAIT_S)
-        if not is_price(ref):
-            self.sleep(2)
-            return None
+        ref = quote[0] if side > 0 else quote[1]
         if (ref - _num(s.get("stop_price"), "stop price")) * side <= 0:    # touched: only time finishes it
             return self._wait(s["id"], seconds=EXIT_WAIT_S)
         cid = f"{self.prefix}-x-{b.key or 'none'}-{b.n_exits}"
-        px = ref * (1 + pad * side)
+        px = (ref if pad < 0 else quote[1] if side > 0 else quote[0]) * (1 + pad * side)      # through the whole spread
         px = round(math.ceil(px * 100 - 1e-6) / 100 if side > 0 and pad >= 0 or side < 0 and pad < 0 else math.floor(px * 100 + 1e-6) / 100, 2)
         try:
             o = self.broker.replace(s["id"], px, cid, "stop_price")
@@ -1488,7 +1533,7 @@ class Runner:
             return None
         cur = self._wait(o["id"], seconds=EXIT_WAIT_S)
         avg = _num(cur["filled_avg_price"], "fill price") if cur.get("filled_avg_price") else None
-        self.log("exit_moved", reason=why, order=cid, replaces=s["id"], stop=px, ref=ref, status=cur.get("status"), filled_qty=cur.get("filled_qty"),
+        self.log("exit_moved", reason=why, order=cid, replaces=s["id"], stop=px, ref=ref, price_age_s=round(quote[2], 3), status=cur.get("status"), filled_qty=cur.get("filled_qty"),
                  slippage_bps=None if avg is None else round((ref - avg) * side / ref * 1e4, 2))
         return cur
 
@@ -2043,7 +2088,7 @@ def main(argv=None) -> int:
     beat = pulse.Pulse("paper-trading")            # what the watchdog outside can read of a running job
     if a.action == "run":
         beat.start()
-    r = Runner(cfg, broker, bars, sleep_fn=beat.sleep, log=log, control_fn=control, earlier_fn=earlier, raw_fn=raw, closer_fn=closer)
+    r = Runner(cfg, broker, bars, sleep_fn=beat.sleep, log=log, control_fn=control, earlier_fn=earlier, raw_fn=raw, closer_fn=closer, quote_fn=lambda s: iex_quote(s, key, secret))
     code = 0
     try:
         if a.action == "broker-check":

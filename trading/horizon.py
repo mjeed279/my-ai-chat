@@ -28,6 +28,7 @@ import os
 from collections import defaultdict
 from datetime import time
 
+from .atomic import write_json
 from .costs import DYNAMIC, CostModel
 from .data import load_csv
 from .hours import regular
@@ -158,8 +159,7 @@ def main(argv=None) -> int:
                 print(f"  {r['bucket']:<10} move {r['move_bps']:>6}  cost {r['cost_bps']:>6}  "
                       f"oracle {r['oracle_bps']:>6}  need_hit {r['need_hit']}  base_hit {r['base_hit']}")
     if a.out:
-        with open(a.out, "w", encoding="utf-8") as f:
-            json.dump(res, f, indent=1)
+        write_json(a.out, res, indent=1)
     return 0
 
 

@@ -72,7 +72,8 @@ class ML(unittest.TestCase):
         df = frame(synthetic(days=170, seed=7))
         models = {"dynamic": {"SYN": DYNAMIC}}
         data = self.ml.features(df, 15)
-        data["cost_dynamic"] = self.ml.cost_bps(DYNAMIC, data, 15)
+        data["cost_dynamic"] = self.ml.cost_bps(DYNAMIC, data, 15)      # charged; the entry threshold is limit_*, known at the decision
+        data["limit_dynamic"] = self.ml.limit_bps(DYNAMIC, data)
         res = self.ml.walk_forward(data, 15, models, n_trials=84, min_train_months=4, refit_months=2,
                                    params={"iterations": 30})
         m = res["dynamic"]["model"]

@@ -118,6 +118,26 @@ class Decision(unittest.TestCase):
         with self.assertRaises(ValueError):
             I.decide(world(), 299, 1e5)
 
+    def test_a_time_that_is_not_one_decides_nothing(self):
+        for bad in (math.nan, math.inf, -5.0, 0.0):
+            with self.assertRaises(ValueError):
+                I.decide(world(), bad, 1e5)
+            with self.assertRaises(ValueError):
+                I.shortlist(world(), bad)
+            with self.assertRaises(I.MissingData):
+                I.Order("X", bad, 100.0, 100.2, 2.0, 100, ())
+            with self.assertRaises(I.MissingData):
+                I.shortlist({"A": I.Stock(1, 100, 1e6, None, (500, bad))}, 305)
+        for o in ((302, 100.0, 99.9, 2.0, 100), (302, 100.0, math.nan, 2.0, 100), (302, 100.0, 100.2, 0.0, 100), (302, 100.0, 100.2, 2.0, 0)):
+            with self.assertRaises(I.MissingData):
+                I.Order("X", *o, ())
+
+    def test_the_size_covers_every_share_bought_at_the_limit(self):
+        for seed in range(5):
+            for o in I.decide(world(seed), 302, 1e5)[0]:
+                self.assertLessEqual(o.qty * (o.limit - (o.trigger - I.STOP_ATR * o.atr)), I.RISK * 1e5 + 1e-6)
+                self.assertAlmostEqual(o.risk, o.qty * (o.limit - o.trigger + I.STOP_ATR * o.atr))
+
     def test_row_seen_before_it_happened(self):
         with self.assertRaises(ValueError):
             tape([(5, 1, 1)], [], seen=A(4))
@@ -154,6 +174,39 @@ class Execution(unittest.TestCase):
         r = sim(ORDER, tape([(310, 100, 1), (311, 97, 1), (311.5, 100.5, 1)], q))
         self.assertEqual(r.reason, "close")                         # a dip that recovered could not have triggered it
         self.assertLess(r.unprotected, -300)
+
+    def test_parts_at_different_prices_stay_inside_the_planned_risk(self):
+        """ORDER may lose 100 x (0.20 + 0.20) = 40. It first buys 40 at 99.60, under the trigger, so the stop is
+        99.39; at the limit each further share risks 0.81. The old figure was 100 x 0.20 whatever was paid."""
+        q = [quote(300, 99.5, 99.6, 80), quote(330, 100.1, 100.18, 1e4), quote(23150, 101, 101.1)]
+        r = sim(ORDER, tape([(310, 100, 1)], q))
+        first, stop = 99.6 * (1 + I.SLIP), 99.6 * (1 + I.SLIP) - .2
+        rest = int((40 - 40 * .2) / (100.2 - stop))
+        self.assertEqual([n for _, n, *_ in r.entry], [40, rest])
+        self.assertAlmostEqual(r.planned_risk, 40 * .2 + rest * (100.18 * (1 + I.SLIP) - stop))
+        self.assertLessEqual(r.planned_risk, ORDER.risk)
+        self.assertAlmostEqual(first - stop, .2)
+        rng = np.random.default_rng(12)
+        for _ in range(300):                                    # whatever is paid, first or last
+            t = np.sort(rng.uniform(302, 23400, 200))
+            p = 100 + np.cumsum(rng.normal(0, .08, 200))
+            r = sim(ORDER, I.Tape(t, p, np.ones(200), t, p - .01, p + .01, np.full(200, 1e6), rng.integers(1, 90, 200).astype(float)))
+            self.assertLessEqual(r.planned_risk, ORDER.risk + 1e-9)
+
+    def test_a_stock_that_opens_late_was_not_tradable_before(self):
+        t = np.arange(900.0, 23400.0, 60.0)                     # its first trade is at 09:45; quotes are shown from the bell on
+        q = np.arange(0.0, 23400.0, 2.0)
+        k = I.Tape(t, np.full(len(t), 100.0), np.ones(len(t)), q, np.full(len(q), 99.9), np.full(len(q), 100.0), np.full(len(q), 1e6), np.full(len(q), 1e6))
+        self.assertEqual(I.infer_halts(k.t)[0], (0.0, 900.0))
+        self.assertEqual(I.take(1, 305.0, 23000.0, 10, k, I.infer_halts(k.t))[0][0], 900.0)
+
+    def test_the_next_session_may_close_early(self):
+        k, h = tape([(310, 100, 1), (400, 99, 1)], [quote(300, 99.99, 100), quote(400, 99, 99.1)]), [(400, 23400)]
+        late = tape([(0, 60, 1)], [quote(13000, 60, 60.1)])     # after the bell of a session that ended at 13:00
+        self.assertEqual(sim(ORDER, k, h, next_day=late).reason, "forced_overnight")
+        with self.assertRaises(I.MissingData):
+            sim(ORDER, k, h, next_day=late, next_close=12600.0)
+        self.assertEqual(sim(ORDER, k, h, next_day=I.WORTHLESS).reason, "worthless")
 
     def test_halt_blocks_and_gap_fills_after_it(self):
         q = [quote(300, 99.99, 100), quote(400, 99.7, 99.8), quote(1000, 90, 90.1)]
@@ -234,6 +287,13 @@ class Models(unittest.TestCase):
         self.assertAlmostEqual(s["spread_cost"][0][0], -np.median(self.x[:, 4]))
 
 
+    def test_a_model_that_did_not_settle_is_refused(self):
+        x = self.x[:500]
+        I.Model("logistic", x, self.y[:500])
+        with self.assertRaisesRegex(I.MissingData, "converge"):  # every trade is in the top fifth: the intercept runs away
+            I.Model("logistic", x, np.ones(500))
+
+
 class Statistics(unittest.TestCase):
     def test_shuffling_inside_sessions_averages_zero(self):
         r = np.random.default_rng(1)
@@ -293,10 +353,19 @@ class Statistics(unittest.TestCase):
 
 class DataChecks(unittest.TestCase):
     def test_delay(self):
-        rows = [("d1", "A", 900), ("d1", "B", 930), ("d2", "A", 960), ("d2", "B", None)]
+        rows = [("d1", "A", 900), ("d1", "B", 930), ("d2", "A", 960), ("d2", "B", 945), ("d3", "A", None), ("d3", "B", None)]
         r = I.delay_report(rows, 15)
-        self.assertEqual((r["all"]["n"], r["sessions"], r["missing"], r["stress_delay_s"]), (3, 2, [("d2", "B")], 975))
+        self.assertEqual((r["all"]["n"], r["sessions"], r["missing"], r["stress_delay_s"]), (4, 3, [("d3", "A"), ("d3", "B")], 975))      # d3 was an outage
         self.assertEqual(r["by_symbol"]["A"]["n"], 2)
+
+    def test_a_delay_is_measured_on_every_symbol_or_not_at_all(self):
+        """The one nobody waited for is the slow one: statistics of the others would look better."""
+        rows = [("d1", "A", 900), ("d1", "B", 930), ("d2", "A", 960), ("d2", "B", 945)]
+        for bad in ([*rows[:3], ("d2", "B", None)], rows[:3], [*rows, rows[0]], *([*rows[:3], ("d2", "B", x)] for x in (-1, math.nan, math.inf, True, "900"))):
+            with self.subTest(bad[-1]), self.assertRaises(I.MissingData):
+                I.delay_report(bad, 15)
+        with self.assertRaises(I.MissingData):
+            I.delay_report(rows, math.nan)
 
     def test_roster_and_coverage(self):
         t = "Date|Symbol|ShortVolume|ShortExemptVolume|TotalVolume|Market\n20240102|AAA|1|0|900000|B,Q,N\n20240102|DEAD|1|0|800000.5|Q\n20240102|TINY|1|0|5|Q\n3"

@@ -43,7 +43,7 @@ class Reviewer(unittest.TestCase):
         """The quotes go on through the silence; the first fill still waits for the resumption."""
         k = tape([990, 1000, *range(1600, 23400, 100)], [*np.arange(999, 1600, 1.0), 1600.5, 1601.5])
         halts = I.infer_halts(k.t)
-        self.assertEqual(halts[0], (1000.0, 1600.0))
+        self.assertIn((1000.0, 1600.0), halts)             # the silence before the first trade counts too (note 194)
         for side in (1, -1):
             f = I.take(side, 1001.0, 2000.0, 10, k, halts)
             self.assertGreaterEqual(f[0][0], 1600.5)

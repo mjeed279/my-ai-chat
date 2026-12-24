@@ -9,8 +9,9 @@ Registration: trading/prereg/stocks-in-play.draft.json. Times are seconds after 
 - Missing fees, quotes, history or arrival times stop the run (``MissingData``); nothing is assumed.
 - Halts are inferred from the tape inside ``simulate``; an official list is added to them, never
   used instead. Shares caught overnight are sold against the next session's displayed bids.
-- Each partial fill has its own stop, ``PROTECT`` seconds after that fill. Losses may exceed the
-  planned risk; they are measured, never clipped.
+- Each partial fill has its own stop, ``PROTECT`` seconds after that fill. The size is set by the worst
+  allowed entry: every share bought at the limit, the stop 10% of ATR under the trigger. Losses may still
+  exceed that planned risk (a gap, the first two seconds); they are measured, never clipped.
 - Doubled costs keep the same fills and debit the extra cost afterwards, so the spread is not
   counted twice and no buy is ever booked above its limit.
 """
@@ -101,7 +102,7 @@ class Tape:
 
 @dataclass
 class Stock:
-    """Everything but ``tape`` comes from the 14 previous sessions."""
+    """Everything but ``tape`` comes from earlier sessions: volumes from 14, the ATR from 15."""
     atr: float
     open_volume: float        # mean opening volume on the version's own feed
     sip_open_volume: float    # mean opening volume on the SIP: the size cap, known the day before
@@ -118,6 +119,17 @@ class Order:
     atr: float
     qty: int
     x: tuple                  # the five features, NaN when not measurable
+
+    def __post_init__(self):
+        if not (math.isfinite(self.sent) and self.sent >= WINDOW):
+            raise MissingData(f"{self.symbol}: an order without a valid sending time")
+        if not all(math.isfinite(v) for v in (self.trigger, self.limit, self.atr)) or not (0 < self.trigger <= self.limit and self.atr > 0 and self.qty > 0):
+            raise MissingData(f"{self.symbol}: a price or size that cannot exist")
+
+    @property
+    def risk(self) -> float:
+        """The most the plan can lose, known before the first fill."""
+        return self.qty * (self.limit - self.trigger + STOP_ATR * self.atr)
 
 
 def opening(k: Tape) -> dict | None:
@@ -140,10 +152,14 @@ def shortlist(day: dict[str, Stock], sent: float) -> tuple[list[tuple[float, str
     A real run ranks on the opening bar's volume, the same measure as the earlier sessions'
     mean: reading every trade of about a thousand stocks a day is beyond the free plan.
     Without a bar (invented prices) the trades of the tape are added up."""
+    if not (math.isfinite(sent) and sent >= WINDOW):            # NaN is later and earlier than everything
+        raise ValueError("the opening range is not complete, or the sending time is not known")
     rows, no = [], []
     for s in sorted(day):
         k = day[s]
         if k.bar is not None:
+            if not (math.isfinite(k.bar[1]) and k.bar[1] >= WINDOW):
+                raise MissingData(f"{s}: a bar without a valid arrival time")
             v = k.bar[0] if k.bar[1] <= sent else math.nan
             if math.isfinite(v) and v < 0 or not math.isfinite(k.bar[0]):
                 raise MissingData(f"{s}: a volume that cannot exist")
@@ -163,8 +179,8 @@ def shortlist(day: dict[str, Stock], sent: float) -> tuple[list[tuple[float, str
 def decide(day: dict[str, Stock], sent: float, equity: float) -> tuple[list[Order], list[dict]]:
     """Orders leaving at ``sent``, and every stock refused with its reason. Only the twenty of
     ``shortlist`` need a tape."""
-    if sent < WINDOW:
-        raise ValueError("the opening range is not complete")
+    if not (math.isfinite(sent) and sent >= WINDOW):
+        raise ValueError("the opening range is not complete, or the sending time is not known")
     if not (math.isfinite(equity) and equity > 0):
         raise MissingData("no equity")
     for s, k in day.items():
@@ -185,7 +201,7 @@ def decide(day: dict[str, Stock], sent: float, equity: float) -> tuple[list[Orde
             continue
         trigger = round(o["high"] + 0.01, 2)
         limit = math.floor((trigger + STOP_ATR * k.atr) * 100 + 1e-6) / 100
-        qty = int(min(RISK * equity / (STOP_ATR * k.atr), MAX_WEIGHT * equity / limit, MAX_OPEN_VOLUME * k.sip_open_volume))
+        qty = int(min(RISK * equity / (limit - trigger + STOP_ATR * k.atr), MAX_WEIGHT * equity / limit, MAX_OPEN_VOLUME * k.sip_open_volume) + 1e-9)
         if qty < 1:
             no.append({"symbol": s, "reason": "size_below_one_share"})
             continue
@@ -197,8 +213,9 @@ def decide(day: dict[str, Stock], sent: float, equity: float) -> tuple[list[Orde
 # ---------------------------------------------------------------- execution
 
 def infer_halts(t: np.ndarray, gap: float = HALT_GAP, end: float = CLOSE) -> list[tuple[float, float]]:
-    """Long silences of the tape. Used with, not instead of, any official halt list."""
-    e = np.append(t[(t >= 0) & (t < end)], end)
+    """Long silences of the tape, the one from the bell to the first trade included (a stock that opens
+    late was not tradable before). Used with, not instead of, any official halt list."""
+    e = np.r_[0.0, t[(t >= 0) & (t < end)], end]
     return [(float(a), float(b)) for a, b in zip(e, e[1:]) if b - a >= gap]
 
 
@@ -264,10 +281,10 @@ class Result:
     qty: int = 0
     pnl: float = 0.0                     # after spread, slippage and fees
     stress: float = 0.0                  # what doubled costs would take on top
-    planned_risk: float = 0.0
+    planned_risk: float = 0.0            # of every part at its own price, down to the stop; at most ``Order.risk``
     planned_value: float = 0.0           # ordered shares x limit, known before the entry
     unprotected: float = 0.0             # worst paper loss before the stop existed
-    reason: str = ""                     # stop, close, forced_overnight
+    reason: str = ""                     # stop, close, forced_overnight, worthless
     carried: float = 0.0                 # value kept into the next session against our will
     entry: list = field(default_factory=list)
     exit: list = field(default_factory=list)
@@ -308,12 +325,12 @@ def unprotected(buys, k: Tape, halts=()) -> float:
 
 
 def simulate(o: Order, k: Tape, fee, halts=(), close: float = CLOSE, next_day: "Tape | str | None" = None, share: float = TAKE, react: float = REACT,
-             infer: bool = True, max_age: float = MAX_QUOTE_AGE) -> Result:
+             infer: bool = True, max_age: float = MAX_QUOTE_AGE, next_close: float = CLOSE) -> Result:
     """One order on the full SIP tape of its session.
 
     ``fee``: the session's function from ``Fees.on``; it has no default. ``halts``: the official
     list; silences of the tape are always added (``infer=False`` is for hand-worked tests only).
-    ``next_day``: the next session's tape. No position is *meant* to cross sessions; a halt can
+    ``next_day``: the next session's tape, ``next_close`` its own closing time. No position is *meant* to cross sessions; a halt can
     force it. That trade is sold against the bids displayed after the next open, keeps its real
     loss, is marked ``forced_overnight``, and its value is money the next session cannot use
     (``carried``)."""
@@ -331,6 +348,15 @@ def simulate(o: Order, k: Tape, fee, halts=(), close: float = CLOSE, next_day: "
         return Result(o.symbol, "not_filled")
     t0, first = buys[0][0], buys[0][2]
     stop, live = first - STOP_ATR * o.atr, t0 + PROTECT
+    # A first fill under the trigger puts the stop lower, and a later part may still cost the limit: what is
+    # left of the order is cut at once, so that all of it at the limit stays inside the planned risk.
+    room = buys[0][1] + int((o.risk - buys[0][1] * STOP_ATR * o.atr) / (o.limit - stop) + 1e-9)
+    kept = []
+    for t, n, p, h in buys:
+        if room > 0:
+            kept.append((t, min(n, room), p, h))
+            room -= n
+    buys = kept
     m = k.t >= t0
     ts = first_trade(Tape(k.t[m], k.p[m], k.s[m], *(np.zeros(0),) * 5), live, flat, lambda p: p <= stop, halts)
     if ts is not None:                                          # the rest of the buy dies with the stop
@@ -348,20 +374,20 @@ def simulate(o: Order, k: Tape, fee, halts=(), close: float = CLOSE, next_day: "
         if isinstance(next_day, str):
             if next_day != WORTHLESS:
                 raise MissingData(f"{o.symbol}: unknown next session {next_day!r}")
-            late = [(0.0, left, 0.0, 0.0)]
+            late, reason = [(0.0, left, 0.0, 0.0)], WORTHLESS
         else:
-            late = take(-1, react, CLOSE, left, next_day, infer_halts(next_day.t) if infer else (), share=share, max_age=max_age)
+            reason = "forced_overnight"
+            late = take(-1, react, next_close, left, next_day, infer_halts(next_day.t, end=next_close) if infer else (), share=share, max_age=max_age)
         if sum(n for _, n, *_ in late) < left:
             raise MissingData(f"{o.symbol}: the next session's bids do not cover {left} shares")
         sells += [(NEXT_DAY + t, n, p, h) for t, n, p, h in late]
-        reason = "forced_overnight"
     fees = sum(fee(n, p) for _, n, p, _ in sells)
     if not (math.isfinite(fees) and fees >= 0):
         raise MissingData("the fee is not a number")
     cost = sum(n * (h + p * SLIP) for _, n, p, h in buys + sells)
     return Result(o.symbol, "filled" if qty == o.qty else "partial", qty,
                   sum(n * p for _, n, p, _ in sells) - sum(n * p for _, n, p, _ in buys) - fees,
-                  cost + fees, qty * STOP_ATR * o.atr, o.qty * o.limit, unprotected(buys, k, halts), reason, carried, buys, sells, hit, start - react)
+                  cost + fees, sum(n * (p - stop) for _, n, p, _ in buys), o.qty * o.limit, unprotected(buys, k, halts), reason, carried, buys, sells, hit, start - react)
 
 
 # ---------------------------------------------------------------- models, fixed on the training years
@@ -399,6 +425,8 @@ class Model:
                 w = w + step
                 if np.abs(step).max() < 1e-10:
                     break
+            else:                                               # a model that is still moving is not the registered one
+                raise MissingData("the logistic model did not converge in 50 steps")
             self.b0, self.w = float(w[0]), w[1:]
         else:
             raise ValueError(kind)
@@ -517,10 +545,21 @@ def without(days: np.ndarray, symbols, day_pnl: np.ndarray, trade_pnl: np.ndarra
 # ---------------------------------------------------------------- data checks before the lock
 
 def delay_report(rows: list[tuple[str, str, float | None]], resolution: float) -> dict:
-    """``rows``: (session, symbol, seconds until its data arrived, None = never)."""
+    """``rows``: (session, symbol, seconds until its data arrived, None = never). Every symbol must be
+    there in every session: a late one that was left out would make the delay look short. Only a session in
+    which nothing at all arrived is an outage, and it is listed: such a session has no trades."""
     got = [(d, s, x) for d, s, x in rows if x is not None]
     if not got:
         raise ValueError("nothing measured")
+    if not all(type(x) in (int, float) and math.isfinite(x) and x >= 0 for *_, x in got) or not (math.isfinite(resolution) and resolution >= 0):
+        raise MissingData("a delay that is not a time")
+    want = {(d, s) for d in {r[0] for r in rows} for s in {r[1] for r in rows}}
+    if len(rows) != len(want) or {r[:2] for r in rows} != want:
+        raise MissingData("a symbol without its row in some session, or with two")
+    part_of = {r[0] for r in got}
+    lost = [r[:2] for r in rows if r[2] is None and r[0] in part_of]
+    if lost:
+        raise MissingData(f"arrivals nobody saw: {lost[:5]}")
     v = np.array([x for *_, x in got])
     days = sorted({r[0] for r in rows})
     q = lambda a: {"n": len(a), **{f"p{p}": float(np.quantile(a, p / 100)) for p in (50, 95, 99)}, "max": float(np.max(a))}  # noqa: E731

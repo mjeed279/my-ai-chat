@@ -23,7 +23,7 @@ def slow(r, wire, clock, s):
 
 class PartEntry(unittest.TestCase):
     def test_the_part_is_covered_within_the_limit(self):
-        for lag, most in ((0, 1.51), (0.15, 3), (0.4, 5)):
+        for lag, most in ((0, 1.51), (0.15, 3), (0.4, 4.7), (0.55, 5)):
             with self.subTest(lag=lag):
                 r, b, w, clock = session(path=hold, partial=20)
                 slow(r, w, clock, lag)

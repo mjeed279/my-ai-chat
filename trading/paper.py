@@ -516,8 +516,11 @@ class Replay:
 # ---------------------------------------------------------------------------------------
 # Control: enabled on main + latest manual flatten/resume run
 
-def github_control(repo: str, token: str, http=_http) -> tuple[bool, str]:
-    """(allowed, reason). Raises when it cannot be read (the runner then blocks entries)."""
+def github_control(repo: str, token: str, http=_http, memory: dict | None = None) -> tuple[bool, str]:
+    """(allowed, reason). Raises when it cannot be read (the runner then blocks entries). The latest
+    flatten or resume counts however many ordinary runs came after it: the list is read back to it,
+    or to its end. ``memory`` keeps what was found, so that later looks need the first page only."""
+    memory = {} if memory is None else memory
     h = {"Authorization": f"Bearer {token}", "X-GitHub-Api-Version": "2022-11-28"}
     status, cfg = http("GET", f"https://api.github.com/repos/{repo}/contents/trading/paper.json?ref=main",
                        {**h, "Accept": "application/vnd.github.raw+json"}, None)
@@ -525,15 +528,23 @@ def github_control(repo: str, token: str, http=_http) -> tuple[bool, str]:
         raise RuntimeError(f"config read -> {status}")
     if not cfg.get("enabled", False):
         return False, "enabled is false on main"
-    status, runs = http("GET", f"https://api.github.com/repos/{repo}/actions/workflows/paper-trading.yml/runs"
-                               "?event=workflow_dispatch&per_page=50", {**h, "Accept": "application/vnd.github+json"}, None)
-    if status != 200 or not isinstance(runs, dict):
-        raise RuntimeError(f"runs read -> {status}")
-    manual = [r for r in runs.get("workflow_runs", []) if r.get("display_title") in ("flatten", "resume")]
-    if manual:
-        latest = max(manual, key=lambda r: r["created_at"])
-        if latest["display_title"] == "flatten":
-            return False, f"manual flatten at {latest['created_at']} (run resume to re-enable)"
+    found, page = memory.get("latest"), 1
+    while True:
+        status, runs = http("GET", f"https://api.github.com/repos/{repo}/actions/workflows/paper-trading.yml/runs"
+                                   f"?event=workflow_dispatch&per_page=100&page={page}", {**h, "Accept": "application/vnd.github+json"}, None)
+        if status != 200 or not isinstance(runs, dict) or not isinstance(runs.get("workflow_runs"), list):
+            raise RuntimeError(f"runs read -> {status}")
+        rows = runs["workflow_runs"]
+        manual = [(r["created_at"], r["display_title"]) for r in rows if r.get("display_title") in ("flatten", "resume")]
+        found = max([*manual, *([found] if found else [])], default=None)
+        if manual or memory.get("whole") or len(rows) < 100:
+            break
+        page += 1
+        if page > 10:                            # GitHub lists 1,000 runs at most
+            raise RuntimeError("no flatten or resume in the last 1,000 manual runs: run resume once")
+    memory.update(latest=found, whole=True)
+    if found and found[1] == "flatten":
+        return False, f"manual flatten at {found[0]} (run resume to re-enable)"
     return True, "ok"
 
 
@@ -578,7 +589,7 @@ class Runner:
         self._replay: Replay | None = None
         self._flattening = False
         self.warmed = False                    # risk needs the replayed bars; protection does not
-        self.exposed = False                   # our position may be without a stop right now
+        self.exposed = True                    # our position may be without a stop right now; unknown until the first look
         self.close_utc: datetime | None = None
         self.orders_seen: list[dict] | None = None     # the last order history read
         self._executions: tuple | None = None
@@ -1189,6 +1200,7 @@ class Runner:
         self.stop_hint = sig.stop
         cid = f"{self.prefix}-e-{bar.ts:%Y%m%d%H%M}{'L' if sig.side > 0 else 'S'}"
         self.log("entry_sending", order=cid)  # before the request: a run that dies here leaves a trace
+        self.exposed = True                   # until a look at the broker has shown the stop: a failed look is repeated in 5 s
         try:
             if self.exit_mode == "replace":
                 far = round(bar.close * (1 + FAR_TARGET * sig.side), 2)
@@ -1543,7 +1555,8 @@ def main(argv=None) -> int:
         out.flush()
 
     repo, token = os.environ.get("GITHUB_REPOSITORY"), os.environ.get("GITHUB_TOKEN")
-    control = (lambda: github_control(repo, token)) if repo and token else None
+    seen: dict = {}
+    control = (lambda: github_control(repo, token, memory=seen)) if repo and token else None
     bars = lambda s, start, end: live_bars(s, start, end, key, secret)
     run_id = os.environ.get("GITHUB_RUN_ID", "")
     earlier = (lambda day: run_journal.unresolved(repo, token, run_id, day)) if repo and token else None

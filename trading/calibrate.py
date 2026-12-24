@@ -25,6 +25,7 @@ from zoneinfo import ZoneInfo
 
 from .alpaca_data import _get
 from .data import load_csv
+from .hours import regular
 from .guard import LiveTradingBlocked
 
 QUOTES_URL = "https://data.alpaca.markets/v2/stocks/quotes"
@@ -112,7 +113,7 @@ def main(argv=None) -> dict:
     ap.add_argument("--out")
     a = ap.parse_args(argv)
     key, secret = os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", "")
-    out = {s: calibrate(load_csv(os.path.join(a.csv_dir, f"{s}.csv"), s), s, key, secret, a.days, feed=a.feed)
+    out = {s: calibrate(regular(load_csv(os.path.join(a.csv_dir, f"{s}.csv"), s)), s, key, secret, a.days, feed=a.feed)
            for s in a.symbols.split(",")}
     ap_out = getattr(a, "out", None)
     if ap_out:

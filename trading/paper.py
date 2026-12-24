@@ -74,9 +74,10 @@ import urllib.request
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 
-from .alpaca_data import NY, fetch_bars, to_session_rows
+from .alpaca_data import NY, _get, fetch_bars, to_session_rows
 from . import exposure, run_journal
 from .guard import assert_paper
+from .hours import regular
 from .models import Bar, Position, Signal
 from .live_guard import BarFilter, LiveRiskManager, finite, price as is_price
 from .risk import RiskLimits, RiskManager
@@ -361,12 +362,13 @@ class AlpacaPaper:
             "type": "stop", "stop_price": f"{stop:.2f}", "time_in_force": "day", "client_order_id": client_id})
 
 
-def live_bars(symbol, start_utc: datetime, end_utc: datetime, key, secret, getter=None) -> list[Bar]:
-    kw = {"getter": getter} if getter else {}
+def live_bars(symbol, start_utc: datetime, end_utc: datetime, key, secret, getter=_get, raw: bool = False) -> list[Bar]:
+    """Regular-session bars. ``raw``: prices as they were traded, not adjusted for later splits and dividends."""
+    kw = {"getter": (lambda url, h: getter(url.replace("adjustment=all", "adjustment=raw"), h)) if raw else getter}
     rows = fetch_bars([symbol], start_utc.strftime("%Y-%m-%dT%H:%M:%SZ"), end_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
                       key, secret, feed="iex", **kw).get(symbol, [])
-    return [Bar(symbol, datetime.fromisoformat(r["timestamp"]), float(r["open"]), float(r["high"]),
-                float(r["low"]), float(r["close"]), float(r["volume"])) for r in to_session_rows(rows)]
+    return regular([Bar(symbol, datetime.fromisoformat(r["timestamp"]), float(r["open"]), float(r["high"]),
+                        float(r["low"]), float(r["close"]), float(r["volume"])) for r in to_session_rows(rows)])
 
 
 # ---------------------------------------------------------------------------------------
@@ -581,7 +583,9 @@ def github_control(repo: str, token: str, http=_http, memory: dict | None = None
 
 class Runner:
     def __init__(self, cfg: dict, broker: AlpacaPaper, bars_fn, now_fn=None, sleep_fn=_time.sleep, log=print,
-                 control_fn=None, earlier_fn=None):
+                 control_fn=None, earlier_fn=None, raw_fn=None):
+        self.raw_fn = raw_fn                   # like bars_fn, in traded prices: our fills are marked with these
+        self.raw: dict[datetime, float] = {}   # bar time -> traded close, for the days before today
         self.earlier_fn = earlier_fn           # today's entries that earlier runs sent without learning their fate
         self.earlier_read = earlier_fn is None
         self.cfg, self.broker, self.bars_fn, self.log_fn = cfg, broker, bars_fn, log
@@ -835,7 +839,7 @@ class Runner:
                 st.cash -= q * px
                 st.qty += q
                 st.nf += 1
-            st.pnl = st.cash + st.qty * bar.close
+            st.pnl = st.cash + st.qty * self.raw.get(bar.ts, bar.close)
             st.rm.update(self.cap + st.pnl)
         st.applied = list(fills[:st.nf])
         self._replay = st
@@ -1343,6 +1347,21 @@ class Runner:
         return {"bars_live": len(d), "bar_delay_s_p50": q(.5), "bar_delay_s_p90": q(.9), "bar_delay_s_max": d[-1],
                 "bars_over_45s": sum(x > 45 for x in d)}
 
+    def load_raw(self, bars: list[Bar], now_utc: datetime) -> None:
+        """Fills are in the prices of their day, but the feed divides older bars by every later split
+        and dividend: after a 2:1 split our past positions would look half lost and latch the
+        drawdown halt. A bar without its traded price is an incomplete answer."""
+        today = self._local(now_utc).date()
+        past = [b.ts for b in bars if self.start_date <= b.ts.date() < today]
+        if self.raw_fn is None or not past:
+            return
+        first = datetime.combine(self.start_date, datetime.min.time()).replace(tzinfo=NY).astimezone(timezone.utc)
+        raw = {b.ts: b.close for b in self.raw_fn(self.sym, first, now_utc) if b.ts.date() < today}
+        gone = [t for t in past if not is_price(raw.get(t))]
+        if gone:
+            raise RuntimeError(f"{len(gone)} of {len(past)} bars have no traded price, first {gone[0]}")
+        self.raw = raw
+
     def warm_up(self, now_utc: datetime) -> None:
         back = now_utc - timedelta(days=int(self.cfg.get("warmup_days", 35)))
         first = datetime.combine(self.start_date, datetime.min.time()).replace(tzinfo=NY).astimezone(timezone.utc)
@@ -1352,6 +1371,7 @@ class Runner:
         done = []
         for b in sorted((b for b in bars if b.ts + timedelta(minutes=1) <= cut), key=lambda b: b.ts):
             done += self.filter.take(b, cut)
+        self.load_raw(done, now_utc)             # before the strategy sees a bar: a failure repeats all of this
         if self.filter.dropped:
             self.log("bars_dropped", count=len(self.filter.dropped),
                      newest=[f"{t} {why}" for t, why in self.filter.dropped[-5:]])
@@ -1415,6 +1435,11 @@ class Runner:
         self.log("account", status=a.get("status"), shorting=a.get("shorting_enabled"),
                  trading_blocked=a.get("trading_blocked"))
         if a.get("trading_blocked") or a.get("account_blocked"):
+            self.failed = True                     # nothing can be sent, not even an exit: the owner must know
+            self.log("account_blocked", note="the broker takes no orders from this account")
+            if b is None or b.qty:
+                self.log("leftover_position", qty=None if b is None else b.qty,
+                         note="only a stop that is already at the broker protects it" if b is not None else "book unreadable: position unknown")
             return self.events
         clock = self.persist(self.broker.clock, "clock", deadline)
         if clock is None:
@@ -1621,7 +1646,8 @@ def main(argv=None) -> int:
     bars = lambda s, start, end: live_bars(s, start, end, key, secret)
     run_id = os.environ.get("GITHUB_RUN_ID", "")
     earlier = (lambda day: run_journal.unresolved(repo, token, run_id, day)) if repo and token else None
-    r = Runner(cfg, broker, bars, log=log, control_fn=control, earlier_fn=earlier)
+    raw = lambda s, start, end: live_bars(s, start, end, key, secret, raw=True)
+    r = Runner(cfg, broker, bars, log=log, control_fn=control, earlier_fn=earlier, raw_fn=raw)
     code = 0
     try:
         if a.action == "broker-check":
@@ -1630,6 +1656,7 @@ def main(argv=None) -> int:
             code = 0 if broker_check(broker, cfg["symbol"], last, log=log) else 1
             bk = r.book()                     # real, paginated order history -> the bot's own book
             r.hist = bars(cfg["symbol"], now - timedelta(days=5), now)
+            r.load_raw(r.hist, now)
             rm, pnl_now, day_start = r.risk(bk, last)
             r.log("book_check", qty=bk.qty, pnl_total=round(pnl_now, 2), trades_today=bk.trades_today,
                   open_ours=len(bk.open_ours), broker_qty=r.broker_qty()[0], halted=rm.halted or rm.day_halted)

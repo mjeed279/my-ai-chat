@@ -148,7 +148,7 @@ fake = P.FakeAlpaca(clock, N.tape(P.hold))
 fake.submit_entry = lambda *a: os.kill(os.getpid(), signal.SIGKILL)
 real = paper.Runner
 paper.AlpacaPaper = lambda k, s: fake
-paper.live_bars = lambda s, a, b, k, x: [z for z in fake.bars if a.astimezone(P.ET).replace(tzinfo=None) <= z.ts <= b.astimezone(P.ET).replace(tzinfo=None)]
+paper.live_bars = lambda s, a, b, k, x, raw=False: [z for z in fake.bars if a.astimezone(P.ET).replace(tzinfo=None) <= z.ts <= b.astimezone(P.ET).replace(tzinfo=None)]
 paper.Runner = lambda c, b, f, **kw: real({**P.CFG}, b, f, now_fn=clock.now, sleep_fn=clock.sleep, **kw)
 paper.main(["--log", sys.argv[1], "--max-minutes", "20"])
 """

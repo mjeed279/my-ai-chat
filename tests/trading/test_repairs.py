@@ -144,6 +144,45 @@ class Protection(unittest.TestCase):
         self.assertEqual(calls(b, "exit"), [])                  # nothing was sold a second time, not even to be bought back
         self.assertNotIn("position_flipped", [e["kind"] for e in r.events])
 
+    def test_a_position_that_lags_or_cannot_be_read_does_not_hold_back_the_exit(self):
+        for how in ("lag", "503"):
+            with self.subTest(how):
+                r, b, clock, _ = self.held()
+                real, pos, stale = b.cancel, b.position, []
+
+                def cancel(oid, b=b, stale=stale, real=real, pos=pos):
+                    stale.append(pos("QQQ"))
+                    leg = next(o for o in b._all() if o["id"] == oid)
+                    leg.update(filled_qty="20", filled_avg_price="100.2", filled_at=clock.now().strftime("%Y-%m-%dT%H:%M:%SZ"))
+                    real(oid)
+
+                def position(s, stale=stale, how=how, pos=pos):
+                    if not stale or calls(b, "exit"):
+                        return pos(s)
+                    if how == "503":
+                        raise paper.BrokerError("positions -> 503")
+                    return stale[0]
+
+                def market(*a, b=b, pos=pos, send=b.submit_market):
+                    b.position = pos                            # the broker knows its own position
+                    return send(*a)
+                b.cancel, b.position, b.submit_market = cancel, position, market
+                t0 = clock.t
+                r.flatten("signal_exit")
+                self.assertEqual([c[2] for c in calls(b, "exit")], [29])
+                self.assertIsNone(pos("QQQ"))
+                self.assertLess((calls(b, "exit")[0][1] - t0).total_seconds(), 3)
+
+    def test_a_disabled_run_does_not_leave_before_it_knows(self):
+        _, b, clock, data = self.held()
+        self.expire(b, clock)
+        clock.sleep(180)
+        r = make(None, data=data, broker=b)[0]
+        r.cfg = {**r.cfg, "enabled": False}
+        b.executions = lambda *a: {}
+        r.run()
+        self.assertIsNone(b.position("QQQ"))
+
     def test_a_stop_that_ended_a_moment_ago_is_replaced_though_the_last_look_is_a_minute_old(self):
         r, b, clock, _ = self.held()
         clock.sleep(50)

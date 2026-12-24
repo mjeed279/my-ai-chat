@@ -148,9 +148,9 @@ fake = P.FakeAlpaca(clock, N.tape(P.hold))
 fake.submit_entry = lambda *a: os.kill(os.getpid(), signal.SIGKILL)
 real = paper.Runner
 paper.AlpacaPaper = lambda k, s: fake
-paper.live_bars = lambda s, a, b, k, x, raw=False: [z for z in fake.bars if a.astimezone(P.ET).replace(tzinfo=None) <= z.ts <= b.astimezone(P.ET).replace(tzinfo=None)]
+paper.live_bars = lambda s, a, b, k, x, raw=False, getter=None: [z for z in fake.bars if a.astimezone(P.ET).replace(tzinfo=None) <= z.ts <= b.astimezone(P.ET).replace(tzinfo=None)]
 paper.Runner = lambda c, b, f, **kw: real({**P.CFG}, b, f, now_fn=clock.now, sleep_fn=clock.sleep, **kw)
-paper.main(["--log", sys.argv[1], "--max-minutes", "20"])
+paper.main(["--log", sys.argv[1], "--max-minutes", "20", "--without-control"])
 """
         env = {k: v for k, v in os.environ.items() if not k.startswith("GITHUB_")}
         with tempfile.TemporaryDirectory() as d:
@@ -394,9 +394,10 @@ class Unprotected(unittest.TestCase):
                 clock.t += timedelta(seconds=gap)
                 r = f.again(b, data)
                 r.run(max_minutes=5)
-                self.assertIn("protection_restored", kinds(r))
+                self.assertIn("flatten", kinds(r))        # a stop that an earlier process cancelled: its exit is finished, no second stop
+                self.assertIsNone(b.position("QQQ"))
                 self.assertEqual("unprotected_time" in r.blocks, bad)
-                self.assertEqual(r.failed, bad)
+                self.assertTrue(r.failed)
                 if bad:
                     e = [e for e in r.events if e["kind"] == "exposure"]
                     self.assertEqual([(x["status"], x["no_stop_s"]) for x in e], [("breach", 60.0)])

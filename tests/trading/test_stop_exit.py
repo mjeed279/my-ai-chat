@@ -105,15 +105,19 @@ class Moving(unittest.TestCase):
         self.assertGreaterEqual(min(q for _, q in w.signs), 0)
         self.assertIsNone(b.position("QQQ"))
 
-    def test_close_to_the_stop_the_old_exit_is_used(self):
-        """0.03% above its stop the stop could be touched while it is moved. It is cancelled, counted, then the rest is sold."""
+    def test_close_to_the_stop_it_is_watched_and_then_moved_never_taken_away(self):
+        """0.03% above its stop, for good. The stop is watched for 20 s; then it is moved like any other. The 48 stress
+        sessions of 2026-12-24 over 5 s had one cause: here the stop was cancelled and a market order had to fill."""
         data = [replace(x, open=100.23, high=100.24, low=100.21, close=100.23) if x.ts.date() == TODAY and x.ts.hour * 60 + x.ts.minute >= 11 * 60 - 1 else x for x in tape(None)]
-        r, b, w, _ = moving(data=data, race="loose")
-        r.run(max_minutes=80)
-        self.assertIn("exit_near_stop", kinds(r))
-        self.assertEqual([x for x in b.log if x[0] == "move"], [])
-        self.assertFalse(r.failed)
-        self.clean(r, b, w)
+        for race in (None, "full", "part", "part_shown", "rest"):
+            for delay in (0, 3, 25):
+                with self.subTest(race=race, delay=delay):
+                    r, b, w, _ = moving(data=data, race=race, exit_delay=delay)
+                    r.run(max_minutes=80)
+                    self.assertIn("exit_near_stop", kinds(r))
+                    self.assertFalse(r.failed)
+                    self.clean(r, b, w)
+                    self.assertEqual(measured(r)["positions"][0]["exit_no_stop_s"], 0.0)
 
     def test_the_rest_of_the_entry_fills_while_it_is_cancelled(self):
         """Whatever the cancel finds, the shares are counted again and exactly one stop covers them all."""

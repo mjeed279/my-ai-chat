@@ -42,7 +42,10 @@ class Model(unittest.TestCase):
         i1 = c.cost_bps(b(101, 99, v=10_000), 100) - wild
         i4 = c.cost_bps(b(101, 99, v=10_000), 400) - wild
         self.assertAlmostEqual(i4 / i1, 2.0)  # 4x size -> 2x impact
-        self.assertEqual(c.cost_bps(b(101, 99, v=0), 100), wild)   # no volume: no impact term, no crash
+        # Until 2026-12-24 this line asserted that a bar without volume has no impact at all: the least
+        # liquid minute was the cheapest. Zero now counts as one share, an unknown volume as our own size.
+        self.assertGreater(c.cost_bps(b(101, 99, v=0), 100), c.cost_bps(b(101, 99, v=2), 100))
+        self.assertAlmostEqual(c.cost_bps(b(101, 99, v=float("nan")), 100), wild + 200)
 
     def test_cap(self):
         c = CostModel(spread_range_frac=1.0, max_cost_bps=30)

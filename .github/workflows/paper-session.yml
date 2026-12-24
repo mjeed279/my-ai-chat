@@ -10,7 +10,7 @@ on:
   workflow_dispatch:
     inputs:
       day:
-        description: Session (YYYY-MM-DD); empty = today in New York
+        description: Session (YYYY-MM-DD); empty = every finished one without a verdict
         default: ''
 permissions:
   contents: write   # one new file in the branch paper-sessions
@@ -40,6 +40,7 @@ jobs:
           python -m trading.session --day "$DAY" --keep | tee verdict.txt
           { echo '```'; cat verdict.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Match every kept session with the broker's executions
+        if: always()
         run: |
           set -o pipefail
           python -m trading.matching --keep | tee matching.txt

@@ -81,7 +81,7 @@ QUIET = dict(busy=lambda: False, log=lambda *a, **k: None)
 
 def unlocked(case):
     """Invented prices: these tests may compute outcomes. The lock itself is tested below."""
-    for k in ("locked", "claim", "official"):
+    for k in ("locked", "claim", "official", "halts_known"):
         p = mock.patch.object(R, k, lambda *a: [])
         p.start()
         case.addCleanup(p.stop)

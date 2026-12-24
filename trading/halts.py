@@ -71,7 +71,7 @@ def fetch(day: str, get=None, tries: int = 3, sleep=_time.sleep) -> list[dict]:
 
 def build(days: list[str], get=None, sleep=_time.sleep, log=print, save=None) -> dict:
     """{day: {ticker: [[from, to, reason]]}}. A halt over several sessions covers each of them. One
-    without a resumption lasts to the end of its day; a stock that never came back has no later prices."""
+    without a resumption has no end here; ``Halts`` carries it on until there is evidence."""
     known, halts = {}, {d: {} for d in days}
     out = lambda: {"source": "Nasdaq Trader trade halts feed, by halt date", "days": known, "halts": {d: {s: sorted(v, key=lambda x: x[0]) for s, v in sorted(h.items())} for d, h in halts.items() if h}}  # noqa: E731
     for n, d in enumerate(days):
@@ -88,27 +88,69 @@ def build(days: list[str], get=None, sleep=_time.sleep, log=print, save=None) ->
             continue
         for r in rows:
             put = lambda x, a, b: halts[x].setdefault(r["symbol"], []).append([a, b, r["reason"]])  # noqa: E731, B023
-            if r["until_day"] == d and r["to"] is not None:
-                if r["to"] < r["from"]:
-                    known[d] = f"{r['symbol']} resumes before it stops"
+            if r["until_day"] == d and r["to"] is not None and r["to"] >= r["from"]:
                 put(d, r["from"], r["to"])
                 continue
             put(d, r["from"], None)
-            if r["until_day"] and r["until_day"] > d:
+            if r["until_day"] and r["until_day"] > d:       # an end before its start is no end: carried on, like none
                 for x in (x for x in days if d < x <= r["until_day"]):
                     put(x, -34200.0, r["to"] if x == r["until_day"] else None)
     return out()
 
 
+START = -34200.0
+
+
 class Halts:
-    def __init__(self, data: dict):
-        self.days, self.halts = data.get("days") or {}, data.get("halts") or {}
+    """``data``: one or more results of ``build``, together."""
+
+    def __init__(self, *data: dict):
+        self.days, self.halts = {}, {}
+        for x in data:
+            self.days |= x.get("days") or {}
+            for d, h in (x.get("halts") or {}).items():
+                for s, v in h.items():
+                    self.halts.setdefault(d, {}).setdefault(s, []).extend(v)
+        self.carried, left = {}, set()
+        for d in sorted(self.days):
+            here = self.halts.get(d, {})
+            self.carried[d] = frozenset(s for s in left if not any(a == START for a, *_ in here.get(s, [])))
+            for s, v in here.items():
+                a, b, _ = max(v, key=lambda x: x[0])
+                (left.add if b is None else left.discard)(s)
 
     def of(self, day: str, symbol: str) -> list[tuple[float, float]]:
+        """The halts of that day. A halt of an earlier day whose end nobody published goes on until
+        the stock trades again: only a trade on the tape is evidence (``until_it_trades``)."""
         n = self.days.get(day)
         if type(n) is not int or n < 1:
             raise UnknownDay(f"{day}: the official halts are UNKNOWN ({n or 'never read'})")
-        return [(a, math.inf if b is None else b) for a, b, _ in self.halts.get(day, {}).get(symbol, [])]
+        return [(START, START)] * (symbol in self.carried[day]) + [(a, math.inf if b is None else b) for a, b, _ in self.halts.get(day, {}).get(symbol, [])]
+
+    def whole(self, sessions) -> None:
+        """Every session must be known, those before the first one too: a halt that began on a day
+        nobody read would not show later."""
+        bad = [d for d in sessions if type(self.days.get(d)) is not int or self.days[d] < 1]
+        if bad:
+            raise UnknownDay(f"{len(bad)} sessions with UNKNOWN halts, the first {bad[0]}")
+
+
+def join(parts: list[dict]) -> dict:
+    """One list from several parts. Each day comes from one part, a known reading before an unknown one;
+    what a halt of an earlier part does to it (from START on) is kept from every part."""
+    days, halts = {}, {}
+    for x in parts:
+        for d, n in x["days"].items():
+            if type(days.get(d)) is not int:
+                days[d], halts[d] = n, {s: [v for v in vs if v[0] != START] for s, vs in x["halts"].get(d, {}).items()}
+    for x in parts:
+        for d, h in x["halts"].items():
+            for s, vs in h.items():
+                for v in vs:
+                    if v[0] == START and d in days and v not in halts[d].setdefault(s, []):
+                        halts[d][s].append(v)
+    clean = {d: {s: sorted(v, key=lambda x: x[0]) for s, v in sorted(h.items()) if v} for d, h in sorted(halts.items())}
+    return {"source": parts[0]["source"], "days": dict(sorted(days.items())), "halts": {d: h for d, h in clean.items() if h}}
 
 
 def until_it_trades(halts, t) -> list[tuple[float, float]]:
@@ -123,11 +165,22 @@ def until_it_trades(halts, t) -> list[tuple[float, float]]:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--first", required=True)
-    ap.add_argument("--last", required=True)
+    ap.add_argument("--first")
+    ap.add_argument("--last")
+    ap.add_argument("--join", nargs="+", metavar="FILE", help="put finished parts together instead of reading the feed; a day read twice must be known once")
     ap.add_argument("--calendar", default="trading/prereg/nyse-2016-2026.json")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
+    if a.join:
+        parts = []
+        for p in a.join:
+            with open(p, encoding="utf-8") as f:
+                parts.append(json.load(f))
+        r = join(parts)
+        with open(a.out, "w", encoding="utf-8") as f:
+            json.dump(r, f, separators=(",", ":"))
+        print(f"{len(r['days'])} sessions, {sum(type(n) is not int for n in r['days'].values())} UNKNOWN")
+        return 0
     with open(a.calendar, encoding="utf-8") as f:
         off = set(json.load(f)["holidays"])
     d, days = date.fromisoformat(a.first), []

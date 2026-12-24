@@ -190,13 +190,26 @@ def orders(src: Source, day: str, version: str, delay: float | None, equity: flo
 HALTS: Halts | None = None
 
 
-def official(day: str, symbol: str) -> list[tuple[float, float]]:
-    """The official halts of that stock; raises when that day is UNKNOWN."""
+def halt_list() -> Halts:
     global HALTS
     if HALTS is None:
         with open(os.path.join(PREREG, "halts.json"), encoding="utf-8") as f:
             HALTS = Halts(json.load(f))
-    return HALTS.of(day, symbol)
+    return HALTS
+
+
+def official(day: str, symbol: str) -> list[tuple[float, float]]:
+    """The official halts of that stock; raises when that day is UNKNOWN."""
+    return halt_list().of(day, symbol)
+
+
+def halts_known(sessions: list[str], day: str, back: int = 20) -> None:
+    """Raises unless the halts of ``day`` and of the 20 sessions before it are known. A stock is
+    only chosen after 14 full sessions, so an older halt that never ended cannot reach us."""
+    i = sessions.index(day)
+    if i < back:
+        raise I.MissingData(f"{day}: fewer than {back} sessions before it")
+    halt_list().whole(sessions[i - back:i + 1])
 
 
 def tradable(k: I.Tape, halts) -> I.Tape:
@@ -257,6 +270,7 @@ def stretch(src: Source, days: list[str], versions: str, sample: list[float] | N
             held = 0.0
             rows = [{"day": d, "symbol": o.symbol, "sent": o.sent, "ordered": o.qty} for o in os_]
             if table is not None:
+                halts_known(src.days, d)
                 rows = [row(d, o, r) for o, r in zip(os_, play(src, d, os_, table.on(d)))]
                 held = sum(max(r["carried"], r["quiet"]["carried"]) for r in rows)      # the same orders under both
             if d in days:

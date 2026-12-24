@@ -3,6 +3,7 @@ import json
 import math
 import os
 import unittest
+from unittest import mock
 
 import numpy as np
 
@@ -48,7 +49,7 @@ class Feed(unittest.TestCase):
     def test_what_cannot_be_verified_is_unknown(self):
         """A list without halts is not a day without halts."""
         for bad in (feed(), "<html>", "", feed(item("A", "01/11/2024", "10:00:00")), feed(item("", "01/10/2024", "10:00:00")), feed(item("A", "01/10/2024", "")),
-                    feed("<item><title>x</title></item>"), OTHER, OSError("503"), feed(item("A", "01/10/2024", "10:05:00", "01/10/2024", "10:00:00")), '<!DOCTYPE x [<!ENTITY a "b">]><rss/>'):
+                    feed("<item><title>x</title></item>"), OTHER, OSError("503"), '<!DOCTYPE x [<!ENTITY a "b">]><rss/>'):
             r = build({DAYS[0]: OTHER, DAYS[1]: bad, DAYS[2]: OSError(), DAYS[3]: OSError()})
             h = H.Halts(r)
             self.assertEqual(h.of(DAYS[0], "A"), [])
@@ -56,6 +57,38 @@ class Feed(unittest.TestCase):
                 h.of(DAYS[1], "A")
         with self.assertRaises(H.UnknownDay):
             H.Halts({"days": {}, "halts": {}}).of("2024-01-10", "A")
+
+    def test_a_halt_without_an_end_goes_on_until_the_stock_trades(self):
+        day = lambda i, *more: feed(item("ZZZ", f"01/{9 + i:02d}/2024", "10:00:00", f"01/{9 + i:02d}/2024", "10:05:00"), *more)  # noqa: E731
+        r = build({DAYS[0]: day(0, item("CARA", "01/09/2024", "15:00:00", reason="D"), item("ODD", "01/09/2024", "11:00:00", "01/09/2024", "10:00:00")), DAYS[1]: day(1),
+                   DAYS[2]: day(2, item("CARA", "01/11/2024", "12:00:00", "01/11/2024", "12:05:00")), DAYS[3]: day(3)})
+        h = H.Halts(json.loads(json.dumps(r)))
+        self.assertEqual(h.of(DAYS[0], "CARA"), [(19800.0, math.inf)])
+        self.assertEqual(h.of(DAYS[1], "CARA"), [(H.START, H.START)])
+        self.assertEqual(h.of(DAYS[2], "CARA"), [(H.START, H.START), (9000.0, 9300.0)])
+        self.assertEqual(h.of(DAYS[3], "CARA"), [])             # its last halt ended
+        self.assertEqual((h.of(DAYS[0], "ODD"), h.of(DAYS[1], "ODD")), ([(5400.0, math.inf)], [(H.START, H.START)]))      # an end before the start is no end
+        quiet, late = np.array([]), np.array([700.0, 800.0])
+        self.assertEqual((H.until_it_trades(h.of(DAYS[1], "CARA"), quiet), H.until_it_trades(h.of(DAYS[1], "CARA"), late)), ([(H.START, math.inf)], [(H.START, 700.0)]))
+
+    def test_halts_from_before_the_period_and_across_parts(self):
+        """The first part ends with a halt over the border and one without an end."""
+        one = {"source": "s", "days": {DAYS[0]: 3}, "halts": {DAYS[0]: {"NEWS": [[23000.0, None, "T1"]], "CARA": [[19800.0, None, "D"]]}}}
+        two = {"source": "s", "days": {DAYS[1]: 1, DAYS[2]: "UnknownDay"}, "halts": {DAYS[1]: {"X": [[1.0, 2.0, "LUDP"]]}}}
+        again = {"source": "s", "days": {DAYS[2]: 2}, "halts": {DAYS[2]: {"Y": [[5.0, 9.0, "LUDP"]]}}}
+        h = H.Halts(H.join([one, two, again]))
+        self.assertEqual((h.of(DAYS[1], "NEWS"), h.of(DAYS[1], "CARA"), h.of(DAYS[1], "X"), h.of(DAYS[2], "Y")), ([(H.START, H.START)], [(H.START, H.START)], [(1.0, 2.0)], [(5.0, 9.0)]))
+        h.whole(DAYS[:3])
+        for bad in ([DAYS[0], DAYS[3]], ["2024-01-08", DAYS[0]]):
+            with self.assertRaises(H.UnknownDay):
+                h.whole(bad)
+        with mock.patch.object(R, "HALTS", H.Halts({"days": {f"d{i:02}": 5 for i in range(1, 30)}, "halts": {}})):
+            s = [f"d{i:02}" for i in range(30)]
+            R.halts_known(s, "d21")
+            with self.assertRaises(H.UnknownDay):
+                R.halts_known(s, "d20")                          # d00, twenty sessions before, was never read
+            with self.assertRaises(I.MissingData):
+                R.halts_known(s, "d05")
 
     def test_never_two_requests_within_a_minute(self):
         now, asked, saved = [0.0], [], []

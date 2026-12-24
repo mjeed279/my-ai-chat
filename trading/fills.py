@@ -250,10 +250,13 @@ def main(argv=None) -> int:
     rows = [r for r in every if _ts(r["submitted_at"]).astimezone(NY).date() == day]
     res = {"date": day.isoformat(), "symbol": sym, "summary": summarize(rows),
            "calibration": {"since": first.isoformat(), **calibrate(every)}, "orders": rows}
-    print(json.dumps(res["summary"], indent=1))
-    print("calibration since", first, json.dumps(res["calibration"], indent=1))
-    if public.on_github():                         # this log and its artifact are public: averages in bps, no order
-        rows, res = [], {k: v for k, v in res.items() if k != "orders"}
+    if public.on_github():                         # public log and artifact. The average of one fill, beside public prices, IS the fill: counts only
+        shown = {"date": res["date"], "orders": len(rows), "round_trips": res["calibration"]["round_trips"], "stage": res["calibration"]["stage"]}
+        rows, res = [], shown
+        print(json.dumps(shown, indent=1))
+    else:
+        print(json.dumps(res["summary"], indent=1))
+        print("calibration since", first, json.dumps(res["calibration"], indent=1))
     for r in rows:
         print(f"{r['kind']:<6} {r['side']:<4} {r['qty']:>6g} @ {r['price']:<9} mid {r.get('vs_mid_bps')} "
               f"touch {r.get('vs_touch_bps')} open {r.get('vs_bar_open_bps')} stop {r.get('vs_stop_bps')} "
@@ -266,4 +269,4 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(public.guard(main))

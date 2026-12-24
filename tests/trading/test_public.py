@@ -66,16 +66,17 @@ class Matching(unittest.TestCase):
         for x in secret:
             self.assertNotIn(x, text)
             self.assertNotIn(x, json.dumps(sent))
-        self.assertRegex(sent[0]["result"]["raw_sha256"], "^[0-9a-f]{64}$")
+        self.assertEqual(sorted(sent[0]["result"]["raw_hmac"]), ["executions", "logs", "orders"])
+        for x in ("+00:00", "s without a stop", "663", "f53e"):             # the forms that the full reasons use
+            self.assertNotIn(x, text + json.dumps(sent))
 
     def test_an_error_does_not_carry_the_account_into_the_log(self):
-        def broken(o, f, e):
+        def broken(*a):
             raise RuntimeError("SECRET-order 123.4567")
-        with self.assertRaises(RuntimeError):
-            broken(0, 0, 0)
         with mock.patch.object(M, "match", broken):
             code, sent, text, _ = self.run_()
         self.assertEqual((code, sent), (1, []))
+        self.assertIn("RuntimeError", text)
         self.assertNotIn("SECRET", text)
         self.assertNotIn("123.4567", text)
 
@@ -85,6 +86,11 @@ class Matching(unittest.TestCase):
         _, sent, text, _ = self.run_(argv=("--details",), env={k: v for k, v in ENV.items() if k != "GITHUB_ACTIONS"})
         self.assertIn("no exposure record of it", text)
         self.assertEqual(sent, [])
+
+    def test_a_day_that_can_never_be_matched_is_kept_as_such_once(self):
+        with mock.patch.object(M, "one_day", mock.Mock(side_effect=M.Never("3 logs cannot be read any more"))):
+            code, sent, text, _ = self.run_()
+        self.assertEqual((code, sent[0]["result"]["matched"], sent[0]["result"]["reasons"]), (1, False, ["logs_lost"]))
 
     def test_every_reason_has_a_code_without_a_number(self):
         """All the differences of ``test_matching``, found by running its cases again."""
@@ -104,14 +110,14 @@ class Matching(unittest.TestCase):
             self.assertNotIn("other", p["reasons"], r["reasons"])
             self.assertFalse(re.search(r"\d", "".join(p["reasons"])))
             self.assertEqual(bool(p["reasons"]), not r["matched"])
-            public.check("matching", {"result": {**p, "raw_sha256": "x"}})
+            public.check("matching", {"result": {**p, "raw_hmac": {"logs": "0" * 64}}})
 
     def test_the_configuration_is_that_of_the_version_that_traded(self):
         cfg = {"c1": {"symbol": "QQQ", "client_prefix": "a", "start_date": "2026-12-22"}, "c2": {"symbol": "SPY", "client_prefix": "a", "start_date": "2026-12-22"}}
         get = lambda url, token: json.dumps({"content": base64.b64encode(json.dumps(cfg[url[-2:]]).encode()).decode()}).encode()  # noqa: E731
         self.assertEqual(M.config_of("o/r", "t", ["c1"], get)["symbol"], "QQQ")
         for bad in ([], ["c1", "c2"]):
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(M.Never):
                 M.config_of("o/r", "t", bad, get)
 
     def test_a_repeated_order_record_is_noticed(self):
@@ -128,40 +134,108 @@ class Lines(unittest.TestCase):
         for e in r.events:
             p = public.event({"t": "2026-01-20T15:00:00Z", **e})
             self.assertFalse(set(p) & {"qty", "filled_qty", "fill_price", "stop", "pnl_total", "pnl_today", "peak", "notional", "order", "error", "note", "signal_close"}, p)
-            public.check("sessions", {"verdict": {"day": "d", "runs": []}, "logs": {"x": [p]}})
+            public.check("sessions", {"verdict": {"day": "2026-01-20", "runs": []}, "logs": {"x": [p]}})
 
     def test_text_that_is_not_our_own_word_is_not_shown(self):
-        e = public.event({"t": "x", "kind": "entries_blocked", "reason": "POST -> 403: equity 100234.55", "blocked": ["risk_halt", "7 shares"], "seconds": "12"})
-        self.assertEqual(e, {"t": "x", "kind": "entries_blocked", "reason": "not shown", "blocked": ["risk_halt", "not shown"]})
+        e = public.event({"t": "2026-01-20T15:00:00Z", "from": "7 @ 663.5", "kind": "entries_blocked", "reason": "POST -> 403: equity 100234.55", "blocked": ["risk_halt", "7 shares"], "seconds": "12"})
+        self.assertEqual(e, {"t": "2026-01-20T15:00:00Z", "from": "not shown", "kind": "entries_blocked", "reason": "not shown", "blocked": ["risk_halt", "not shown"]})
 
     def test_anything_not_on_the_list_is_refused_before_it_is_sent(self):
-        ok = {"day": "d", "matched": True, "reasons": [], "executions": 0, "positions": 0, "others": 0, "states": {}}
+        ok = {"day": "2026-12-24", "matched": True, "reasons": [], "executions": 0, "positions": 0, "others": 0, "states": {}}
         for folder, data in (("matching", {"result": ok, "orders": []}), ("matching", {"result": ok, "executions": []}), ("matching", {"result": {**ok, "others": ["someone"]}}),
                              ("matching", {"result": {**ok, "reasons": ["price 663.5"]}}), ("matching", {"result": {**ok, "pnl": 1}}), ("elsewhere", {}),
                              ("sessions", {"verdict": {}, "logs": {"a": [{"kind": "entry", "qty": 3}]}}), ("sessions", {"verdict": {"equity": 1}}),
+                             ("matching", {"result": {**ok, "executions": [{"price": 663.5}]}}), ("matching", {"result": {**ok, "positions": {"pnl": -1}}}),
+                             ("matching", {"result": {**ok, "states": {"filled": [{"price": 1}]}}}), ("matching", {"result": {**ok, "raw_hmac": {"logs": "7 shares"}}}),
+                             ("sessions", {"verdict": {"reasons": ["bought 7 at 663.5"]}}), ("sessions", {"verdict": {"entries_blocked": [{"qty": 7}]}}), ("sessions", {"verdict": {}, "logs_hmac": {"qty": 7}}),
+                             ("sessions", {"verdict": {}, "logs": {"a": [{"kind": "x", "from": "7 @ 663.5"}]}}), ("sessions", {"verdict": {"runs": [{"id": "7 shares", "workflow": "a", "title": "b"}]}}),
                              ("sessions", {"verdict": {}, "logs": {"a": [{"kind": "x", "reason": "7 at 663.5"}]}})):
             with self.subTest(folder=folder, data=data), mock.patch("urllib.request.urlopen") as sent:
-                with self.assertRaises(public.Private):
+                with self.assertRaises((public.Private, ValueError)):
                     S.keep("o/r", "t", "2026-12-24", data, folder)
                 sent.assert_not_called()
 
 
-class Fills(unittest.TestCase):
-    def test_the_audit_prints_and_saves_averages_only(self):
+MARKS = ("SECRET", "987654", "123.4567", "1234 equity")
+
+
+class Whole(unittest.TestCase):
+    """The four tools as the workflows start them, with a mark in every raw field: output, errors, artifact, branch."""
+
+    def start(self, module, argv, env=ENV, **patches):
         import os
         import tempfile
-        rows = [{"kind": "entry", "side": "buy", "qty": 987654.0, "price": 123.4567, "submitted_at": "2026-12-22T15:00:00Z", "client_order_id": "SECRET", "vs_mid_bps": 1.0}]
-        with tempfile.TemporaryDirectory() as d:
-            for github, shown in ((True, False), (False, True)):
-                out, path = io.StringIO(), os.path.join(d, "f.json")
-                env = dict(ENV) if github else {k: v for k, v in ENV.items() if k != "GITHUB_ACTIONS"}
-                with mock.patch.dict("os.environ", env, clear=True), mock.patch("trading.paper.AlpacaPaper.orders", lambda *a: []), mock.patch.object(fills, "fetch_bars", lambda *a, **k: {}), \
-                        mock.patch.object(fills, "audit", lambda *a: rows), contextlib.redirect_stdout(out):
-                    fills.main(["--date", "2026-12-22", "--out", path])
+        out, sent = io.StringIO(), []
+
+        def urlopen(q, timeout):
+            sent.append(base64.b64decode(json.loads(q.data)["content"]).decode())
+            r = mock.MagicMock()
+            r.__enter__.return_value.status = 201
+            return r
+        with tempfile.TemporaryDirectory() as d, contextlib.ExitStack() as st:
+            path = os.path.join(d, "out.json")
+            st.enter_context(mock.patch.dict("os.environ", env, clear=True))
+            st.enter_context(mock.patch("urllib.request.urlopen", urlopen))
+            for k, v in patches.items():
+                st.enter_context(mock.patch.object(module, k, v))
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                code = public.guard(lambda: module.main([x if x != "OUT" else path for x in argv]))
+            saved = ""
+            if os.path.exists(path):
                 with open(path) as f:
-                    text = out.getvalue() + f.read()
-                for x in ("987654", "123.4567", "SECRET"):
-                    self.assertEqual(x in text, shown, x)
+                    saved = f.read()
+        return code, out.getvalue() + saved + "".join(sent), sent
+
+    def clean(self, text):
+        for m in MARKS:
+            self.assertNotIn(m, text)
+
+    def test_session(self):
+        from trading import exposure
+        bad = exposure.report([{"id": "SECRET-ours", "client_order_id": "p-e-1", "side": "buy", "type": "market", "status": "filled", "qty": "987654", "filled_qty": "987654", "submitted_at": "2026-12-22T15:00:00Z",
+                                "filled_at": "2026-12-22T15:00:00Z", "legs": None}], "p", SPAN[1], (), {"SECRET-foreign": [(SPAN[0], 1)]})
+        self.assertIn("SECRET", bad["error"])
+        rows = [{"t": "2026-12-22T15:00:00Z", "kind": "exposure", "status": "unknown", "error": bad["error"]}, {"t": "2026-12-22T15:00:00Z", "kind": "entry", "order": "SECRET", "qty": 987654, "fill_price": 123.4567, "reason": "x 123.4567"},
+                {"t": "2026-12-22T15:00:00Z", "kind": "entries_blocked", "reason": "account 1234 equity"}, {"t": "2026-12-22T15:00:00Z", "kind": "book", "pnl_total": 123.4567, "peak": 987654}]
+        runs = [{"workflow": S.RUNNER, "id": 1, "title": "run", "conclusion": "success", "commit": "c" * 40, "events": rows, "problem": None}]
+        kw = {"AlpacaPaper": mock.Mock(), "waiting": lambda *a: ["2026-12-22"], "kept": lambda *a: {}, "hours": lambda *a: SPAN, "collect": lambda *a: runs}
+        code, text, sent = self.start(S, ["--keep"], **kw)
+        self.assertEqual((code, len(sent)), (0, 1), text)
+        self.assertIn("exposure unknown", text)
+        self.clean(text)
+        code, text, sent = self.start(S, ["--keep"], **{**kw, "hours": mock.Mock(side_effect=RuntimeError("account 1234 equity 123.4567"))})
+        self.assertEqual((code, sent), (1, []))
+        self.clean(text)
+
+    def test_fills(self):
+        rows = [{"kind": "entry", "side": "buy", "qty": 987654.0, "price": 123.4567, "submitted_at": "2026-12-22T15:00:00Z", "client_order_id": "SECRET", "vs_mid_bps": 1.23, "vs_bar_open_bps": -1.64}]
+        kw = {"fetch_bars": lambda *a, **k: {}, "audit": lambda *a: rows}
+        argv = ["--date", "2026-12-22", "--out", "OUT"]
+        with mock.patch("trading.paper.AlpacaPaper.orders", lambda *a: []):
+            code, text, _ = self.start(fills, argv, **kw)
+            self.assertEqual(code, 0)
+            self.clean(text)
+            self.assertNotIn("bps", text)                       # the average of one fill beside public prices is the fill
+            _, text, _ = self.start(fills, argv, env={k: v for k, v in ENV.items() if k != "GITHUB_ACTIONS"}, **kw)
+            self.assertIn("123.4567", text)                     # the owner sees all of it
+        with mock.patch("trading.paper.AlpacaPaper.orders", mock.Mock(side_effect=RuntimeError("GET -> 403: account 1234 equity 123.4567"))):
+            code, text, _ = self.start(fills, argv, **kw)
+            self.assertEqual(code, 1)
+            self.clean(text)
+
+    def test_shadow(self):
+        from trading import shadow
+        broker = mock.Mock()
+        broker.clock.return_value = {"is_open": False, "timestamp": "2026-12-23T18:00:00-05:00"}
+        broker._call.return_value = [{"date": "2026-12-22", "close": "16:00"}]
+        broker.orders.return_value = [{"client_order_id": "myai-noise-e-SECRET"}]
+        with mock.patch("trading.paper.AlpacaPaper", lambda *a, **k: broker):
+            for orders in (broker.orders.return_value, []):
+                broker.orders.return_value = orders
+                _, text, _ = self.start(shadow, ["--out", "OUT"], fetch_bars=lambda *a, **k: {})
+                self.clean(text)
+                self.assertNotIn("paper_comparison", text)
+                self.assertNotIn("paper runner's orders", text)
 
 
 if __name__ == "__main__":

@@ -9,8 +9,9 @@ A session counts only when all of this is true:
   - every trade of the day has its own exposure record, and all are within the limit.
 Anything unknown does not count. Nothing here trades, blocks an entry or touches an order.
 
-The verdict and the raw logs are written to the branch ``paper-sessions``, one file a day, because
-GitHub deletes the logs after 90 days. An existing day is never replaced.
+The verdict is written to the branch ``paper-sessions``, one file a day, with the logs' kinds and times:
+GitHub deletes the logs after 90 days. The branch is public, so no amount, price or order id goes there
+(``public.py``). An existing day is never replaced.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ import urllib.request
 import zipfile
 from datetime import date, datetime, timedelta, timezone
 
-from . import closer, run_journal
+from . import closer, public, run_journal
 from .paper import NY, AlpacaPaper
 
 GAP = timedelta(seconds=60)
@@ -76,6 +77,10 @@ def judge(day: str, hours: tuple[datetime, datetime] | None, runs: list[dict]) -
         return {**out, "eligible": False, "no_session": True, "reasons": ["the exchange was closed"]}
     opened, close = hours
     why, mine, his = [], [r for r in runs if r["workflow"] == RUNNER], [r for r in runs if r["workflow"] == CLOSER]
+    # A run that waited until the session was over changed nothing: only those that marked their log inside it count.
+    traded = {r["commit"] for r in runs if any(e.get("kind") in ("alive", "closer_seen") and opened <= at(e["t"]) < close - FLAT for e in r["events"] or [])}
+    if len(traded) > 1:
+        why.append(f"{len(traded)} versions of the code ran in one session")
     for r in runs:
         name = f"{r['workflow']} {r['id']}"
         if r.get("problem"):
@@ -174,7 +179,9 @@ def kept(repo: str, token: str, folder: str, get=run_journal._get) -> dict[str, 
 
 
 def keep(repo: str, token: str, day: str, data: dict, folder: str = "sessions") -> str:
-    """Creates the day's file. GitHub refuses to replace one when its hash is not given."""
+    """Creates the day's file. GitHub refuses to replace one when its hash is not given. Anybody can
+    read the branch: anything that is not on the list of ``public.py`` raises before it is sent."""
+    public.check(folder, data)
     q = urllib.request.Request(f"{run_journal.API}/repos/{repo}/contents/{folder}/{day}.json", method="PUT", headers={
         "Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
         data=json.dumps({"message": f"{folder}: {day}", "branch": BRANCH, "content": base64.b64encode(json.dumps(data, indent=1).encode()).decode()}).encode())
@@ -218,7 +225,8 @@ def main(argv=None) -> int:
         v = judge(day, h, runs)
         print(json.dumps(v, indent=1))
         if a.keep and not v["no_session"]:
-            said = keep(repo, token, day, {"verdict": v, "logs": {f"{r['workflow']}:{r['id']}": r["events"] for r in runs}})
+            said = keep(repo, token, day, {"verdict": v, "logs": {f"{r['workflow']}:{r['id']}": [public.event(e) for e in r["events"] or []] for r in runs},
+                                          "logs_sha256": public.digest([r["events"] for r in runs])})
             print(said)
             code |= said not in ("kept", "already kept, not replaced")
     return code

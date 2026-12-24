@@ -13,21 +13,25 @@ every single execution of that day and checks:
 Other clients' orders in the account are listed apart. If one of them closed shares of ours, the
 session fails.
 
-The kept session is never changed. The result is a second file, ``matching/<day>.json``, with the
-broker's rows it was made from. ``counted`` is the only place that joins the two: a session counts
+The kept session is never changed. The result is a second file, ``matching/<day>.json``. That branch and
+the job's log are public, so only codes, counts and one SHA-256 of the raw rows leave the job
+(``public.py``); ``--details`` prints the reasons in full on the owner's own machine and is refused on
+GitHub. The logs come from the runs themselves, the symbol and the prefix from the configuration of the
+commit that traded, not from today's. A day that does not match is a red job. ``counted`` is the only place that joins the two: a session counts
 when its verdict is eligible AND its matching passed. No matching yet means it does not count.
 """
 
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import math
 import os
 import urllib.parse
 from datetime import date, datetime, timedelta, timezone
 
-from . import exposure
+from . import exposure, public, run_journal
 from .paper import EPS, NY, AlpacaPaper, _http, build_book, to_local
 
 ORDER = ("id", "client_order_id", "created_at", "submitted_at", "filled_at", "canceled_at", "expired_at", "failed_at", "replaced_at", "replaced_by", "replaces", "updated_at",
@@ -64,6 +68,8 @@ def match(day: str, prefix: str, symbol: str, orders: list[dict], fills: list[di
     for o in orders:
         mine = str(o.get("client_order_id", "")).startswith(prefix + "-")
         for x in (o, *(o.get("legs") or [])):
+            if x["id"] in flat:
+                why.append(f"order {x['id']}: listed twice")
             flat[x["id"]] = x
             if mine or str(x.get("client_order_id", "")).startswith(prefix + "-"):
                 ours.add(x["id"])
@@ -208,34 +214,70 @@ def activities(broker: AlpacaPaper, day: str) -> list[dict]:
     raise RuntimeError("too many executions")
 
 
+def config_of(repo: str, token: str, commits: list[str], get=run_journal._get) -> dict:
+    """``trading/paper.json`` as it was in the version that traded. Two versions must agree on what is matched."""
+    found = []
+    for c in commits:
+        blob = json.loads(get(f"{run_journal.API}/repos/{repo}/contents/trading/paper.json?ref={c}", token))
+        found.append({k: json.loads(base64.b64decode(blob["content"]))[k] for k in ("symbol", "client_prefix", "start_date")})
+    if not found or any(x != found[0] for x in found):
+        raise RuntimeError(f"config: {len(found)} versions that do not agree")
+    return found[0]
+
+
+def one_day(broker: AlpacaPaper, repo: str, token: str, day: str, verdict: dict, get=run_journal._get) -> tuple[dict, dict]:
+    """(result in full, the raw rows it was made from). Neither may be printed on GitHub."""
+    from .session import collect, hours
+    cfg = config_of(repo, token, verdict["commits"], get)
+    span = hours(broker, day)
+    if span is None:
+        raise RuntimeError("a kept session on a day without one")
+    runs = collect(repo, token, day, span, get)
+    lost = [r["id"] for r in runs if r["problem"]]
+    if lost:
+        raise RuntimeError(f"{len(lost)} logs cannot be read any more")
+    orders = [slim(o) for o in broker.orders(cfg["symbol"], f"{cfg['start_date']}T00:00:00Z")]
+    fills = [f for f in activities(broker, day) if f["symbol"] == cfg["symbol"]]
+    logs = [e for r in runs for e in r["events"] or []]
+    r = match(day, cfg["client_prefix"], cfg["symbol"], orders, fills, logs)
+    its = {f["order_id"] for f in fills}
+    rows = [o for o in orders if o["id"] in its or any(x["id"] in its for x in o["legs"]) or str(o["created_at"])[:10] == day]
+    return {**r, "config_commit": verdict["commits"][0]}, {"orders": rows, "executions": fills, "logs": logs}
+
+
 def main(argv=None) -> int:
     from .fills import read_only
     from .session import kept, keep
     ap = argparse.ArgumentParser()
     ap.add_argument("--day", default="", help="one session; empty = every kept session that has no matching yet")
     ap.add_argument("--keep", action="store_true")
+    ap.add_argument("--details", action="store_true", help="the reasons in full; never on GitHub, whose logs are public")
     a = ap.parse_args(argv)
-    with open(os.path.join(os.path.dirname(__file__), "paper.json"), encoding="utf-8") as f:
-        cfg = json.load(f)
+    if a.details and public.on_github():
+        raise SystemExit("--details is refused here: this log is public")
     broker = AlpacaPaper(os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", ""), http=read_only(_http))
     repo, token = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"]
-    sessions, done = kept(repo, token, "sessions"), kept(repo, token, "matching")
-    days, code = [a.day] if a.day else sorted(set(sessions) - set(done)), 0
-    orders = [slim(o) for o in broker.orders(cfg["symbol"], f"{cfg['start_date']}T00:00:00Z")] if days else []
-    for day in days:
-        fills = activities(broker, day)
-        r = match(day, cfg["client_prefix"], cfg["symbol"], orders, fills, [e for rows in sessions[day]["logs"].values() for e in rows or []])
-        done[day] = {"result": r}
-        print(json.dumps(r, indent=1))
+    sessions, done, code = kept(repo, token, "sessions"), kept(repo, token, "matching"), 0
+    for day in [a.day] if a.day else sorted(set(sessions) - set(done)):
+        try:
+            r, raw = one_day(broker, repo, token, day, sessions[day]["verdict"])
+        except Exception as e:                       # one day does not hold up the others; the text may hold account data
+            print(f"{day}: not matched yet: {type(e).__name__}" + (f": {e}" if a.details else ""))
+            code = 1
+            continue
+        if a.details:
+            print(json.dumps(r, indent=1))
+        data = public.check("matching", {"result": public.result(r, raw)})
+        done[day] = data
+        print(json.dumps(data["result"], indent=1))
+        code |= not r["matched"]
         if a.keep:
-            its = {f["order_id"] for f in fills}
-            rows = [o for o in orders if o["id"] in its or any(x["id"] in its for x in o["legs"]) or str(o["created_at"])[:10] == day]
-            said = keep(repo, token, day, {"result": r, "orders": rows, "executions": fills}, "matching")
+            said = keep(repo, token, day, data, "matching")
             print(said)
             code |= said not in ("kept", "already kept, not replaced")
     c = counted({d: s["verdict"] for d, s in sessions.items()}, {d: m["result"] for d, m in done.items()})
     print(json.dumps(c, indent=1))
-    return code
+    return int(code)
 
 
 if __name__ == "__main__":

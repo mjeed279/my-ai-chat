@@ -84,6 +84,14 @@ class Verdict(unittest.TestCase):
         self.assertIs(S.judge(DAY, (OPEN, CLOSE), [])["eligible"], False)
         self.assertEqual({k: S.judge(DAY, None, [])[k] for k in ("eligible", "no_session")}, {"eligible": False, "no_session": True})
 
+    def test_two_versions_in_one_session_do_not_count_and_one_that_only_waited_does_not_matter(self):
+        rows = day()
+        late = {**rows[0], "id": 9, "commit": "d" * 40, "events": [ev(CLOSE + timedelta(minutes=2), "alive"), ev(CLOSE + timedelta(minutes=2), "session_end", trades_today=1)]}
+        self.assertTrue(S.judge(DAY, (OPEN, CLOSE), [*rows, late])["eligible"])
+        rows[1]["commit"] = "d" * 40
+        r = S.judge(DAY, (OPEN, CLOSE), rows)
+        self.assertEqual((r["eligible"], r["reasons"]), (False, ["2 versions of the code ran in one session"]))
+
     def test_sixty_seconds_is_the_limit(self):
         log = lambda s: [[ev(OPEN, "alive"), ev(OPEN + timedelta(seconds=s), "alive")]]  # noqa: E731
         self.assertEqual(S.silences(log(60), OPEN, OPEN + timedelta(seconds=60)), [])
@@ -176,7 +184,7 @@ class Collect(unittest.TestCase):
             return mock.patch("urllib.request.urlopen", f)
         for code, body, want in ((422, b'"sha" wasn\'t supplied', "already kept, not replaced"), (422, b"other", "refused (422)"), (404, b"", "refused (404)")):
             with answer(code, body):
-                self.assertEqual(S.keep("o/r", "t", DAY, {}), want)
+                self.assertEqual(S.keep("o/r", "t", DAY, {"verdict": {}}), want)
         self.assertTrue(all("sha" not in x and x["branch"] == "paper-sessions" for x in sent))
 
     def test_a_job_that_starts_after_midnight_loses_no_day(self):

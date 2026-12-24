@@ -153,6 +153,7 @@ RESTORE_S = 20.0                          # a position bare for longer is closed
 #                                           a stop placed while somebody else sells would turn the position round
 DOUBT = 0.03                              # the broker's price of the position this far from a fresh bar: one of them is wrong
 PULSE_S = 480.0                           # a heartbeat comes every three minutes; two may be lost
+JUMP_WAIT = timedelta(minutes=5)           # after a confirmed jump of the price: exits only
 RISK_SLACK = 1.1                          # what the real fill may risk, as a multiple of what the size was computed for
 PART_WAIT_S = 1.5                         # a part of an order is without a stop until the rest has filled: an exit's (Alpaca cancels
 #                                           the whole stop at the target's first partial fill) and an entry's (its stop sleeps until then)
@@ -1584,6 +1585,9 @@ class Runner:
             return
         if self.entries_blocked:
             self.log("reject", reason=self.entries_blocked, signal=sig.reason)
+            return
+        if self.filter.jumped is not None and bar.ts - self.filter.jumped < JUMP_WAIT:
+            self.log("reject", reason="price_jumped", signal=sig.reason, note="two bars confirm a jump; more must follow before it is traded")
             return
         slow = self.broker.slow() if hasattr(self.broker, "slow") else None
         if slow:

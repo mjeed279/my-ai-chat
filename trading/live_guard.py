@@ -72,6 +72,7 @@ class BarFilter:
     close: time = time(16, 0)
     last: Bar | None = None               # newest bar passed on
     held: Bar | None = None
+    jumped: datetime | None = None        # the last confirmed jump: two bad bars in a row can confirm each other
     dropped: list = field(default_factory=list)      # (bar time, reason)
 
     def why_impossible(self, b: Bar, now: datetime) -> str | None:
@@ -108,7 +109,7 @@ class BarFilter:
             held, self.held = self.held, None
             moved, still = held.close / self.last.close - 1, b.close / self.last.close - 1
             if abs(b.close / held.close - 1) <= self.confirm or (moved * still > 0 and abs(still) > self.limit(held)):
-                self.last = b
+                self.last, self.jumped = b, b.ts
                 return [held, b]
             self.dropped.append((held.ts, "unconfirmed_extreme"))
         if self.extreme(b):

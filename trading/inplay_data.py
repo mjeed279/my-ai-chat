@@ -24,6 +24,7 @@ from . import inplay as I
 from . import scanner_data as SD
 from .alpaca_data import NY
 from .flow import Client, market_busy
+from .gate import write_json
 
 IEX_FROM = "2020-07-27"
 SHARES_FROM = "2025-11-03"
@@ -192,8 +193,7 @@ def main(argv=None) -> int:
     key, secret = os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", "")
     broker = AlpacaPaper(key, secret, http=read_only(_http))
     r = probe(Client(key, secret), lambda p: broker._call("GET", p), a.days.split(","), a.stocks)
-    with open(a.out, "w", encoding="utf-8") as f:
-        json.dump(r, f, indent=1)
+    write_json(a.out, r, indent=1)
     print(summary(r))
     return 0
 

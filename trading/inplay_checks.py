@@ -21,6 +21,7 @@ from . import inplay as I
 from . import inplay_run as R
 from . import scanner_data as SD
 from .flow import Client, market_busy
+from .gate import write_json
 
 FILE = "https://cdn.finra.org/equity/regsho/daily/CNMSshvol{}.txt"
 LEAST, ALL_DAYS, WORST_DAY = 250_000, .99, .97
@@ -130,8 +131,7 @@ def main(argv=None) -> int:
     get, client = (lambda p: broker._call("GET", p)), Client(key, secret)
     r = coverage(client, get, a.first, a.last) if a.cmd == "coverage" else quote_age(client, get, a.sessions)
     r["requests"] = client.requests
-    with open(a.out, "w", encoding="utf-8") as f:
-        json.dump(r, f, separators=(",", ":"), default=float)
+    write_json(a.out, r, separators=(",", ":"))
     print(json.dumps({k: (v[:40] if isinstance(v, list) else v) for k, v in r.items() if k not in ("rows", "days")}, indent=1, default=float))
     return 0
 

@@ -111,6 +111,11 @@ class Feed(unittest.TestCase):
 
 
 class Engine(unittest.TestCase):
+    def setUp(self):                                            # invented prices; ``R.both`` asks for the lock
+        p = mock.patch.object(R, "locked", lambda *a: {})
+        p.start()
+        self.addCleanup(p.stop)
+
     def run_(self, halts, resume_trades_at=400.0):
         """Quotes on every second; trades stop at 400 s and come back later."""
         q = np.arange(0.0, 23400.0)

@@ -69,11 +69,11 @@
     "stop": "first fill price - 10% of ATR. Each partial fill has its own stop, working 2 s after that fill; the sale starts 1 s after the trigger for the shares whose stop exists, at the displayed bid with the same 10% rule and no price limit",
     "end": "otherwise from 5 minutes before the close",
     "first_two_seconds": "no stop exists; the worst paper loss of all unprotected shares together is recorded per trade and reported as p95, p99 and maximum in multiples of planned risk; a halt inside the window prolongs it to the first quote after it",
-    "halts": "a silence of 290 s or more in valid trades counts as a halt. simulate() infers it from the tape every time; an official list is added, never used instead. No fill inside it, quotes from before it are dead, the first quote after it is used. The silence from the bell to the first trade counts too: a stock that opens late was not tradable before. The tape cannot tell a halt from a quiet open market, so every order is computed twice, once with each reading. Every test uses the larger p-value of the two and every gate of trading/evidence.py must pass under both. Neither may be chosen later",
+    "halts": "a silence of 290 s or more in valid trades counts as a halt. simulate() infers it from the tape every time; an official list is added, never used instead. No fill inside it, quotes from before it are dead, the first quote after it is used. The silence from the bell to the first trade counts too: a stock that opens late was not tradable before. The tape cannot tell a halt from a quiet open market, so every order is computed twice, once with each reading. Every test uses the larger p-value of the two and every gate of trading/evidence.py must pass under both. Neither may be chosen later. Each reading names its assumption and the place of every trade in the one list of orders; two readings equal to the last fill prove nothing",
     "losses": "never clipped at the planned risk",
     "forced_overnight": {
       "rule": "no position is meant to cross sessions. Only a halt or an empty book up to the close can force it",
-      "price": "the bids displayed after the next session's open, from 1 s on, with the same 10%-of-size and quote-age rules; the whole loss belongs to the session of the entry. A stock that no longer trades is written off at zero, and must be declared so. The next session is read under the ticker the company then had, with that day's official halts and closing time",
+      "price": "the bids displayed after the next session's open, from 1 s on, with the same 10%-of-size and quote-age rules; the whole loss belongs to the session of the entry. A stock that no longer trades is written off at zero, and must be declared so. The next session is read under the ticker the company then had, with that day's official halts and closing time, and after a split in the shares we hold. A next price more than 3 times or less than a third of the last one, with no known split, stops the run",
       "capital": "the carried value is subtracted from the next session's equity",
       "training_border": "a forced trade of the last training session is dropped from training, because its exit lies in the judged period",
       "reported": "number, value and result of forced trades"
@@ -165,7 +165,7 @@
     "family": "16 tests in ONE family: 2 strategy verdicts (B, C) + 14 ranking tests (7 predictors x 2 versions)",
     "why_16": "otherwise the strategy and the rankings would each get their own 5%",
     "p_values": "stationary bootstrap of sessions, mean block 10, 10,000 draws, seed 20261222; for a ranking test the larger p of its two parts",
-    "register": "every trial goes to trading/trials.json, failures included",
+    "register": "every trial goes to trading/trials.json, failures included. The entry of this study (id stocks-in-play, 16 trials) is written before the lock, and the file is locked with it",
     "nothing_else": "no confirmatory test outside these 16; everything else is labelled description"
   },
   "strategy_pass_all": [
@@ -274,6 +274,7 @@
     "trades_total": 500,
     "trades_per_candidate": 200,
     "sessions": 90,
+    "starts": "on the day named paper_from in trading/evidence.py, set before the lock and later than the approval; every session from then on, signed by the independent evaluator",
     "meaning": "a minimum, not evidence of profitability",
     "agreed_by": "ChatGPT and Claude; the owner's own confirmation is recorded separately"
   },

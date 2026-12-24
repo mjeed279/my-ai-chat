@@ -24,6 +24,7 @@ from multiprocessing import Pool
 import numpy as np
 
 from . import inplay as I
+from .gate import write_json
 
 FEES = I.Fees([("2000-01-01", 27.8)], [("2000-01-01", 0.000166)], "2099-12-31")
 DAY = "2026-01-05"
@@ -168,8 +169,7 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     out = {"note": "Invented prices only. It tests the machine, not the market.", "null": study("null", a.worlds), "skill": study("skill", a.skill_worlds, first=10_000)}
     out["grid"] = [study("null", a.grid_worlds, share=s, react=r, first=20_000) for s in (.05, .10, .25, .50) for r in (.25, 1, 5, 10)]
-    with open(a.out, "w", encoding="utf-8") as f:
-        json.dump(out, f, indent=1)
+    write_json(a.out, out, indent=1)
     print(json.dumps({k: out[k] for k in ("null", "skill")}, indent=1))
     return 0
 

@@ -52,7 +52,7 @@ FROZEN = ("trading/inplay.py", "trading/inplay_data.py", "trading/inplay_run.py"
           "trading/prereg/unnamed.json", "trading/prereg/halts.json", "trading/halts.py", "trading/gate.py", "trading/evidence.py", "trading/confirm.py", "trading/metrics.py", "trading/research.py",
           "trading/sizing.py", "trading/prereg/nyse-2016-2026.json", "trading/__init__.py", "trading/strategies/__init__.py", "trading/strategies/noise.py", "trading/backtest.py", "trading/costs.py", "trading/data.py",
           "trading/fills.py", "trading/models.py", "trading/paper.py", "trading/risk.py", "trading/strategy.py", "trading/prereg/stocks-in-play.env.json", ".github/workflows/batch2.yml",
-          "trading/atomic.py", "trading/exposure.py", "trading/hours.py", "trading/live_guard.py", "trading/public.py", "trading/pulse.py", "trading/run_journal.py", "trading/sealed.py")
+          "trading/atomic.py", "trading/exposure.py", "trading/hours.py", "trading/live_guard.py", "trading/public.py", "trading/pulse.py", "trading/run_journal.py", "trading/sealed.py", "trading/trials.json")
 EQUITY = 100_000.0
 SENT_B = I.WINDOW + 5.0            # IEX bars of 21 stocks had arrived 3.0 s after the window on 2026-12-22
 BAR_B = 3.0
@@ -61,6 +61,8 @@ JUDGE = ("2024-01-02", "2026-12-21")
 MIN_DELAY_SESSIONS = 5
 ATR_RANGES = 14                    # a true range needs the close before it: 14 of them need 15 daily bars
 BACK = ATR_RANGES + 1
+MAX_JUMP = 3.0                     # overnight, after known splits: beyond it nobody can tell a split from a price
+TESTS = 16                         # what this study adds to trading/trials.json, whatever its result
 MAX_UNKNOWN = 0.02                 # of a session's eligible stocks (missing_data_policy of the registration)
 WORKERS = 8
 
@@ -95,9 +97,24 @@ def locked(root: str = ROOT) -> dict:
         want, here = json.load(f), environment()
     if want != here:
         raise NotLocked(f"not the locked packages: {sorted(p for p in {*want, *here} if want.get(p) != here.get(p))[:10]}")
-    body = reviewed(k, "stocks-in-play")
+    with open(os.path.join(root, "trading", "trials.json"), encoding="utf-8") as f:
+        n = sum(int(e["configs"]) * len(e["symbols"]) for e in json.load(f)["trials"] if e.get("id") == "stocks-in-play")
+    if n < TESTS:
+        raise NotLocked(f"not locked: trading/trials.json counts {n} trials of stocks-in-play, not {TESTS}")
+    body, _ = reviewed(k, "stocks-in-play")
     return {**k, "names": {"lock_sha256": hashlib.sha256(raw).hexdigest(), "code_sha256": digest_of(k["sha256"]),
                            "approval": {"comment": k["review"]["comment"], "sha256": hashlib.sha256(body.encode()).hexdigest()}}}
+
+
+_OPEN = None
+
+
+def permitted() -> None:
+    """``locked()``, asked once by a process: for what is called for every order."""
+    global _OPEN
+    if _OPEN is not locked:
+        locked()
+        _OPEN = locked
 
 
 def fees(path: str = os.path.join(PREREG, "fees.json")) -> I.Fees:
@@ -241,7 +258,8 @@ class Source:
 
     def next_day(self, day: str, s: str) -> tuple[I.Tape, str, str] | None:
         """(tape, session, ticker) of the same company the next session, or None: never a guess that it is
-        worthless, and never the tape of another company that took over the ticker."""
+        worthless, and never the tape of another company that took over the ticker. The tape is in shares of
+        ``day``, the ones we hold: after a 1:10 reverse split a price of 500 is 50 for each of them."""
         i = self.days.index(day)
         if i + 1 >= len(self.days):
             return None
@@ -250,7 +268,14 @@ class Source:
         if new is None and any(day < d <= n for d in self.who.ended.get(s, ())):
             return None
         k = self.tape(n, new or s, 0, self.close[n])
-        return (k, n, new or s) if len(k.t) and len(k.qt) else None
+        if not len(k.t) or not len(k.qt):
+            return None
+        f = self.who.shares({s, new or s}, n, day)              # shares of that session for one of ours
+        if not (math.isfinite(f) and f > 0):
+            raise I.MissingData(f"{n} {s}: a split of {f!r}")
+        if f != 1:
+            k = I.Tape(k.t, k.p * f, k.s / f, k.qt, k.bid * f, k.ask * f, k.bs / f, k.as_ / f, k.seen, k.qseen)
+        return k, n, new or s
 
 
 def orders(src: Source, day: str, version: str, delay: float | None, equity: float) -> tuple[list[I.Order], list[dict], dict]:
@@ -310,12 +335,14 @@ def tradable(k: I.Tape, halts) -> I.Tape:
 def both(o: I.Order, k: I.Tape, fee, close: float, nxt=None, halts=(), next_close: float = I.CLOSE) -> tuple[I.Result, I.Result]:
     """The order twice: a long silence of the tape is a halt, and it is a quiet open market. The
     tape cannot tell them apart, so the registration must hold under both. An official halt is one in both."""
+    permitted()
     halts = until_it_trades(halts, k.t)
     return tuple(I.simulate(o, k, fee, halts, close=close, next_day=nxt, infer=halt, next_close=next_close) for halt in (True, False))
 
 
 def play(src: Source, day: str, os_: list[I.Order], fee) -> list[tuple[I.Result, I.Result, str]]:
     """The two results of each order, and the session after it."""
+    permitted()
     after = next((d for d in src.days if d > day), "")
 
     def one(o):
@@ -328,6 +355,9 @@ def play(src: Source, day: str, os_: list[I.Order], fee) -> list[tuple[I.Result,
         nxt = src.next_day(day, o.symbol)
         if nxt is None:
             raise I.MissingData(f"{day} {o.symbol}: held overnight and no trade the next session: decide by hand whether it was worthless, and register it")
+        jump = float(nxt[0].p[0] / k.p[-1])
+        if not 1 / MAX_JUMP < jump < MAX_JUMP:                   # a split the source did not report would be a profit out of nothing
+            raise I.MissingData(f"{day} {o.symbol}: held overnight and the next price is {jump:.2f} times the last: decide by hand whether it was a split, and register it")
         tape, then, name = nxt                                  # its own session: name, halts and closing time of that day
         return *both(o, k, fee, close, tradable(tape, official(then, name)), official(day, o.symbol), src.close[then]), then
     return src.fan(os_, one)
@@ -484,11 +514,11 @@ def judge(data: dict, calendar: list[str], sources: dict[str, str] | None = None
     {part: the fingerprint of what it read}."""
     names = locked()["names"]
     ready(data, calendar, sources)
-    names = {**names, "data_sha256": digest_of(sources)}
-    claim("stocks-in-play")
+    names = {**names, "data_sha256": digest_of(sources), "commit": claim("stocks-in-play")}
     days = [d for d in calendar if JUDGE[0] <= d <= JUDGE[1]]
     num, W, p, info = {d: i for i, d in enumerate(days)}, I.draws(len(days), draws), {}, {}
-    records = {}
+    records, sent = {}, {v: [r for r in rows if r["day"] in num] for v, rows in data.items()}
+    place = {v: {(r["day"], r["symbol"]): i for i, r in enumerate(rows)} for v, rows in sent.items()}
     for v, name, done in readings(data):
         tag = f":{name}" if name else ""
         tr, te = split(v, done, calendar)
@@ -507,11 +537,11 @@ def judge(data: dict, calendar: list[str], sources: dict[str, str] | None = None
         info[v + tag] = {"trained_on": len(tr), "trades": len(te), "net_bps_of_value": float(usd.sum() / value * 1e4), "without": I.without(np.array(days), [r["symbol"] for r in te], daily * EQUITY, usd)}
         m = ratios([float(a) for a in daily], [r["pnl"] for r in te])
         rec = {"id": f"stocks-in-play:{v}", "developer": "claude", "equity_basis": "constant", **names, "main": {k: m[k] for k in CLAIMS}, "daily_returns": {"values": {d: float(a) for d, a in zip(days, daily)}},
-               "trades": [as_trade(r) for r in te],
+               "assumption": name or "halt", "order_of": [place[v][r["day"], r["symbol"]] for r in te], "trades": [as_trade(r) for r in te],
                "fills": [{k: r[k] for k in ("entry", "exit", "entry_from", "exit_from")} for r in te],
                "stressed_costs_x2": {"mean_daily_bps": float(doubled.mean() * 1e4)}}
         if name is None:
-            records[v] = rec
+            records[v] = {**rec, "orders": [[f"{r['day']} {r['symbol']}", r["day"], r["ordered"], r["limit"]] for r in sent[v]]}
         else:
             records[v]["variants"] = {name: rec}
     return {"tests": I.holm(p), "info": info, "records": records, "sources": sources}
@@ -526,15 +556,15 @@ def main(argv=None) -> int:
     ap.add_argument("--parts", nargs="*", default=[])
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
-    if a.cmd == "env":
-        write_json(a.out, environment(), indent=1, sort_keys=True)
-        return 0
-    if a.cmd != "dry":
+    if a.cmd not in ("dry", "env"):
         locked()                                                # before anything is read
     if os.path.exists(a.out):                                   # an earlier part, a registered file: nothing is written over
         raise SystemExit(f"{a.out} exists already: name another file")
     if not os.path.isdir(os.path.dirname(os.path.abspath(a.out))):
         raise SystemExit(f"no folder for {a.out}")              # found out now, not after the only judgement
+    if a.cmd == "env":
+        write_json(a.out, environment(), indent=1, sort_keys=True)
+        return 0
     with open(os.path.join(PREREG, "nyse-2016-2026.json"), encoding="utf-8") as f:
         off = set(json.load(f)["holidays"])
     d0, calendar = date(2016, 1, 4), []

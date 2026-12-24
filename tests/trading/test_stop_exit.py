@@ -1,0 +1,315 @@
+"""``exit_mode: stop``: the exit is the position's own stop, moved. Isolated: no configuration can switch it on."""
+import json
+import os
+import tempfile
+import unittest
+from dataclasses import replace
+from datetime import datetime, timedelta
+from unittest import mock
+
+from tests.trading.stop_fake import LIVE, StopAlpaca, StopWire, moving, own
+from tests.trading.test_network_faults import FAULTS, Killed, boom, tape
+from tests.trading.test_paper import CFG, TODAY, FakeAlpaca, calls, hold, kinds, utc
+from trading import closer, exposure
+from trading import paper as P
+
+BIG = 1e9
+
+
+def measured(r):
+    """From the broker's own records, with the replaced orders asked for by id."""
+    b = r.broker
+    rows = b.with_replaced(b.orders("QQQ", "2026-01-20T00:00:00Z"))
+    ex = {i: [(t.replace(tzinfo=exposure.NY), q) for t, q, _ in v] for i, v in b.executions("QQQ", "2026-01-20T00:00:00Z").items()}
+    return exposure.report(rows, "t", r.now(), (), ex)
+
+
+class Moving(unittest.TestCase):
+    def clean(self, r, b, wire, covered=True):
+        self.assertIsNone(b.position("QQQ"))
+        self.assertGreaterEqual(min(q for _, q in wire.signs), 0)
+        self.assertEqual([o["client_order_id"] for o in b._all() if o["status"] in LIVE and o["client_order_id"] != "someone-else-limit"], [])
+        r.broker.http = StopWire(b)
+        rep = measured(r)
+        if covered:
+            self.assertEqual((rep["status"], rep["worst_no_stop_s"]), ("ok", 0.0))
+        sold = sum(own(o) for o in b._all() if o["side"] == "sell")
+        self.assertEqual(sold, sum(c[2] for c in calls(b, "entry")))
+        return rep
+
+    def test_the_same_exit_without_a_second_bare(self):
+        """Every way a fill can come; ``cancel`` under the same conditions beside it."""
+        for kw in ({}, {"exit_delay": 3}, {"exit_delay": 8}, {"parts": True}, {"parts": True, "exit_delay": 3}):
+            with self.subTest(kw):
+                r, b, w, _ = moving(**kw)
+                r.run(max_minutes=80)
+                self.clean(r, b, w)
+                self.assertFalse(r.failed)
+                self.assertNotIn("exit", [x[0] for x in b.log])         # no second order was ever sent
+                old, c, _, _ = moving(mode="cancel", **kw)
+                old.run(max_minutes=80)
+                self.assertGreaterEqual(measured(old)["worst_no_stop_s"], kw.get("exit_delay", 0))
+                self.assertEqual([x[1:4] for x in calls(b, "entry")], [x[1:4] for x in calls(c, "entry")])
+
+    def test_a_slow_fill_is_no_breach_any_more(self):
+        r, b, w, _ = moving(exit_delay=25)
+        r.run(max_minutes=80)
+        self.clean(r, b, w)
+
+    def test_a_stop_that_stood_on_its_own_is_moved_and_measured_the_same(self):
+        """An entry without a leg gets a stop of ours; found by the storm, seed 3: once moved, its
+        predecessor was read as an inactive leg, and an hour of protection as an hour without."""
+        r, b, w, _ = moving(stop_leg=False)
+        r.run(max_minutes=80)
+        rep = self.clean(r, b, w, covered=False)
+        self.assertLess(rep["worst_no_stop_s"], 1)
+        self.assertEqual([o["client_order_id"].split("-")[1] for o in b.gone], ["s"])
+
+    def test_every_answer_lost_before_and_after(self):
+        for name in FAULTS:
+            for when in ("before", "after"):
+                for n in (1, 2, 5):
+                    with self.subTest(name, when=when, n=n):
+                        hit = []
+
+                        def plan(i, m, p, at):
+                            if m == "PATCH" and len(hit) < n:
+                                hit.append(p)
+                                return FAULTS[name], when
+                        r, b, w, _ = moving(plan)
+                        r.run(max_minutes=80)
+                        self.clean(r, b, w)
+                        self.assertTrue(hit)
+
+    def test_the_old_stop_fills_while_it_is_moved(self):
+        for race in ("full", "part", "part_shown", "rest"):
+            with self.subTest(race):
+                r, b, w, _ = moving(race=race)
+                r.run(max_minutes=80)
+                self.clean(r, b, w)
+                if race != "full":                              # both orders are in the measurement
+                    self.assertEqual(sum(o["status"] == "replaced" and int(o["filled_qty"]) > 0 for o in b.gone), 1)
+
+    def test_a_successor_of_the_wrong_size_is_never_silent(self):
+        """If a broker gave the successor the full size after a partial fill, it could sell too much
+        before anybody can act. That cannot be prevented here, only seen: the job is red."""
+        r, b, w, _ = moving(race="loose")
+        r.run(max_minutes=80)
+        self.assertTrue({"position_flipped", "foreign_position"} & set(kinds(r)), kinds(r)[-12:])      # it sold too much at once
+        self.assertTrue(r.failed)
+        self.assertIsNotNone(r.entries_blocked)
+        self.assertIsNone(b.position("QQQ"))
+        r, b, w, _ = moving(race="loose", exit_delay=5)         # with time to act it is withdrawn
+        r.run(max_minutes=80)
+        self.assertIn("exit_move_wrong_size", kinds(r))
+        self.assertGreaterEqual(min(q for _, q in w.signs), 0)
+        self.assertIsNone(b.position("QQQ"))
+
+    def test_close_to_the_stop_the_old_exit_is_used(self):
+        """0.03% above its stop the stop could be touched while it is moved. It is cancelled, counted, then the rest is sold."""
+        data = [replace(x, open=100.23, high=100.24, low=100.21, close=100.23) if x.ts.date() == TODAY and x.ts.hour * 60 + x.ts.minute >= 11 * 60 - 1 else x for x in tape(None)]
+        r, b, w, _ = moving(data=data, race="loose")
+        r.run(max_minutes=80)
+        self.assertIn("exit_near_stop", kinds(r))
+        self.assertEqual([x for x in b.log if x[0] == "move"], [])
+        self.assertFalse(r.failed)
+        self.clean(r, b, w)
+
+    def test_the_rest_of_the_entry_fills_while_it_is_cancelled(self):
+        """Whatever the cancel finds, the shares are counted again and exactly one stop covers them all."""
+        lost = lambda when: lambda i, m, p, at: (FAULTS["timeout"], when) if m == "DELETE" and not done.append(1) and len(done) == 1 else None  # noqa: E731
+        # ``over``: working stops and exits together never exceeded the position, at any request.
+        for rest in (None, "at_cancel", 0.3, 2, 9, 11, 15):
+            for when in (None, "before", "after"):
+                for delay, family in ((0, False), (2, False), (0, True)):
+                    with self.subTest(rest=rest, when=when, delay=delay, family=family):
+                        done = []
+                        r, b, w, _ = moving(lost(when) if when else None, partial=20, rest=rest, exit_delay=delay, family=family)
+                        r.run(max_minutes=80)
+                        self.assertIsNone(b.position("QQQ"))
+                        self.assertGreaterEqual(min(q for _, q in w.signs), 0)
+                        rep = measured(r)
+                        self.assertNotEqual(rep["status"], "unknown", rep)
+                        self.assertFalse(any(x["flipped"] for x in rep["positions"]))
+                        if rest in (None, "at_cancel", 0.3, 2):
+                            self.assertLess(rep["worst_no_stop_s"], 5)
+                        else:                                   # a cancel that Alpaca leaves pending this long is over the limit, and it is counted
+                            self.assertEqual(rep["status"], "breach")
+                        self.assertLessEqual(w.over, 0)
+
+    def test_the_new_stop_is_placed_while_the_rest_fills(self):
+        """The answer to the replacement stop is lost at the same time: one stop, the right size, nothing sold twice."""
+        for rest in (None, "at_cancel", 0.3, 2, 11, 15):
+            for when in ("before", "after"):
+                with self.subTest(rest=rest, when=when):
+                    posts = []
+                    r, b, w, _ = moving(lambda i, m, p, at: (FAULTS["timeout"], when) if m == "POST" and not posts.append(1) and len(posts) == 2 else None, partial=20, rest=rest)
+                    r.run(max_minutes=80)
+                    self.assertIsNone(b.position("QQQ"))
+                    self.assertGreaterEqual(min(q for _, q in w.signs), 0)
+                    self.assertLessEqual(w.over, 0)
+                    self.assertNotEqual(measured(r)["status"], "unknown")
+
+    def test_the_wait_for_the_fill_is_told_apart_from_protection(self):
+        r, b, w, _ = moving(exit_delay=7)
+        r.run(max_minutes=80)
+        x = measured(r)["positions"][0]
+        self.assertEqual((x["no_stop_s"], x["triggered_s"], x["unknown_s"], x["without_s"]), (0.0, 7.0, 0.0, 0.0))
+        self.assertAlmostEqual(x["working_s"] + 7, x["seconds"], places=2)
+        self.assertIsNotNone(next(e for e in r.events if e["kind"] == "exit_moved")["slippage_bps"])
+
+    def test_death_at_every_request_around_the_exit(self):
+        r, b, w, _ = moving()
+        r.run(max_minutes=80)
+        around = [i for i, m, p, at in w.seen if utc(11, 0) <= at <= utc(11, 1)]
+        self.assertGreater(len(around), 10)
+        for kw in ({}, {"exit_delay": 8}):
+            for n in around:
+                for when in ("before", "after"):
+                    with self.subTest(n=n, when=when, **kw):
+                        r, b, w, clock = moving(lambda i, m, p, at: (boom(Killed), when) if i == n else None, **kw)
+                        try:
+                            r.run(max_minutes=80)
+                        except Killed:
+                            clock.sleep(40)
+                            r, _, w2, _ = moving(fake=b, clock=clock)
+                            r.run(max_minutes=60)
+                            w.signs += w2.signs
+                        self.clean(r, b, w)
+
+    def test_the_price_runs_away(self):
+        """The price jumps up after the move: the stop follows, the position is covered all the time."""
+        up = lambda m: 100.0 if m < 30 else 100.7 + .1 * (m - 29) if m < 90 else 100.9 + .3 * (m - 90) if m < 100 else 104.0  # noqa: E731
+        for kw in ({}, {"above": False}):
+            with self.subTest(kw):
+                r, b, w, _ = moving(path=up, **kw)
+                r.run(max_minutes=390)
+                self.assertGreaterEqual(min(q for _, q in w.signs), 0)
+                self.assertIsNone(b.position("QQQ"))
+                if not kw:
+                    self.clean(r, b, w)
+
+    def test_a_halt_during_the_move(self):
+        for start in (utc(10, 59, 50), utc(11, 0, 2), utc(11, 0, 4)):
+            for kw in ({}, {"exit_delay": 3}, {"parts": True, "exit_delay": 1}):
+                with self.subTest(start=start, **kw):
+                    r, b, w, _ = moving(halts=[(start, start + timedelta(minutes=5))], **kw)
+                    r.run(max_minutes=80)
+                    self.clean(r, b, w)
+                    self.assertNotIn("exit", [x[0] for x in b.log])
+
+    def test_the_last_minute_may_take_the_stop_away_and_says_so(self):
+        r, b, w, _ = moving(path=hold, start=utc(9, 55), above=False)
+        with mock.patch.object(StopAlpaca, "move_stop", side_effect=RuntimeError("PATCH /v2/orders -> 422: no")):
+            r.run(max_minutes=400)
+        self.assertIsNone(b.position("QQQ"))
+        self.assertIn("unsafe_exit", kinds(r))
+        self.assertTrue(r.failed)
+
+    def test_others_shares_and_orders_stay(self):
+        r, b, w, _ = moving(foreign_qty=100)
+        r.run(max_minutes=80)
+        self.assertEqual(b.position("QQQ")["qty"], "100")
+        self.assertEqual(b.foreign_open["status"], "new")
+
+    def test_the_closer_and_the_runner_move_the_same_stop(self):
+        """The closer steps in at every request of the runner's exit, or the other way round."""
+        r, b, w, _ = moving()
+        r.run(max_minutes=80)
+        around = [i for i, m, p, at in w.seen if utc(11, 0) <= at <= utc(11, 1)]
+        for kw in ({}, {"exit_delay": 4}, {"parts": True}):
+            for n in around:
+                with self.subTest(n=n, **kw):
+                    box = {}
+
+                    def plan(i, m, p, at):
+                        if i == n:
+                            box["on"] = True
+                            other, _, w2, _ = moving(fake=box["b"], clock=box["c"])
+                            other.close_out("closer_bare", box["c"].now() + timedelta(minutes=2))
+                            box["w"] = w2
+                    r, b, w, c = moving(None, **kw)
+                    box.update(b=b, c=c)
+                    r.broker.http = w = StopWire(b, plan)
+                    r.run(max_minutes=80)
+                    w.signs += box["w"].signs
+                    self.clean(r, b, w)
+
+
+class Records(unittest.TestCase):
+    def test_a_replaced_order_is_asked_for_by_id_and_a_strange_one_is_not_believed(self):
+        r, b, w, _ = moving(exit_delay=60)
+        r.run(max_minutes=66)
+        rows = r.broker.orders("QQQ", "2026-01-20T00:00:00Z")
+        moved = next(x for o in rows for x in o.get("legs") or [])
+        self.assertEqual(moved["replaces"], b.gone[0]["id"])
+        r.broker.replaced.clear()
+        self.assertIn(moved["replaces"], [x["id"] for o in r.broker.with_replaced(rows) for x in o.get("legs") or []])
+        alone = {**moved, "legs": None}
+        r.broker.replaced.clear()
+        self.assertEqual([x["id"] for x in r.broker.with_replaced([alone])], [moved["replaces"], moved["id"]])
+        for bad in ({"status": "canceled"}, {"replaced_by": "other"}, {"replaced_by": None}, {"id": "other"}):
+            r.broker.replaced.clear()
+            with mock.patch.object(b, "order", lambda oid: {**b.gone[0], **bad}), self.assertRaises(P.BrokerError):
+                r.broker.with_replaced(rows)
+
+    def test_the_old_exit_asks_nothing_new(self):
+        a, _, wa, _ = moving(mode="cancel")
+        a.run(max_minutes=80)
+        self.assertEqual(a.broker.replaced, {})
+
+    def test_an_exit_id_is_never_used_twice(self):
+        """Moved orders leave the list: the next number comes from the ids, not from how many are shown."""
+        o = {"id": "e", "client_order_id": "t-e-K", "side": "buy", "type": "market", "status": "filled", "qty": "5", "filled_qty": "5", "filled_avg_price": "100", "submitted_at": "2026-01-20T15:00:00Z",
+             "filled_at": "2026-01-20T15:00:00Z", "legs": [{"id": "s", "client_order_id": "t-x-K-3", "side": "sell", "type": "stop", "status": "new", "qty": "5", "filled_qty": "0", "stop_price": "99", "submitted_at": "2026-01-20T15:10:00Z"}]}
+        self.assertEqual(P.build_book([o], "t", utc(10, 0).date()).n_exits, 4)
+
+
+class Inherited(unittest.TestCase):
+    """Alpaca paper, 2026-12-24 15:11 UTC (run 51611830844): 5 of 6 sold, moved, cancelled, the last one sold."""
+
+    def rows(self):
+        with open(os.path.join(os.path.dirname(__file__), "..", "..", "coordination", "results", "e2c-stop-probe-51611830844.json"), encoding="utf-8") as f:
+            d = json.load(f)
+        ex = {k: [(datetime.fromisoformat(t), q) for t, q, _ in v] for k, v in d["executions"].items()}
+        return d["raw_orders"], ex, d["raw_orders"][0]["client_order_id"].split("-e-")[0]
+
+    def test_the_real_records_add_up_only_when_taken_over_fills_count_once(self):
+        rows, ex, tag = self.rows()
+        now = datetime.fromisoformat("2026-12-24T15:12:00+00:00")
+        self.assertEqual(exposure.report(rows, tag, now, (), ex)["status"], "unknown")
+        mine = P.own_fills(rows, {i: sum(abs(q) for _, q in v) for i, v in ex.items()})
+        rep = exposure.report(mine, tag, now, (), ex)
+        self.assertEqual(([x["flipped"] for x in rep["positions"]], rep["status"]), ([False, False], "ok"))
+        all_ = {x["id"]: x for o in mine for x in (o, *(o.get("legs") or []))}
+        new = next(x for x in all_.values() if "-y-2" in x["client_order_id"])
+        self.assertEqual((new["qty"], new["filled_qty"], new["filled_at"]), ("1", "0", None))
+        for x in all_.values():
+            self.assertEqual(sum(abs(q) for _, q in ex.get(x["id"], [])), float(x["filled_qty"]))
+
+    def test_every_other_shape(self):
+        old = {"id": "a", "qty": "6", "filled_qty": "5", "filled_avg_price": "10"}
+        new = lambda did, **kw: P.own_fills([old, {"id": "b", "replaces": "a", "filled_avg_price": "10.5", "filled_at": "x", **kw}], {"b": did})[1]  # noqa: E731
+        self.assertEqual({k: new(1, qty="6", filled_qty="6")[k] for k in ("qty", "filled_qty", "filled_avg_price")}, {"qty": "1", "filled_qty": "1", "filled_avg_price": "13.000000"})
+        self.assertEqual(new(1, qty="1", filled_qty="1")["filled_qty"], "1")            # for the rest only
+        self.assertEqual(new(6, qty="6", filled_qty="6")["filled_qty"], "6")            # it really sold all of it again: seen as such
+        with self.assertRaises(P.BrokerError):                                          # not listed yet, or not understood
+            new(0, qty="6", filled_qty="6")
+
+
+class NotApproved(unittest.TestCase):
+    def test_no_configuration_switches_it_on(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "c.json")
+            with open(p, "w") as f:
+                json.dump({**CFG, "exit_mode": "stop"}, f)
+            with mock.patch.object(P, "AlpacaPaper", side_effect=AssertionError("no broker may be reached")):
+                for main in (P.main, closer.main):
+                    with self.assertRaises(SystemExit):
+                        main(["--config", p])
+        with open(os.path.join(os.path.dirname(P.__file__), "paper.json"), encoding="utf-8") as f:
+            self.assertEqual(json.load(f).get("exit_mode", "cancel"), "cancel")
+
+
+if __name__ == "__main__":
+    unittest.main()

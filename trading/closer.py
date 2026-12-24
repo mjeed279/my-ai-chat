@@ -180,7 +180,7 @@ def main(argv=None) -> int:
     with open(a.config, encoding="utf-8") as f:
         cfg = json.load(f)
     if cfg.get("exit_mode", "cancel") != "cancel":
-        raise SystemExit("exit_mode replace has no approval of its own yet (room thread plan-16)")
+        raise SystemExit("exit_mode has no approval of its own but for cancel yet (room thread plan-16)")
     broker = AlpacaPaper(os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", ""))
     repo, token = os.environ.get("GITHUB_REPOSITORY"), os.environ.get("GITHUB_TOKEN")
     if not repo or not token:

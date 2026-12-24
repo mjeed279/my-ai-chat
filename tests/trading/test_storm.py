@@ -19,6 +19,12 @@ class Storm(unittest.TestCase):
             with self.subTest(seed):
                 self.assertEqual(flaws(seed, closer=True)[0], [])
 
+    def test_the_exit_that_moves_the_stop_in_the_same_storm(self):
+        """Isolated mode. 3 is the session that showed an hour of protection as an hour without."""
+        for seed in range(16):
+            with self.subTest(seed):
+                self.assertEqual(flaws(seed, closer=True, mode="stop")[0], [])
+
     def test_a_failed_look_after_an_entry_is_repeated_in_seconds(self):
         looks, sent = [], []
 

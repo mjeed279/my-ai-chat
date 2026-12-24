@@ -18,6 +18,7 @@ import threading
 from collections import Counter
 from datetime import timedelta
 
+from tests.trading.stop_fake import StopAlpaca, StopWire, moving
 from tests.trading.test_closer import beside
 from tests.trading.test_network_faults import FAULTS, Killed, boom, ours_working, session
 from tests.trading.test_paper import Clock, FakeAlpaca, calls, history, utc
@@ -90,9 +91,10 @@ class Shared(Clock):
             raise self.errors[0]
 
 
-def storm(seed, closer=False):
+def storm(seed, closer=False, mode=None):
     """``closer``: the independent closer runs beside the runner, on its own connection, and the
-    runner may die for good. Every request then takes a moment, so the two meet inside each other's."""
+    runner may die for good. ``mode``: the exit to use, "cancel" or "stop", both on the same broker
+    that can move stops, with the same faults at the same moments of the seed. Every request then takes a moment, so the two meet inside each other's."""
     rng = random.Random(seed)
     data = history(walk(rng))
     p, names = rng.choice((0.002, .01, .05, .15, .4)), rng.sample(sorted(FAULTS), rng.choice((1, 3, len(FAULTS))))
@@ -124,6 +126,9 @@ def storm(seed, closer=False):
 
     def watcher():
         c, cr, wire = beside(fake, clock, alive, plan2)
+        if mode:
+            wire = StopWire(fake, plan2)
+            cr.exit_mode = mode
         cr.broker.http = slow(wire)
         state["watch"] = c.run(max_minutes=400)
         sides.extend(wire.signs)
@@ -155,7 +160,11 @@ def storm(seed, closer=False):
     def one(n):
         nonlocal fake, clock
         earlier = list(old)
-        r, fake, wire, clock = session(plan, start=utc(9, 31), data=data, fake=fake, clock=clock, **({} if fake else kw))
+        if mode:
+            clock = clock or Clock(utc(9, 31))
+            r, fake, wire, clock = moving(plan, data=data, fake=fake or StopAlpaca(clock, data, **kw), clock=clock, mode=mode)
+        else:
+            r, fake, wire, clock = session(plan, start=utc(9, 31), data=data, fake=fake, clock=clock, **({} if fake else kw))
         if not hasattr(fake, "held_at_entry"):
             fake.held_at_entry, send = [], fake.submit_entry
 
@@ -192,7 +201,7 @@ def storm(seed, closer=False):
         finally:
             sides.extend(wire.signs)
     if closer:
-        fake = FakeAlpaca(clock, data, **kw)
+        fake = (StopAlpaca if mode else FakeAlpaca)(clock, data, **kw)
         clock.together(runner, watcher)
         runs.append(state["closer"])
         state["closer"].failed = state["closer"].failed or not state["watch"]
@@ -203,8 +212,8 @@ def storm(seed, closer=False):
     return fake, runs, sides
 
 
-def flaws(seed, closer=False):
-    b, runs, signs = storm(seed, closer)
+def flaws(seed, closer=False, mode=None):
+    b, runs, signs = storm(seed, closer, mode)
     out, ids = [], [c[-1] for c in calls(b, "entry")]
     if len(ids) != len(set(ids)):
         out.append("an entry twice")
@@ -223,7 +232,8 @@ def flaws(seed, closer=False):
     if ours_working(b):
         out.append(f"still working: {ours_working(b)}")
     ex = {i: [(t.replace(tzinfo=exposure.NY), q) for t, q, _ in v] for i, v in b.executions("QQQ", "").items()}
-    rep = exposure.report(b.orders_, "t", b.c.now(), (), ex)
+    rows = b.orders_ if not mode else moving(fake=b, clock=b.c, data=b.bars)[0].broker.with_replaced(b.orders_)
+    rep = exposure.report(rows, "t", b.c.now(), (), ex)
     if rep["status"] != "ok" and not any(r.failed for r in runs):
         out.append(f"{rep['status']} and no red job: {rep.get('worst_no_stop_s', rep.get('error'))}")
     b.facts = {"entries": len(ids), "exposure": rep["status"], "worst_no_stop_s": rep.get("worst_no_stop_s"), "red": any(r.failed for r in runs), "runs": len(runs)}
@@ -234,20 +244,21 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--seeds", default="0:200")
     ap.add_argument("--closer", action="store_true")
+    ap.add_argument("--mode", choices=["cancel", "stop"])
     ap.add_argument("--out", help="one JSON line a session")
     args = ap.parse_args()
     a, z = map(int, args.seeds.split(":"))
     bad, n, seen = 0, 0, Counter()
     for s in range(a, z):
         try:
-            f, runs, b, st = flaws(s, args.closer)
+            f, runs, b, st = flaws(s, args.closer, args.mode)
         except Exception as e:                                    # the run itself died: the worst flaw
             f, b, st = [f"died: {type(e).__name__}: {e}"], None, "died"
         n += len(calls(b, "entry")) if b else 0
         seen[st] += 1
         if args.out:
             with open(args.out, "a", encoding="utf-8") as fh:
-                fh.write(json.dumps({"seed": s, "closer": args.closer, "flaws": f, "faults": getattr(b, "faults", None), **(getattr(b, "facts", None) or {})}) + "\n")
+                fh.write(json.dumps({"seed": s, "closer": args.closer, "mode": args.mode, "flaws": f, "faults": getattr(b, "faults", None), **(getattr(b, "facts", None) or {})}) + "\n")
         if f:
             bad += 1
             print(s, f, flush=True)

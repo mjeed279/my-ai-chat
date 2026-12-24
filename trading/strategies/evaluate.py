@@ -3,7 +3,8 @@
 A strategy whose rules were all fixed before testing needs no walk-forward
 selection: every session after the warm-up is out of sample. The verdict uses the
 same rule and the same trial ledger deflation as trading/research.py, and the
-report splits results by year so one lucky stretch cannot carry the verdict.
+report splits results by year so one lucky stretch cannot carry the verdict. It is one run of one
+account, so a drawdown halt lasts to the end (``halted``).
 
     python -m trading.strategies.evaluate --csv-dir data/cache --symbols SPY,QQQ,IWM --costs dynamic
 """
@@ -52,7 +53,7 @@ def evaluate(bars, strategy="noise_momentum", allow_short=False, costs=None, fro
     for t in res.trades:
         exits[t.exit_reason] += 1
     return {"strategy": strategy, "allow_short": allow_short, "from": str(start),
-            "summary": {k: s.get(k) for k in KEYS}, "by_year": by_year, "exits": dict(exits),
+            "summary": {k: s.get(k) for k in KEYS}, "by_year": by_year, "exits": dict(exits), "halted": res.halted,
             "rejections": dict(res.rejections), "verdict": verdict(s, costs in (DYNAMIC, NBBO))}
 
 

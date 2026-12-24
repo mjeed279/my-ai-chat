@@ -9,7 +9,8 @@ memory, and the tests of that file run in a process of their own. What comes of 
   noticed   an assertion of a test failed. Only this is proof.
   crashed   no assertion failed, but the changed code raised inside a test. Red as well; counted apart.
   hung      the tests did not end in ten times their usual time. Counted apart.
-  broken    the tests could not be loaded or set up. That says nothing about them.
+  unloadable  the changed file refuses to be loaded, so it can never run. Counted apart.
+  broken    the tests could not be loaded or set up for another reason. That says nothing about them.
   survived  every test passed: a missing test, or a change that cannot matter.
 ``mutants.json`` is the reviewed list of survivors and broken ones, each with its reason. Anything else
 of these two kinds is open and makes the exit code 1. Not collected by unittest; a bounded part runs in
@@ -18,6 +19,7 @@ CI in a workflow of its own (mutation.yml), another part every time.
 import argparse
 import ast
 import copy
+import importlib
 import importlib.abc
 import importlib.machinery
 import importlib.util
@@ -37,7 +39,8 @@ T = "tests.trading."
 # file -> (functions looked at, or None for all; tests that must notice, the quick ones first)
 TARGETS = {
     "trading/risk.py": (None, ["test_risk", "test_risk_edges", "test_live_guard.Risk", "test_live_guard.Filter"]),
-    "trading/live_guard.py": (None, ["test_live_guard.Risk", "test_live_guard.Filter", "test_risk", "test_risk_edges"]),
+    "trading/live_guard.py": (None, ["test_live_guard.Risk", "test_live_guard.Filter", "test_mutants.Filter", "test_risk", "test_risk_edges"]),
+    "trading/matching.py": (["ts", "num", "way", "recount", "match", "counted"], ["test_matching.Matching", "test_matching.Counted", "test_matching.Independent"]),
 }
 CMP = {ast.Lt: ast.LtE, ast.LtE: ast.Lt, ast.Gt: ast.GtE, ast.GtE: ast.Gt, ast.Eq: ast.NotEq, ast.NotEq: ast.Eq,
        ast.In: ast.NotIn, ast.NotIn: ast.In, ast.Is: ast.IsNot, ast.IsNot: ast.Is}
@@ -158,13 +161,18 @@ class Result(unittest.TestResult):
 
 
 def run_tests(names, path) -> dict:
+    try:
+        importlib.import_module(path[:-3].replace(os.sep, "."))
+    except Exception as e:                          # noqa: BLE001
+        return {"outcome": "unloadable", "told": f"{type(e).__name__}: {e}"[:200], "tests": 0}
     loader = unittest.TestLoader()
     try:
         suite = loader.loadTestsFromNames(names)
     except BaseException as e:                     # noqa: BLE001 whatever stops the loading is no verdict
         return {"outcome": "broken", "told": f"loading: {type(e).__name__}: {e}"[:200], "tests": 0}
     if loader.errors:
-        return {"outcome": "broken", "told": loader.errors[0].strip().splitlines()[-1][:200], "tests": 0}
+        inside = f'File "{os.path.abspath(path)}"' in loader.errors[0]           # raised by the changed file while another module was loaded
+        return {"outcome": "unloadable" if inside else "broken", "told": loader.errors[0].strip().splitlines()[-1][:200], "tests": 0}
     r = Result(path)
     suite.run(r)
     return {"outcome": r.outcome if r.testsRun else "broken", "told": r.told, "tests": r.testsRun}
@@ -263,7 +271,7 @@ def check(path, budget, seed, jobs, known, target=None, out=print) -> dict:
         count[r["outcome"]] += 1
         if r["outcome"] in ("survived", "broken"):
             new.append((line, key, r))
-    out(f"{path}: {total} changes, {done} tried in {time.monotonic() - start:.0f} s: {count['noticed']} noticed, {count['crashed']} crashed, {count['hung']} hung, "
+    out(f"{path}: {total} changes, {done} tried in {time.monotonic() - start:.0f} s: {count['noticed']} noticed, {count['crashed']} crashed, {count['hung']} hung, {count['unloadable']} unloadable, "
         f"{count['reviewed']} reviewed ({count['gap']} of them a missing test), {len(new)} open")
     for line, (where, text, what, nth), r in sorted(new):
         out(f"   line {line:<5} {r['outcome']:<8} {what:<24} {f'(#{nth}) ' if nth > 1 else ''}{where}: {text}" + (f"   [{r['told']}]" if r["told"] else ""))

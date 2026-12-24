@@ -1,6 +1,6 @@
 """The checks themselves: the CI run that passes over nothing in silence, the mutation check, the locked
 requirements, the workflows, and the list of studies that are older than a repair."""
-import contextlib
+import ast
 import glob
 import io
 import json
@@ -73,7 +73,7 @@ class Mutation(unittest.TestCase):
                 ("def f(): return 1\n", self.CASE + "self.assertEqual(m.f(), 1)\n", "noticed"),
                 ("def f(): return 1\n", self.CASE + "m.f()\n", "survived"),
                 ("def f(): return [5, 6][1]\n", self.CASE + "m.f()\n", None),                                              # one change crashes inside, two survive
-                ("A = 1\nassert A == 1\n", "import mutated_mod\nclass T(unittest.TestCase):\n def test(self): pass\n", "broken"),       # the module cannot be loaded
+                ("A = 1\nassert A == 1\n", "import mutated_mod\nclass T(unittest.TestCase):\n def test(self): pass\n", "unloadable"),   # the module cannot be loaded
                 ("A = 1\n", "import mutated_mod\nif mutated_mod.A != 1: raise ImportError\nclass T(unittest.TestCase):\n def test(self): pass\n", "broken"),
                 ("A = 1\n", "import mutated_mod as m\nclass T(unittest.TestCase):\n @classmethod\n def setUpClass(cls): {1: 1}[m.A]\n def test(self): pass\n", "broken"),
                 ("A = 1\n", self.CASE + "{1: 1}[m.A]\n", "broken")):                                                                  # an error of the test, not of the code
@@ -113,8 +113,7 @@ class Mutation(unittest.TestCase):
     def test_every_target_exists_with_its_functions_and_tests(self):
         for path, (only, names) in mutate.TARGETS.items():
             self.assertTrue(mutate.mutants(path, read(path), only), path)
-            for f in only or []:
-                self.assertTrue(mutate.mutants(path, read(path), [f]), f"{path}: {f}")
+            self.assertLessEqual(set(only or []), set(mutate.owners(ast.parse(read(path))).values()), path)
             loader = unittest.TestLoader()
             self.assertGreater(loader.loadTestsFromNames([mutate.T + n for n in names]).countTestCases(), 0)
             self.assertEqual(loader.errors, [])

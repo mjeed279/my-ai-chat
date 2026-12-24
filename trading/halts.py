@@ -17,6 +17,8 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import date, datetime, time, timedelta
 
+from .gate import write_json
+
 FEED = "https://www.nasdaqtrader.com/rss.aspx?feed=tradehalts&haltdate={:%m%d%Y}"
 FIELDS = ("IssueSymbol", "HaltDate", "HaltTime", "ReasonCode", "Mkt", "ResumptionDate", "ResumptionTradeTime")
 CLOSE = 23400.0
@@ -177,8 +179,7 @@ def main(argv=None) -> int:
             with open(p, encoding="utf-8") as f:
                 parts.append(json.load(f))
         r = join(parts)
-        with open(a.out, "w", encoding="utf-8") as f:
-            json.dump(r, f, separators=(",", ":"))
+        write_json(a.out, r, separators=(",", ":"))
         print(f"{len(r['days'])} sessions, {sum(type(n) is not int for n in r['days'].values())} UNKNOWN")
         return 0
     with open(a.calendar, encoding="utf-8") as f:
@@ -189,8 +190,7 @@ def main(argv=None) -> int:
             days.append(d.isoformat())
         d += timedelta(days=1)
     def save(r):
-        with open(a.out, "w", encoding="utf-8") as f:
-            json.dump(r, f, separators=(",", ":"))
+        write_json(a.out, r, separators=(",", ":"))
     r = build(days, save=save)
     save(r)
     ok = [n for n in r["days"].values() if type(n) is int]

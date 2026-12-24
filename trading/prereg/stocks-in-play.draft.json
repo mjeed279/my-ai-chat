@@ -1,6 +1,6 @@
 {
   "id": "stocks-in-play-2024-2026",
-  "status": "DRAFT 8 for independent review (rounds 15 and 16 applied; data facts of 2026-12-23). Not locked, not merged, not run on the judged period. No profit has been computed on market data.",
+  "status": "DRAFT 9 for independent review (rounds 15 and 16 applied; data facts of 2026-12-23; corrections of the 280-note audit, 2026-12-24). Not locked, not merged, not run on the judged period. No profit has been computed on market data.",
   "drafted": "2026-12-22; draft 4 on 2026-12-23; draft 5 the same day; draft 6 after the data probe",
   "base_document": "coordination/DESIGN-stocks-in-play.md (proposed specification of 2026-12-22). This file wins where they differ.",
   "roles": {
@@ -21,7 +21,7 @@
       "2020-08-17",
       "2023-12-29"
     ],
-    "why_B_is_shorter": "the free IEX history begins on 2020-07-27 (read from the source on 2026-12-23) and 14 earlier sessions are needed. C keeps 2016-2023. B and C are therefore trained on different eras: their scores may not be compared with each other as if only the feed differed"
+    "why_B_is_shorter": "the free IEX history begins on 2020-07-27 (read from the source on 2026-12-23) and 15 earlier sessions are needed (14 true ranges). C keeps 2016-2023. B and C are therefore trained on different eras: their scores may not be compared with each other as if only the feed differed"
   },
   "versions": {
     "A": "SIP selection, sent 09:35 + 5 s. Theoretical reference, never judged",
@@ -33,10 +33,11 @@
     "main_run": "delay drawn per session from the measured distribution, seed 20261222",
     "stress_run": "largest delay ever observed + the polling resolution, not p99",
     "wording": "p99 is an estimate from the sample, never a bound",
-    "outage": "a session measured without data counts as a session without trades"
+    "outage": "a session measured without data counts as a session without trades",
+    "complete": "every symbol in every measured session; a delay that is missing, negative or not a number stops the run, because the missing one is the slow one"
   },
   "universe": {
-    "rule": "14 previous sessions only: close > 5 USD, mean volume >= 1 million, ATR > 0.50 USD; common shares; raw prices adjusted only for splits already effective that day",
+    "rule": "previous sessions only: close > 5 USD, mean volume of the last 14 >= 1 million, ATR > 0.50 USD (mean of 14 true ranges, which need the close of a 15th session); common shares; raw prices adjusted only for splits already effective that day",
     "point_in_time_roster": "FINRA Consolidated NMS daily short sale volume files: tickers traded and reported that day, delisted companies included, independent of the price source. Available from 2018-08-01, so it covers the whole judged period. 2016 to July 2018 (training only) is not covered by the consolidated file",
     "coverage_required": {
       "tickers": "reported off-exchange volume >= 250,000 that day, funds and preferreds removed by a fixed list",
@@ -61,17 +62,18 @@
       "a resting order is never credited with a passive fill"
     ],
     "opening_range": "trades from 09:30:00 to 09:34:59.999 only; nothing from before the bell enters the open, the high, the volume or any feature",
-    "relative_volume": "shares of the version's own 09:30-09:35 bar / mean of the same bar over the 14 previous sessions. Draft 5 added up trades: that needs every trade of about 1,000 stocks a day and is beyond the free plan. Only the twenty need a tape"
+    "relative_volume": "shares of the version's own 09:30-09:35 bar / mean of the same bar over the 14 previous sessions. Draft 5 added up trades: that needs every trade of about 1,000 stocks a day and is beyond the free plan. Only the twenty need a tape",
+    "missing_bar": "no bar counts as zero shares only when the trades of those five minutes show none either. Otherwise the volume is unknown: the stock is refused that session with the reason opening_volume_unknown, and above 2% of the eligible stocks the run stops"
   },
   "exit": {
     "stop": "first fill price - 10% of ATR. Each partial fill has its own stop, working 2 s after that fill; the sale starts 1 s after the trigger for the shares whose stop exists, at the displayed bid with the same 10% rule and no price limit",
     "end": "otherwise from 5 minutes before the close",
     "first_two_seconds": "no stop exists; the worst paper loss of all unprotected shares together is recorded per trade and reported as p95, p99 and maximum in multiples of planned risk; a halt inside the window prolongs it to the first quote after it",
-    "halts": "a silence of 290 s or more in valid trades counts as a halt. simulate() infers it from the tape every time; an official list is added, never used instead. No fill inside it, quotes from before it are dead, the first quote after it is used. The tape cannot tell a halt from a quiet open market, so every order is computed twice, once with each reading. Every test uses the larger p-value of the two and every gate of trading/evidence.py must pass under both. Neither may be chosen later",
+    "halts": "a silence of 290 s or more in valid trades counts as a halt. simulate() infers it from the tape every time; an official list is added, never used instead. No fill inside it, quotes from before it are dead, the first quote after it is used. The silence from the bell to the first trade counts too: a stock that opens late was not tradable before. The tape cannot tell a halt from a quiet open market, so every order is computed twice, once with each reading. Every test uses the larger p-value of the two and every gate of trading/evidence.py must pass under both. Neither may be chosen later",
     "losses": "never clipped at the planned risk",
     "forced_overnight": {
       "rule": "no position is meant to cross sessions. Only a halt or an empty book up to the close can force it",
-      "price": "the bids displayed after the next session's open, from 1 s on, with the same 10%-of-size and quote-age rules; the whole loss belongs to the session of the entry. A stock that no longer trades is written off at zero, and must be declared so",
+      "price": "the bids displayed after the next session's open, from 1 s on, with the same 10%-of-size and quote-age rules; the whole loss belongs to the session of the entry. A stock that no longer trades is written off at zero, and must be declared so. The next session is read under the ticker the company then had, with that day's official halts and closing time",
       "capital": "the carried value is subtracted from the next session's equity",
       "training_border": "a forced trade of the last training session is dropped from training, because its exit lies in the judged period",
       "reported": "number, value and result of forced trades"
@@ -80,6 +82,7 @@
   },
   "size": {
     "rule": "smallest of 0.02% of equity at risk, 5% of equity, 1% of the stock's MEAN opening volume over the 14 previous sessions",
+    "risk": "the planned risk of an order is shares x (limit - trigger + 10% of ATR): every share bought at the limit, the stop 10% of ATR under the trigger. Until draft 8 it was shares x 10% of ATR, about half, which is only true when every part fills at the first price. When the first part fills under the trigger its stop is lower, and what is left of the order is cut at once so that the total stays inside the plan",
     "why": "draft 1 used the same day's SIP volume, which version B cannot know",
     "total": "<= 100% of the book's capital, no leverage",
     "equity": "100,000 USD at the start of every session, less what a forced overnight position still holds. Not compounded, so that the years can be computed in separate runs"
@@ -107,7 +110,7 @@
       "allowed": "<= 5% of worlds with any false positive, and a mean gross profit within 3 standard errors of zero",
       "measured": "draft 4: 5 of 300 worlds; gross B -0.087 +- 0.265 bps, C 0.027 +- 0.254 bps. Planted skill found in 20 of 24 worlds before costs, 13 after",
       "evidence": "coordination/results/inplay-rehearsal-2026-12-23.json",
-      "repeat": "after any change of the engine, and before the lock",
+      "repeat": "after any change of the engine, and before the lock. DUE: draft 9 changed the size, the late opening and the next session; the figures above are of the engine before it",
       "seen_and_checked": "the 16-cell grid uses the same 6 worlds in every cell, and those 6 were unlucky (B -2.07 +- 0.53 in the judged cell). 100 fresh worlds in that cell gave B 0.40 +- 0.45 and C -0.05 +- 0.46: chance, not a bias",
       "forced_overnight": "3,536 forced overnight trades against 782 before, in worlds whose invented tapes are sparse late in the day, so silences are read as halts to the close. To be counted again on real tapes before the lock"
     },
@@ -197,8 +200,10 @@
     "tickers without a name classified in a fixed file",
     "the eight findings of ChatGPT's preliminary review: received in round 14; 5, 7 and 8 were already closed, 1, 2, 3, 4 and 6 fixed in draft 4 with attack tests (Round16); ChatGPT to confirm with tests of its own",
     "ChatGPT's review of this draft and of the code",
-    "delay sample: 5 sessions required, 1 measured (2026-12-22)",
-    "trading/prereg/fees.json verified against the published notices (TAF by year); trading/prereg/unnamed.json and stocks-in-play.delay.json written"
+    "delay sample: 5 sessions required, 3 measured (2026-12-22, 23 and 24), on QQQ's trades only",
+    "trading/prereg/fees.json verified against the published notices (TAF by year); trading/prereg/unnamed.json and stocks-in-play.env.json written",
+    "the rehearsal on invented prices repeated with the engine of draft 9",
+    "the official list of halts, for the training years of both versions too: without it a session cannot be simulated"
   ],
   "code": "trading/inplay.py (engine), trading/inplay_rehearsal.py (invented prices), tests/trading/test_inplay.py, tests/trading/test_inplay_attacks.py. Where words and code differ, the difference is a bug to report before the lock.",
   "sensitivity_not_judged": {
@@ -220,13 +225,13 @@
       "this file",
       "trading/inplay.py and every module it imports",
       "workflow",
-      "pinned library versions",
+      "every installed package and Python itself (trading/prereg/stocks-in-play.env.json, written by python -m trading.inplay_run env on the machine that will run it)",
       "calendar",
       "unnamed-ticker file",
       "delay sample"
     ],
     "stored_with_the_result": [
-      "hash of every data file",
+      "sha256 of the lock, the locked files, every answer read from the source, and the approval",
       "raw trades with each partial fill",
       "refused stocks with the reason",
       "orders not triggered or not filled",
@@ -256,6 +261,8 @@
       "SIP data absent for more than 2% of a session's eligible stocks",
       "universe coverage below the requirement",
       "no quotes or trades for an ordered stock",
+      "a logistic model that did not converge",
+      "a stretch with a session whose orders, results or fingerprint are not complete",
       "columns of unequal length, NaN, impossible prices or sizes",
       "missing arrival times",
       "fewer than 100 training trades, or a feature with no training values",

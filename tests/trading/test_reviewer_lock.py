@@ -41,7 +41,8 @@ class Reviewer(unittest.TestCase):
             server.add(ref)
             return 201 if new else 422
         env = {"GITHUB_REPOSITORY": "mjeed279/my-ai-chat", "GITHUB_TOKEN": "t", "GITHUB_SHA": "a" * 40}
-        with tempfile.TemporaryDirectory() as t, mock.patch.object(R, "locked", lambda *a: {}), mock.patch.object(R, "join", lambda *a: {}), \
+        with tempfile.TemporaryDirectory() as t, mock.patch.object(R, "locked", lambda *a: {"names": {}}), mock.patch.object(R, "join", lambda *a: {}), \
+                mock.patch.object(R, "ready", lambda *a: None), mock.patch.object(R, "digest_of", lambda x: ""), \
                 mock.patch.dict(os.environ, env), mock.patch("trading.gate.create_ref", create, create=True) if os.path.exists(os.path.join(R.ROOT, "trading", "gate.py")) else mock.patch.dict({}):
             done = 0
             for i in range(3):

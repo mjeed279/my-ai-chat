@@ -73,7 +73,7 @@ def broker(path):
 
 def source(first=DAYS[16], last=DAYS[18]):
     m = Market()
-    return R.Source(m, broker, first, last, log=lambda *a, **k: None), m
+    return R.Source(m, broker, first, last, log=lambda *a, **k: None, busy=lambda: False), m
 
 
 QUIET = dict(busy=lambda: False, log=lambda *a, **k: None)
@@ -81,8 +81,9 @@ QUIET = dict(busy=lambda: False, log=lambda *a, **k: None)
 
 def unlocked(case):
     """Invented prices: these tests may compute outcomes. The lock itself is tested below."""
+    names = {"lock_sha256": "1" * 64, "code_sha256": "2" * 64, "approval": {"comment": 7, "sha256": "3" * 64}}
     for k in ("locked", "claim", "official", "halts_known"):
-        p = mock.patch.object(R, k, lambda *a: [])
+        p = mock.patch.object(R, k, lambda *a, k=k: {"names": names} if k == "locked" else [])
         p.start()
         case.addCleanup(p.stop)
 
@@ -144,6 +145,132 @@ class Runner(unittest.TestCase):
             R.stretch(source()[0], DAYS[16:17], "B", None, None, busy=lambda: True, log=lambda *a, **k: None)
 
 
+class Data(unittest.TestCase):
+    """What is missing at the source is not a zero, and what was read has a fingerprint."""
+
+    def setUp(self):
+        unlocked(self)
+
+    def test_fourteen_true_ranges_need_fifteen_bars(self):
+        src, _ = source()
+        day, back = DAYS[17], DAYS[2:17]
+        first = src.daily["AAA"][back[0]]
+        self.assertAlmostEqual(src.eligible(day)["AAA"], 2.0)
+        src.daily["AAA"][back[0]] = {**first, "c": 80.0}        # only the close of the 15th bar back: it enters the first range
+        self.assertAlmostEqual(src.eligible(day)["AAA"], (13 * 2 + 31) / 14)
+        src.daily["AAA"][back[0]] = {**first, "v": 1.0, "h": 900.0}      # its own volume and range do not
+        self.assertAlmostEqual(src.eligible(day)["AAA"], 2.0)
+        del src.daily["AAA"][back[0]]
+        self.assertNotIn("AAA", src.eligible(day))
+
+    def market(self, lost, traded):
+        """The 5-minute bar of ``lost`` (day, ticker) is absent; the tape shows a trade there or not."""
+        src, m = source()
+        whole = m.get
+
+        def get(url):
+            u = urllib.parse.urlparse(url)
+            q = {k: v[0] for k, v in urllib.parse.parse_qs(u.query).items()}
+            if q.get("timeframe") == "5Min":
+                got = whole(url)
+                return {"bars": {s: b for s, b in got["bars"].items() if (q["start"][:10], s) not in lost}}
+            if u.path.endswith("/trades") and D.seconds(q["start"][:10], [q["end"]])[0] == I.WINDOW - 1e-3:
+                m.requests += 1
+                return {"trades": {s: [{"t": q["start"], "p": 50.0, "s": 100, "c": ["@"]}] for s in q["symbols"].split(",") if traded}}
+            return whole(url)
+        m.get = get
+        return src
+
+    def test_a_missing_bar_is_a_zero_only_when_the_tape_agrees(self):
+        day = DAYS[17]
+        for lost in ({(DAYS[10], "AAA")}, {(day, "AAA")}):
+            src = self.market(lost, traded=False)
+            _, no, info = R.orders(src, day, "B", None, 1e5)
+            self.assertEqual(src.open5[next(iter(lost))[0], "iex"]["AAA"], 0.0)
+            self.assertNotIn("opening_volume_unknown", info["no"])
+            _, no, info = R.orders(self.market(lost, traded=True), day, "B", None, 1e5)
+            self.assertIn({"symbol": "AAA", "reason": "opening_volume_unknown"}, no)
+        for lost in ({(DAYS[10], s) for s in NAMES[:3]}, {(DAYS[10], s) for s in NAMES}):      # over 2 %, and a whole day
+            with self.assertRaises(I.MissingData):
+                R.orders(self.market(lost, traded=len(lost) < 80), day, "B", None, 1e5)
+
+    def test_market_hours_stop_the_next_request(self):
+        src, m = source()
+        n = m.requests + 30
+        with self.assertRaises(SystemExit):
+            R.stretch(src, DAYS[16:20], "B", None, None, busy=lambda: m.requests >= n, log=lambda *a, **k: None)
+        self.assertLessEqual(m.requests, n + R.WORKERS)
+
+    def test_what_was_done_is_kept_and_can_be_continued(self):
+        kept, left = [], [0]
+
+        def save(x):
+            kept.append(json.loads(json.dumps(x, default=float, allow_nan=False)))
+            left[0] += 1
+        with self.assertRaises(SystemExit):
+            R.stretch(source()[0], DAYS[16:20], "BC", [900.0], FEES, busy=lambda: left[0] == 2, log=lambda *a, **k: None, save=save)
+        self.assertEqual(kept[-1]["days"], DAYS[16:18])
+        self.assertEqual(kept[-1]["rows_sha256"], R.rows_sha(kept[-1]))
+        rest = R.stretch(source(DAYS[18], DAYS[19])[0], DAYS[18:20], "BC", [900.0], FEES, **QUIET)
+        whole = R.stretch(source()[0], DAYS[16:20], "BC", [900.0], FEES, **QUIET)
+        for v in "BC":
+            self.assertEqual(json.dumps(whole["orders"][v], default=float), json.dumps(kept[-1]["orders"][v] + rest["orders"][v], default=float))
+
+    def test_the_data_has_a_fingerprint(self):
+        a, b = (R.stretch(source()[0], DAYS[16:17], "B", None, None, **QUIET) for _ in range(2))
+        self.assertEqual(a["data_sha256"], b["data_sha256"])
+        src, m = source()
+        t, p, n, sz, v = m.day(NAMES[0], DAYS[12])
+        m.made[NAMES[0], DAYS[12]] = (t, p, n, sz, v * 1.0001)           # the source corrected one bar
+        self.assertNotEqual(R.stretch(src, DAYS[16:17], "B", None, None, **QUIET)["data_sha256"], a["data_sha256"])
+
+    def test_the_next_session_has_its_own_name_halts_and_closing_time(self):
+        src, m = source(DAYS[16], DAYS[17])
+        day, nxt = DAYS[16], DAYS[17]
+        src.close[nxt] = 12600.0                                # an early close
+        src.who.before["NEW"] = [(nxt, "AAA")]
+        src.who.ended["AAA"] = [nxt]
+        k, d, name = src.next_day(day, "AAA")
+        self.assertEqual((d, name), (nxt, "NEW"))
+        self.assertLess(k.t[-1], 12600.0)
+        asked, seen = [], []
+        o = I.Order("AAA", 305.0, 50.0, 50.2, 2.0, 10, ())
+
+        def both(o, k, fee, close, nxt=None, halts=(), next_close=None):
+            if nxt is None:
+                raise I.MissingData("the next session is unknown")
+            seen.append(next_close)
+            return I.Result("AAA", "not_filled"), I.Result("AAA", "not_filled")
+        with mock.patch.object(R, "both", both), mock.patch.object(R, "official", lambda d, s: asked.append((d, s)) or []):
+            r = R.play(src, day, [o], None)
+        self.assertEqual((seen, r[0][2]), ([12600.0], nxt))
+        self.assertIn((nxt, "NEW"), asked)
+        self.assertNotIn((nxt, "AAA"), asked)
+        src.who.before.clear()                                  # it was bought: the ticker belongs to nobody we know
+        self.assertIsNone(src.next_day(day, "AAA"))
+
+    def test_an_empty_period_and_an_existing_file_are_refused_in_words(self):
+        for args in (["--first", "2024-01-06", "--last", "2024-01-07"], ["--last", "2024-01-05"], [], ["--first", "2024-01-05", "--last", "2024-01-02"], ["--first", "2024-01-02", "--last", "2027-01-05"],
+                     ["--first", "2024-01-02", "--last", "2024-01-05", "--versions", "A"]):
+            with self.assertRaisesRegex(SystemExit, "no sessions"):
+                R.main(["dry", *args, "--out", os.path.join(tempfile.gettempdir(), "never-written.json")])
+        with self.assertRaises(I.MissingData):
+            R.stretch(source()[0], [], "B", None, None, **QUIET)
+        for cmd in ("dry", "judge"):
+            with self.assertRaisesRegex(SystemExit, "exists already"):
+                R.main([cmd, "--first", "2024-01-02", "--last", "2024-01-05", "--out", os.path.join(R.PREREG, "fees.json")])
+
+    def test_a_write_that_dies_leaves_the_old_file(self):
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "x.json")
+            G.write_json(p, {"a": 1})
+            for bad in ({"a": math.nan}, {"a": object()}):
+                with self.assertRaises((TypeError, ValueError)):
+                    G.write_json(p, bad)
+            with open(p) as f:
+                self.assertEqual(json.load(f), {"a": 1})
+
+
 class Lock(unittest.TestCase):
     def setUp(self):
         self.t = tempfile.TemporaryDirectory()
@@ -151,7 +278,7 @@ class Lock(unittest.TestCase):
         for p in R.FROZEN:
             os.makedirs(os.path.dirname(os.path.join(self.t.name, p)), exist_ok=True)
             with open(os.path.join(self.t.name, p), "w") as f:
-                f.write(p)
+                f.write(json.dumps(R.environment()) if p.endswith(".env.json") else p)
         files = {p: R.digest(os.path.join(self.t.name, p)) for p in R.FROZEN}
         self.lock = {"developer": "claude", "review": {"comment": 7}, "sha256": files}
         self.comment = {"user": {"login": "mjeed279"}, "performed_via_github_app": {"slug": "chatgpt-codex-connector"}, "created_at": "2026-12-24T10:00:00Z", "updated_at": "2026-12-24T10:00:00Z",
@@ -227,6 +354,47 @@ class Lock(unittest.TestCase):
             else:
                 with self.assertRaises(I.MissingData):
                     R.delays(p)
+        day = lambda i, v: {"day": f"2026-12-{20 + i}", "seconds_after_window": v}  # noqa: E731
+        for bad in ([day(i, v) for i, v in enumerate((870, 871, 872, 873, x))] for x in (-1, 0, math.nan, math.inf, None, True, "900", 1e6)):
+            with open(p, "w") as f:
+                json.dump({"sessions": bad}, f)
+            with self.assertRaises(I.MissingData):
+                R.delays(p)
+        with open(p, "w") as f:                                 # five days, one of them twice
+            json.dump({"sessions": [day(i, 900) for i in (0, 1, 2, 3, 4, 4)]}, f)
+        with self.assertRaises(I.MissingData):
+            R.delays(p)
+
+    def test_every_module_the_result_uses_is_locked(self):
+        """The list is written by hand; this reads the imports."""
+        import ast
+        todo, seen = ["trading/inplay_run.py"], set()
+        while todo:
+            path = todo.pop()
+            if path in seen:
+                continue
+            seen.add(path)
+            with open(os.path.join(R.ROOT, path), encoding="utf-8") as f:
+                tree = ast.parse(f.read())
+            nodes = ast.walk(tree) if path == "trading/inplay_run.py" else tree.body
+            for n in (n for n in nodes if isinstance(n, ast.ImportFrom) and n.level):
+                base = os.path.dirname(path) if n.level == 1 else os.path.dirname(os.path.dirname(path))
+                for name in ([n.module] if n.module else [a.name for a in n.names]):
+                    at = f"{base}/{name.replace('.', '/')}"
+                    todo.append(at + ".py" if os.path.exists(os.path.join(R.ROOT, at + ".py")) else at + "/__init__.py")
+        self.assertEqual(seen - set(R.FROZEN), set())
+        self.assertEqual(len(R.FROZEN), len(set(R.FROZEN)))
+
+    def test_another_package_version_closes_the_lock(self):
+        self.write(self.lock)
+        k = R.locked(self.t.name)
+        self.assertEqual((k["names"]["code_sha256"], k["names"]["approval"]["comment"]), (G.digest_of(self.lock["sha256"]), 7))
+        for change in ({"numpy": "0"}, {"something-new": "1"}, {"python": "2.7"}):
+            with mock.patch.object(R, "environment", lambda now=R.environment(): {**now, **change}), self.assertRaisesRegex(R.NotLocked, "packages"):
+                R.locked(self.t.name)
+
+
+SOURCES = {"BC part": "4" * 64}
 
 
 class Judge(unittest.TestCase):
@@ -241,7 +409,7 @@ class Judge(unittest.TestCase):
             d += timedelta(days=6 if d.weekday() == 0 else 1 if d.weekday() < 4 else 3)
         data = {}
         for v in "BC":
-            rows = []
+            rows, later = [], dict(zip(cal, cal[1:]))
             for day in (x for x in cal if x >= R.TRAIN[v][0]):
                 for i in range(4):
                     x = rng.normal(size=5)
@@ -249,17 +417,17 @@ class Judge(unittest.TestCase):
                     pnl = bps / 1e4 * 5000
                     out = (pnl + 5000 + E.sale_fee(table, day, [(0, 100, 0.0, 0)])) / (100 * (1 - E.sale_fee(table, day, [(0, 1, 1.0, 0)]) + E.sale_fee(table, day, [(0, 1, 0.0, 0)])))
                     stress = 100 * (.02 + (50 + out) * I.SLIP) + E.sale_fee(table, day, [(0, 100, out, 0)])
-                    rows.append({"day": day, "symbol": f"S{i}", "sent": 305.0, "x": list(x), "status": "filled", "qty": 100, "bps": bps, "pnl": pnl, "stress": stress, "entry_from": 399.0, "exit_from": 23199.0, "planned_risk": 20.0,
-                                 "reason": "close", "carried": 0.0, "entry": [[400, 100, 50.0, .01]], "exit": [[23200, 100, out, .01]]})
+                    rows.append({"day": day, "after": later.get(day, ""), "ordered": 100, "symbol": f"S{i}", "sent": 305.0, "x": list(x), "status": "filled", "qty": 100, "bps": bps, "pnl": pnl, "stress": stress, "entry_from": 399.0, "exit_from": 23199.0, "planned_risk": 20.0,
+                                 "reason": "close", "carried": 0.0, "unprotected": 0.0, "entry": [[400, 100, 50.0, .01]], "exit": [[23200, 100, out, .01]]})
             for r in rows:
-                r["quiet"] = {k: r[k] for k in ("status", "qty", "bps", "pnl", "stress", "entry_from", "exit_from", "planned_risk", "reason", "carried", "entry", "exit")}
+                r["quiet"] = {k: r[k] for k in ("status", "qty", "bps", "pnl", "stress", "entry_from", "exit_from", "planned_risk", "reason", "carried", "unprotected", "entry", "exit")}
             data[v] = rows
         return data, cal
 
     def test_noise_fails_and_a_planted_edge_is_found(self):
         for edge, found in ((0, False), (12, True)):
             data, cal = self.study(edge)
-            r = R.judge(data, cal, draws=400)
+            r = R.judge(data, cal, SOURCES, draws=400)
             self.assertEqual(len(r["tests"]), 16)
             self.assertEqual((r["tests"]["B"]["reject"], r["tests"]["C"]["reject"]), (found, found))
             self.assertEqual(r["tests"]["B:trade_imbalance"]["reject"], found)
@@ -276,7 +444,7 @@ class Judge(unittest.TestCase):
             for r in data["B"]:
                 x = r if worse == "halt" else r["quiet"]
                 x["pnl"], x["bps"] = -abs(x["pnl"]), -abs(x["bps"])
-            r = R.judge(data, cal, draws=400)
+            r = R.judge(data, cal, SOURCES, draws=400)
             self.assertEqual((r["tests"]["B"]["reject"], r["tests"]["C"]["reject"]), (False, True))
             self.assertEqual(set(r["records"]["B"]["variants"]), {"quiet"})
             self.assertIn("also_quiet", E.evaluate(r["records"]["B"], R.EQUITY, n_trials=10)["profitability"]["gates"])
@@ -285,9 +453,9 @@ class Judge(unittest.TestCase):
         data, cal = self.study(12)
         del data["B"][-1]["quiet"]
         with self.assertRaises(KeyError):
-            R.judge(data, cal, draws=50)
+            R.judge(data, cal, SOURCES, draws=50)
         data, cal = self.study(12)
-        r = R.judge(data, cal, draws=50)["records"]["B"]
+        r = R.judge(data, cal, SOURCES, draws=50)["records"]["B"]
         r.pop("variants")
         e = E.evaluate(r, R.EQUITY, n_trials=10)["profitability"]
         self.assertEqual(e["gates"]["also_quiet"]["result"], "missing")
@@ -305,13 +473,73 @@ class Judge(unittest.TestCase):
                 self.assertGreaterEqual(r.entry[0][0], first)
                 self.assertLess(r.entry[0][0], first + 3)
 
+    def part(self, days, v="BC", dry=False, **sessions):
+        p = {"dry": dry, "versions": v, "days": days, "orders": {x: [] for x in v}, "data_sha256": "4" * 64, "sessions": {x: {d: {"eligible": 900, "orders": 0} for d in days} for x in v}}
+        return p | {"rows_sha256": R.rows_sha(p)}
+
     def test_every_session_exactly_once(self):
-        cal = [d for d in ("2020-08-17", "2023-01-03", "2024-01-02", "2026-12-21")]
-        part = lambda days, v="BC", dry=False: {"dry": dry, "versions": v, "days": days, "orders": {x: [] for x in v}}  # noqa: E731
+        cal, part = [d for d in ("2020-08-17", "2023-01-03", "2024-01-02", "2026-12-21")], self.part
         self.assertEqual(R.join([part(cal[:2]), part(cal[2:])], cal), {"B": [], "C": []})
         for parts in ([part(cal[:2])], [part(cal), part(cal[:1])], [part(cal, "B")], [part(cal, dry=True)]):
             with self.assertRaises(I.MissingData):
                 R.join(parts, cal)
+
+    def test_a_session_is_more_than_its_date(self):
+        """Dates that are all there prove nothing about the orders inside them."""
+        cal = ["2020-08-17", "2024-01-02"]
+        data, _ = self.study(12)
+        r = {**data["B"][0], "day": cal[0]}
+
+        def with_order(change=None, sign=True):
+            p = self.part(cal)
+            for v in "BC":
+                p["orders"][v] = [copy.deepcopy(r)]
+                p["sessions"][v][cal[0]]["orders"] = 1
+            p["rows_sha256"] = R.rows_sha(p)
+            if change:
+                change(p)
+                if sign:
+                    p["rows_sha256"] = R.rows_sha(p)
+            return p
+        self.assertEqual(len(R.join([with_order()], cal)["B"]), 1)
+        with self.assertRaises(I.MissingData):
+            R.join([with_order(lambda p: p["orders"]["B"][0].update(pnl=9e9), sign=False)], cal)
+        for change in (lambda p: p["orders"]["B"].clear(), lambda p: p["sessions"]["C"].pop(cal[1]), lambda p: p["sessions"]["B"][cal[1]].update(eligible=0), lambda p: p["orders"]["B"].append(p["orders"]["B"][0]),
+                       lambda p: p["orders"]["B"][0].pop("quiet"), lambda p: p["orders"]["B"][0]["quiet"].update(pnl=None), lambda p: p["orders"]["B"][0].update(qty=99),
+                       lambda p: p["orders"]["B"][0]["exit"].clear(), lambda p: p["orders"]["B"][0].update(day="2021-01-04")):
+            with self.assertRaises(I.MissingData):
+                R.join([with_order(change)], cal)
+
+    def test_what_is_missing_is_found_before_the_only_permission_is_taken(self):
+        def without_judged(data):
+            data["C"] = [r for r in data["C"] if r["day"] < R.JUDGE[0]]
+
+        def same_outcome(data):                                 # the logistic model has nothing to learn and never settles
+            for r in data["B"]:
+                if r["day"] < R.JUDGE[0]:
+                    r["bps"] = 1.0
+        for change, says in ((without_judged, "nothing to judge"), (same_outcome, "converge"), (lambda data: data["B"][-1]["quiet"].pop("pnl"), "pnl"), (lambda data: data.pop("C"), "both versions")):
+            data, cal = self.study(12)
+            change(data)
+            with mock.patch.object(R, "claim") as taken, self.assertRaisesRegex((I.MissingData, KeyError), says):
+                R.judge(data, cal, SOURCES, draws=50)
+            taken.assert_not_called()
+        data, cal = self.study(12)
+        with mock.patch.object(R, "claim") as taken, self.assertRaises(I.MissingData):
+            R.judge(data, cal, {}, draws=50)
+        taken.assert_not_called()
+
+    def test_the_record_names_its_files_and_its_real_times(self):
+        data, cal = self.study(12)
+        x = data["B"][-3]                                       # caught overnight: sold in two parts on the next session
+        x.update(after="2026-12-22", reason="forced_overnight")
+        x["exit"] = [[23200, 60, x["exit"][0][2], .01], [I.NEXT_DAY + 1.5, 40, x["exit"][0][2], .01]]
+        x["quiet"].update(reason="forced_overnight", exit=x["exit"])
+        r = R.judge(data, cal, SOURCES, draws=50)["records"]["B"]
+        self.assertEqual((r["lock_sha256"], r["code_sha256"], r["data_sha256"], r["approval"]["comment"]), ("1" * 64, "2" * 64, G.digest_of(SOURCES), 7))
+        self.assertEqual(r["trades"][-1][:2], [x["day"] + "T09:36:40", x["day"] + "T15:56:40"])
+        self.assertEqual(r["trades"][-3][:2], [x["day"] + "T09:36:40", "2026-12-22T09:30:01.500000"])
+        self.assertEqual(E.evaluate(r, R.EQUITY, n_trials=10)["profitability"]["gates"]["record_agrees_with_its_trades"]["value"], [])
 
     def test_the_delay_of_a_day_does_not_depend_on_the_stretch(self):
         s = [870.0, 880.0, 890.0]

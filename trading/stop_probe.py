@@ -26,10 +26,13 @@ from datetime import datetime, timedelta, timezone
 
 from . import exposure
 from .bracket_probe import slim
-from .paper import EPS, FINAL, AlpacaPaper, _filled, _http, _num, _order_http, own_fills
+from .paper import EPS, FINAL, AlpacaPaper, _filled, _num, _order_http, iex_quote, own_fills, MAX_QUOTE_AGE_S, MAX_SPREAD
 from .race_probe import MAX_USD, Race, result
 
 KINDS = ("twice", "twice", "far", "twice", "twice", "near", "twice", "twice", "cancel")
+
+
+LOOKUPS, MAX_LOST = 8, 6                            # for a lost answer: this many looks, and this many rounds
 
 
 class Halt(RuntimeError):
@@ -48,13 +51,35 @@ class StopProbe(Race):
             self.sleep(step)
             waited += step
 
-    quoted_at = None                                  # the broker's time of the last price, if the source tells it
+    quoted_at = None                                  # the exchange's own time of the last quote
+    quote2 = None                                     # symbol -> (bid, ask, time): the source the runner's exit uses
 
     def price(self) -> float:
-        self.read = [self.now(), None]
-        px = super().price()
-        self.read[1] = self.now()
-        return px
+        """The ask of a quote at most ``MAX_QUOTE_AGE_S`` old, by the same rule as the runner's exit."""
+        t0 = self.now()
+        while True:
+            self.read = [self.now(), None]
+            try:
+                bid, ask, at = self.quote2(self.sym)
+                self.read[1] = self.now()
+                age = (self.read[1] - at).total_seconds()
+                if 0 < bid <= ask <= bid * (1 + MAX_SPREAD) and -1 <= age <= MAX_QUOTE_AGE_S:
+                    self.quoted_at, self.quote_age = at.isoformat(), round(age, 3)
+                    return ask
+            except (RuntimeError, OSError, ValueError, TypeError, KeyError):
+                pass
+            if (self.now() - t0).total_seconds() > 10:
+                raise Halt("no fresh quote")
+            self.sleep(.5)
+
+    def alone(self) -> None:
+        """Nobody else in this symbol: no position, no working order, and no order at all that is not ours since the start."""
+        after = (self.start - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
+        rows = self.b.orders(self.sym, after)
+        others = [o["id"] for o in rows if not str(o.get("client_order_id", "")).startswith(self.tag)]
+        busy = [x["id"] for o in rows for x in (o, *(o.get("legs") or [])) if x["status"] not in FINAL]
+        if others or busy or self.b.position(self.sym):
+            raise Halt(f"not alone in {self.sym}: {len(others)} orders of others, {len(busy)} working, or a position")
 
     def window(self, ref: float, sent, old: str, stop: float) -> dict:
         """From the moment the price was asked for until the old stop was seen replaced: all of it, not
@@ -66,7 +91,7 @@ class StopProbe(Race):
             pass
         end = self.now()
         t = lambda x: x.isoformat() if x else None  # noqa: E731
-        return {"price": ref, "price_trade_at": self.quoted_at, "read_sent": t(self.read[0]), "read_done": t(self.read[1]), "move_sent": t(sent), "move_done": t(done), "confirmed": t(end),
+        return {"price": ref, "price_quoted_at": self.quoted_at, "price_age_s": self.quote_age, "read_sent": t(self.read[0]), "read_done": t(self.read[1]), "move_sent": t(sent), "move_done": t(done), "confirmed": t(end),
                 "broker_replaced_at": (o or {}).get("replaced_at"), "old_status": (o or {}).get("status"), "old_filled": (o or {}).get("filled_qty"), "old_stop": stop,
                 "move_s": round((done - sent).total_seconds(), 3), "whole_s": round((end - self.read[0]).total_seconds(), 3)}
 
@@ -82,6 +107,7 @@ class StopProbe(Race):
             return None, str(e)[:160]
 
     def round(self, how: str) -> dict:
+        self.alone()
         self.n += 1
         out: dict = {"round": self.n, "how": how}
         ref = self.price()
@@ -118,24 +144,41 @@ class StopProbe(Race):
     def lose(self, old: str, price: float, out: dict) -> dict:
         cid, t0 = f"{self.tag}-x-{self.n}", self.now()
         body = {"stop_price": f"{price:.2f}", "client_order_id": cid}
-        self.b._once("PATCH", f"/v2/orders/{old}", body)      # what it says is not looked at
-        found = None
-        while found is None and (self.now() - t0).total_seconds() < 10:
-            found = self.b.by_client_id(cid)
+        try:
+            self.b._once("PATCH", f"/v2/orders/{old}", body)  # what it says is not looked at
+        except RuntimeError as e:                             # really lost: the same case, only true
+            out["really_lost"] = str(e)[:160]
+        found, looks = None, 0
+        while found is None and looks < LOOKUPS and (self.now() - t0).total_seconds() < 10:
+            if looks:
+                self.sleep(min(2.0, .25 * 2 ** (looks - 1)))
+            looks += 1
+            try:
+                found = self.b.by_client_id(cid)
+            except RuntimeError as e:
+                out["lookup_error"] = str(e)[:160]
+        out["lookups"] = looks
         out["found_after_s"] = round((self.now() - t0).total_seconds(), 3)
         if found is None:
             raise Halt("the new stop cannot be found by its id")
         out["asked_again"] = []
         for other in (cid, f"{self.tag}-z-{self.n}"):
             status, data = self.b._once("PATCH", f"/v2/orders/{old}", {**body, "client_order_id": other})
-            out["asked_again"].append({"same_id": other == cid, "status": status, "message": data.get("message") if isinstance(data, dict) else None})
-            if status in (200, 201):
+            got = data.get("id") if isinstance(data, dict) and status in (200, 201) else None
+            # A yes can be the answer about the order we have already (harmless), or a new order (never allowed).
+            kind = "refused" if got is None else "same order shown again" if got == found["id"] and data.get("client_order_id") == cid else "NEW ORDER"
+            out["asked_again"].append({"same_id": other == cid, "status": status, "message": data.get("message") if isinstance(data, dict) else None, "meaning": kind})
+            if kind == "NEW ORDER":
+                self.b.cancel(got)
                 raise Halt("a stop that was replaced already was replaced once more")
+        # The broker's own records decide, not the answers: who names whom, and is there an order under the other id?
+        if self.b.by_client_id(f"{self.tag}-z-{self.n}") is not None:
+            raise Halt("the second request left an order behind")
         rows, _ = self.history()
-        all_ = [x for o in rows for x in (o, *(o.get("legs") or []))]
-        out["successors"] = sum(x.get("replaces") == old for x in all_)
-        if out["successors"] != 1:
-            raise Halt(f"{out['successors']} successors of one stop")
+        all_ = {x["id"]: x for o in self.raw for x in (o, *(o.get("legs") or []))}
+        out["successors"] = sum(x.get("replaces") == old for x in all_.values())
+        if out["successors"] != 1 or all_.get(old, {}).get("replaced_by") != found["id"] or found.get("replaces") != old:
+            raise Halt(f"{out['successors']} successors of one stop, which names {all_.get(old, {}).get('replaced_by')}")
         return found
 
     def again(self, new: dict, ref: float, out: dict) -> dict:
@@ -275,6 +318,16 @@ def race(rows: list[dict], ex: dict) -> dict:
     return {"replaced": sum(bool(x.get("replaces")) for x in all_.values()), "after_a_partial_fill": seen, "verdict": "failed" if bad else "seen_correct" if done else "seen_not_finished" if seen else "untested"}
 
 
+def brief(out: dict) -> dict:
+    """What a public log may show: counts, seconds and verdicts. No order, no price, no sentence of the broker."""
+    r = out.get("result") or {}
+    return {"rounds_asked": out.get("rounds_asked"), "rounds_complete": out.get("rounds_complete"), "halted": bool(out.get("halted")), "verdict": (out.get("race") or {}).get("verdict"),
+            "mid_fill_moves": len((out.get("race") or {}).get("after_a_partial_fill") or []), "never_reversed": r.get("never_reversed"), "flat": r.get("position_left") == 0,
+            "rounds": [{"round": x.get("round"), "how": x.get("how"), "complete": bool(x.get("complete")), "no_stop_s": x.get("no_stop_s"), "found_after_s": x.get("found_after_s"), "lookups": x.get("lookups"),
+                        "successors": x.get("successors"), "asked_again": [a["meaning"] for a in x.get("asked_again", [])]} for x in out.get("rounds", [])],
+            "windows": out.get("windows")}
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--symbol", default="SPY")
@@ -286,26 +339,21 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     if not a.send_paper_orders:
         raise SystemExit("nothing sent: this experiment needs --send-paper-orders")
+    if "lost" in a.kinds and a.rounds > MAX_LOST:
+        raise SystemExit(f"a lost answer: at most {MAX_LOST} rounds")
     key, secret = os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", "")
     with open(os.path.join(os.path.dirname(__file__), "paper.json"), encoding="utf-8") as f:
         bot = json.load(f)["symbol"]
     requests: list = []
     clock = lambda: datetime.now(timezone.utc)  # noqa: E731
     p = StopProbe(AlpacaPaper(key, secret, http=logged(_order_http, requests, clock)), a.symbol, bot, qty=a.qty)
-    head = {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret}
 
-    def last(s):
-        status, d = _http("GET", f"https://data.alpaca.markets/v2/stocks/{s}/trades/latest?feed=iex", head)
-        if status != 200:
-            raise RuntimeError(f"latest trade -> {status}")
-        p.quoted_at = d["trade"].get("t")
-        return _num(d["trade"]["p"], "last price")
-    p.quote = last
+    p.quote2 = lambda s: iex_quote(s, key, secret)
     out = p.run(a.rounds, a.kinds.split(","))
     out["requests"] = requests
     with open(a.out, "w", encoding="utf-8") as f:
         json.dump(out, f, indent=1, default=str)
-    print(json.dumps({"rounds": out["rounds"], "result": out.get("result"), "race": out.get("race"), "windows": out.get("windows"), "rounds_complete": out.get("rounds_complete"), "halted": out.get("halted")}, indent=1, default=str))
+    print(json.dumps(brief(out), indent=1, default=str))
     r = out.get("result")
     return 0 if r and not out.get("halted") and out["rounds_complete"] == out["rounds_asked"] and out["race"]["verdict"] != "failed" and r["never_reversed"] and abs(r["net"]) < EPS and not r["position_left"] else 1
 

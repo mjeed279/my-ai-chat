@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import re
+import os
 import unittest
 from datetime import datetime, timezone
 from unittest import mock
@@ -245,6 +246,16 @@ class Whole(unittest.TestCase):
                 self.clean(text)
                 self.assertNotIn("paper_comparison", text)
                 self.assertNotIn("paper runner's orders", text)
+
+
+
+class Committed(unittest.TestCase):
+    def test_no_result_file_names_an_order_of_the_broker(self):
+        import glob
+        import re
+        for p in glob.glob(os.path.join(os.path.dirname(__file__), "..", "..", "coordination", "results", "*")):
+            with self.subTest(os.path.basename(p)), open(p, encoding="utf-8") as f:
+                self.assertIsNone(re.search(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}", f.read()))
 
 
 if __name__ == "__main__":

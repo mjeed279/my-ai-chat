@@ -14,7 +14,7 @@ DAYS = ["2024-01-09", "2024-01-10", "2024-01-11", "2024-01-12"]
 
 
 def item(s, day, a, end="", b="", reason="LUDP"):
-    f = {"IssueSymbol": s, "HaltDate": day, "HaltTime": a, "IssueName": "x &amp; y", "Market": "Q", "ReasonCode": reason, "PauseThresholdPrice": "", "ResumptionDate": end, "ResumptionQuoteTime": b, "ResumptionTradeTime": b}
+    f = {"IssueSymbol": s, "HaltDate": day, "HaltTime": a, "IssueName": "x &amp; y", "Mkt": "Q", "ReasonCode": reason, "PauseThresholdPrice": "", "ResumptionDate": end, "ResumptionQuoteTime": b, "ResumptionTradeTime": b}
     return "<item><title>x</title>" + "".join(f"<ndaq:{k}>{v}</ndaq:{k}>" for k, v in f.items()) + "</item>"
 
 

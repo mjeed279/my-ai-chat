@@ -18,7 +18,7 @@ import xml.etree.ElementTree as ET
 from datetime import date, datetime, time, timedelta
 
 FEED = "https://www.nasdaqtrader.com/rss.aspx?feed=tradehalts&haltdate={:%m%d%Y}"
-FIELDS = ("IssueSymbol", "HaltDate", "HaltTime", "ReasonCode", "Market", "ResumptionDate", "ResumptionTradeTime")
+FIELDS = ("IssueSymbol", "HaltDate", "HaltTime", "ReasonCode", "Mkt", "ResumptionDate", "ResumptionTradeTime")
 CLOSE = 23400.0
 EVERY = 61.0             # "Please do not query the data more than once a minute"
 
@@ -50,7 +50,7 @@ def parse(text: str, day: str) -> list[dict]:
         if datetime.strptime(r["HaltDate"], "%m/%d/%Y").date().isoformat() != day:
             raise UnknownDay(f"a row of {r['HaltDate']}")
         end = datetime.strptime(r["ResumptionDate"], "%m/%d/%Y").date().isoformat() if r["ResumptionDate"] else None
-        out.append({"symbol": r["IssueSymbol"], "from": clock(r["HaltTime"]), "reason": r["ReasonCode"], "market": r["Market"],
+        out.append({"symbol": r["IssueSymbol"], "from": clock(r["HaltTime"]), "reason": r["ReasonCode"], "market": r["Mkt"],
                     "until_day": end, "to": clock(r["ResumptionTradeTime"]) if end and r["ResumptionTradeTime"] else None})
     if not out:
         raise UnknownDay("an empty list")

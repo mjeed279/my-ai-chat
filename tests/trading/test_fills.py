@@ -1,5 +1,8 @@
+import contextlib
+import io
 import unittest
 from datetime import datetime, timezone
+from unittest import mock
 
 from trading import fills
 
@@ -20,7 +23,7 @@ class Audit(unittest.TestCase):
                         "2026-12-22T15:00:00.400Z", legs=[stop_leg]),
                   order(f"{P}-x-k-1", "sell", "675.50", "2026-12-22T15:30:00Z", "2026-12-22T15:30:00.2Z"),
                   order("someone-else", "buy", "1", "2026-12-22T15:00:00Z", "2026-12-22T15:00:01Z"),
-                  order(f"{P}-e-202612221100S", "sell", None, "2026-12-22T16:00:00Z", None, status="canceled")]
+                  order(f"{P}-e-202612221100S", "sell", None, "2026-12-22T16:00:00Z", None, status="canceled", qty="0")]
         quotes = {"2026-12-22T15:00": (675.00, 675.02), "2026-12-22T15:30": (675.50, 675.52),
                   "2026-12-22T15:20": (674.52, 674.54)}
 
@@ -46,6 +49,48 @@ class Audit(unittest.TestCase):
         self.assertEqual(summ["orders"], 3)
         self.assertEqual(summ["vs_mid_bps"]["n"], 3)
         self.assertIn("model_check", summ)
+
+    def one(self, **k):
+        o = {**order(f"{P}-e-1", "buy", "675.02", "2026-12-22T15:00:00Z", "2026-12-22T15:00:01Z"), "qty": "7", **k}
+        return fills.audit([o], P, lambda *a: (675.0, 675.02), lambda *a: 675.0)
+
+    def test_an_unknown_side_is_refused_not_a_sale(self):
+        self.assertEqual([self.one(side=s)[0]["vs_touch_bps"] > 0 for s in ("sell", "sell_short")], [False, False])
+        for side in ("BUY", "buy_to_cover", "", None):
+            with self.assertRaises(ValueError):
+                self.one(side=side)
+
+    def test_a_quantity_or_price_that_is_not_one_is_refused(self):
+        self.assertEqual([len(self.one(filled_qty=q)) for q in (None, "", 0, 0.0, "0", "0.00", "7", 7)], [0, 0, 0, 0, 0, 0, 1, 1])
+        for k in ({"filled_qty": "nan"}, {"filled_qty": "-7"}, {"filled_qty": "x"}, {"filled_qty": True}, {"filled_qty": "8"}, {"qty": "0"}, {"filled_avg_price": "0"},
+                  {"filled_avg_price": "-1"}, {"filled_avg_price": "inf"}, {"filled_avg_price": None}, {"type": "stop", "stop_price": "nan"}):
+            with self.assertRaises(ValueError, msg=k) as e:
+                self.one(**k)
+            self.assertNotRegex(str(e.exception), r"\d")                # the log is public
+        with self.assertRaises(ValueError):
+            fills.audit([order(f"{P}-e-1", "buy", "675.02", "2026-12-22T15:00:00Z", None)], P, lambda *a: (0.0, 675.02), lambda *a: None)
+
+    def test_a_target_is_not_a_stop(self):
+        leg = lambda cid, typ, **k: {**order(cid, "sell", "680", "2026-12-22T15:00:00Z", "2026-12-22T15:20:00Z", typ=typ), **k}  # noqa: E731
+        legs = [leg("a", "limit"), leg("b", "stop", stop_price="674"), leg("c", "trailing_stop"), leg(f"{P}-x-1-0", "limit"), leg("d", "odd")]
+        rows = fills.audit([order(f"{P}-e-1", "buy", "675.02", "2026-12-22T15:00:00Z", "2026-12-22T15:00:01Z", legs=legs)], P, lambda *a: (675.0, 675.02), lambda *a: 675.0)
+        self.assertEqual([r["kind"] for r in rows], ["entry", "target", "stop", "stop", "exit", "other"])
+        t = rows[1]
+        self.assertTrue(t["latency_s"] is None and "bar_open" not in t and "timing_bps" not in t and "vs_stop_bps" not in t)
+        self.assertEqual(fills.calibrate(rows)["fills"], 2)
+
+    def test_an_error_on_github_names_only_its_kind_and_place(self):
+        def breaks():
+            raise RuntimeError("7 shares at 663.5")
+        for github in ("true", ""):
+            err = io.StringIO()
+            with mock.patch.dict("os.environ", {"GITHUB_ACTIONS": github}), contextlib.redirect_stderr(err):
+                if github:
+                    self.assertEqual(fills.quiet(breaks), 1)
+                    self.assertRegex(err.getvalue(), r"^failed: RuntimeError at test_fills.py:\d+\n$")
+                else:
+                    with self.assertRaises(RuntimeError):
+                        fills.quiet(breaks)
 
     def test_client_refuses_everything_but_get(self):
         calls = []

@@ -13,6 +13,9 @@ of its entries) on one day:
 - vs_stop_bps for stops: against the stop price.
 - latency_s: submitted to filled.
 
+A bracket's target is a resting order like a stop: it is listed apart and never counted as one. An
+order whose side, quantity or price cannot be read stops the audit; it is never guessed.
+
 Positive bps = worse for us. Alpaca paper fills are simulated: they reflect the quote, not
 queue position or our own impact, so these numbers bound real slippage from below. The
 broker client here refuses anything but GET.
@@ -24,6 +27,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import statistics
 import sys
@@ -35,6 +39,8 @@ from . import public
 from .alpaca_data import NY, _get, fetch_bars
 
 MODEL_PER_SIDE_BPS = 0.37 + 0.25
+SIDE = {"buy": 1, "sell": -1, "sell_short": -1}
+RESTING = ("stop", "target")             # sent long before they fill: no latency, no bar open, and the quote at the fill
 
 
 def read_only(http):
@@ -43,6 +49,31 @@ def read_only(http):
             raise PermissionError(f"fill audit is read-only: refused {method} {url}")
         return http(method, url, headers, body)
     return call
+
+
+def quiet(main):
+    """A command whose failure prints, on GitHub, its kind and place only: the text of an error may carry account data."""
+    try:
+        return main()
+    except Exception as e:
+        if not public.on_github():
+            raise
+        at = e.__traceback__
+        while at.tb_next:
+            at = at.tb_next
+        print(f"failed: {type(e).__name__} at {os.path.basename(at.tb_frame.f_code.co_filename)}:{at.tb_lineno}", file=sys.stderr)
+        return 1
+
+
+def number(x, what: str, zero: bool = False) -> float:
+    """A positive finite number (or ``zero``), or an error that does not repeat the value."""
+    try:
+        v = float(x) if not isinstance(x, bool) else math.nan
+    except (TypeError, ValueError):
+        v = math.nan
+    if not math.isfinite(v) or v < 0 or (v == 0 and not zero):
+        raise ValueError(f"an order whose {what} is not a positive number")
+    return v
 
 
 def _ts(s: str | None) -> datetime | None:
@@ -70,12 +101,12 @@ def flatten(orders: list[dict], prefix: str) -> list[dict]:
 
 def kind(o: dict, prefix: str) -> str:
     cid = o.get("client_order_id") or ""
-    if o.get("_parent") or o.get("type") in ("stop", "stop_limit"):
+    if o.get("type") in ("stop", "stop_limit", "trailing_stop"):
         return "stop"
     for tag, name in (("-e-", "entry"), ("-x-", "exit"), ("-s-", "stop")):
         if cid.startswith(prefix + tag):
             return name
-    return "other"
+    return "target" if o.get("_parent") and o.get("type") == "limit" else "other"
 
 
 def audit(orders: list[dict], prefix: str, quote_at, bar_open_at) -> list[dict]:
@@ -83,30 +114,35 @@ def audit(orders: list[dict], prefix: str, quote_at, bar_open_at) -> list[dict]:
     -> float | None`` supply market data."""
     rows = []
     for o in flatten(orders, prefix):
-        if not float(o.get("filled_qty") or 0) or not o.get("filled_avg_price"):      # a cancelled order may have filled in part
+        qty = number(o.get("filled_qty") or 0, "filled quantity", zero=True)              # a cancelled order may have filled in part
+        if not qty:
             continue
-        side = 1 if o["side"] == "buy" else -1
-        px = float(o["filled_avg_price"])
+        px = number(o.get("filled_avg_price"), "fill price")
+        if o.get("side") not in SIDE:
+            raise ValueError("an order whose side is unknown")
+        if o.get("qty") is not None and qty > number(o["qty"], "quantity") + 1e-6:
+            raise ValueError("an order that filled more than its size")
+        side = SIDE[o["side"]]
         sub, fil = _ts(o.get("submitted_at")), _ts(o.get("filled_at"))       # none on a part: no other time says when it filled
         k = kind(o, prefix)
-        ref_t = fil if k == "stop" else sub              # a stop is sent long before it triggers
-        r = {"client_order_id": o.get("client_order_id"), "kind": k, "side": o["side"], "qty": float(o["filled_qty"]),
+        ref_t = fil if k in RESTING else sub             # a stop is sent long before it triggers
+        r = {"client_order_id": o.get("client_order_id"), "kind": k, "side": o["side"], "qty": qty,
              "price": px, "submitted_at": o.get("submitted_at"), "filled_at": o.get("filled_at"),
-             "latency_s": round((fil - sub).total_seconds(), 3) if sub and fil and k != "stop" else None}
+             "latency_s": round((fil - sub).total_seconds(), 3) if sub and fil and k not in RESTING else None}
         q = quote_at(o["symbol"], ref_t) if ref_t else None
         if q:
-            bid, ask = q
+            bid, ask = (number(x, "quote") for x in q)
             mid = (bid + ask) / 2
             r["quote_bid"], r["quote_ask"] = bid, ask
             r["vs_mid_bps"] = round(side * (px / mid - 1) * 1e4, 3)
             r["vs_touch_bps"] = round(side * (px / (ask if side > 0 else bid) - 1) * 1e4, 3)
-        op = bar_open_at(o["symbol"], sub) if sub and k != "stop" else None
+        op = bar_open_at(o["symbol"], sub) if sub and k not in RESTING else None
         if op:
-            r["bar_open"] = op
+            r["bar_open"] = number(op, "bar open")
             r["vs_bar_open_bps"] = round(side * (px / op - 1) * 1e4, 3)
         r.update(decompose(r, side))
         if k == "stop" and o.get("stop_price"):
-            r["vs_stop_bps"] = round(side * (px / float(o["stop_price"]) - 1) * 1e4, 3)
+            r["vs_stop_bps"] = round(side * (px / number(o["stop_price"], "stop price") - 1) * 1e4, 3)
         rows.append(r)
     return rows
 
@@ -118,7 +154,7 @@ def decompose(r: dict, side: int) -> dict:
     fill. A paper fill better than the touch is NOT a real advantage: slippage counts it as 0
     and flags it."""
     out = {}
-    if r.get("quote_bid") is None or r["kind"] == "stop":
+    if r.get("quote_bid") is None or r["kind"] in RESTING:
         return out
     bid, ask = r["quote_bid"], r["quote_ask"]
     mid = (bid + ask) / 2
@@ -266,4 +302,4 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(quiet(main))

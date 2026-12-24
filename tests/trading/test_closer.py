@@ -3,14 +3,15 @@ earlier process of the day had confirmed. Simulated broker, through the real cli
 import json
 import os
 import unittest
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, timedelta, timezone
 from unittest import mock
 
 from tests.trading import test_paper as P
 from tests.trading.test_network_faults import FAULTS, Killed, Wire, boom, ours_working, session, tape
 from tests.trading.test_paper import CFG, Clock, FakeAlpaca, breakout, calls, hold, iso, kinds, utc
 from trading import closer, run_journal
-from trading.closer import Closer, runner_at_work
+from trading import paper
+from trading.closer import Closer, every, runner_at_work
 from trading.paper import AlpacaPaper, Runner
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -295,14 +296,50 @@ class Faults(unittest.TestCase):
         self.assertEqual(kinds(cr)[-1], "closer_blind")
 
     def test_who_counts_as_a_runner(self):
-        def http(answer):
-            return lambda method, url, headers: answer
-        run = lambda title: {"display_title": title}                        # noqa: E731
-        for titles, want in ((["run"], True), (["scheduled"], True), (["flatten", "resume", "broker-check"], False), ([], False)):
-            self.assertEqual(runner_at_work("o/r", "t", http((200, {"workflow_runs": [run(t) for t in titles]}))), want)
+        now = datetime.now(timezone.utc)
+        stamp = lambda s: (now - timedelta(seconds=s)).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+
+        def ask(title="run", started=3000, beats=(), sure=False, answer=None):
+            runs = {"workflow_runs": [{"display_title": title, "id": 7, "head_sha": "c", "run_started_at": stamp(started)}] if title else []}
+
+            def http(method, url, headers, body=None):
+                return answer or (200, [{"context": f"pulse/paper-trading/{i}", "description": f"{w} {stamp(s)}"} for i, w, s in beats] if "/statuses" in url else runs)
+            return paper.at_work("o/r", "t", "paper-trading.yml", sure, http)
+        for title, want in (("run", True), ("scheduled", True), ("flatten", False), ("resume", False), ("broker-check", False), (None, False)):
+            self.assertEqual(ask(title), want)
+        # GitHub says "in progress" in every line below: the heartbeat decides
+        self.assertTrue(ask(beats=[(7, "alive", 100)], sure=True))
+        self.assertTrue(ask(beats=[(7, "stuck", 500), (7, "alive", 100)], sure=True))
+        self.assertTrue(ask(beats=[(7, "alive", 900)]))               # GitHub may have refused the heartbeat; the stop still works
+        self.assertFalse(ask(beats=[(7, "alive", 1500)]))             # hung, or its machine is gone
+        self.assertFalse(ask(beats=[(7, "alive", 400), (7, "stuck", 100)]))
+        self.assertFalse(ask(beats=[(8, "alive", 100)], sure=True))   # another run's
+        self.assertTrue(ask(started=100, sure=True))                  # it has only just begun
+        self.assertTrue(ask())                                        # no heartbeat at all proves no absence
+        self.assertFalse(ask(sure=True))                              # but nobody may rely on it either
         for bad in ((500, None), (200, None), (200, {}), (404, {"message": "x"})):
             with self.assertRaises(RuntimeError):
-                runner_at_work("o/r", "t", http(bad))
+                ask(answer=bad)
+        self.assertTrue(runner_at_work("o/r", "t", lambda m, u, h, b=None: (200, [] if "/statuses" in u else {"workflow_runs": [{"display_title": "run", "id": 1, "head_sha": "c", "run_started_at": stamp(9)}]})))
+
+    def test_github_is_not_asked_at_every_look_not_even_after_an_error(self):
+        t, n = [0.0], []
+
+        def fn():
+            n.append(t[0])
+            if len(n) == 2:
+                raise RuntimeError("no answer")
+            return True
+        ask = every(30, fn, clock=lambda: t[0])
+        self.assertTrue(ask() and ask())
+        t[0] = 31
+        with self.assertRaises(RuntimeError):
+            ask()
+        with self.assertRaises(RuntimeError):
+            ask()                                              # still the same answer, without a request
+        t[0] = 61
+        self.assertTrue(ask())
+        self.assertEqual(n, [0.0, 31, 61])
 
 
 class Coverage(unittest.TestCase):
@@ -409,7 +446,8 @@ class SetUp(unittest.TestCase):
         with open(os.path.join(ROOT, ".github", "workflows", "paper-closer.yml"), encoding="utf-8") as f:
             text = f.read()
         self.assertIn("group: paper-closer\n", text)
-        self.assertNotIn("write", text)
+        may = [x.split("#")[0].strip() for x in text.splitlines() if "write" in x and not x.strip().startswith("#")]
+        self.assertEqual(may, ["statuses: write"])               # its heartbeat; no code, no run of a workflow
         self.assertNotIn("inputs", text)
 
     def test_it_refuses_replace_and_a_missing_view_of_the_runner(self):

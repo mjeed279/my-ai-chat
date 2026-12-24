@@ -35,7 +35,7 @@ import urllib.request
 import zipfile
 from datetime import date, datetime, timedelta, timezone
 
-from . import closer, public, run_journal
+from . import closer, public, run_journal, sealed
 from .paper import NY, AlpacaPaper
 
 GAP = timedelta(seconds=60)
@@ -189,7 +189,7 @@ def collect(repo: str, token: str, day: str, span: tuple[datetime, datetime], ge
             if len(found) == 1:
                 try:
                     with zipfile.ZipFile(io.BytesIO(get(f"{base}/artifacts/{found[0]['id']}/zip", token))) as z:
-                        x["events"] = run_journal.events("".join(z.read(n).decode() for n in z.namelist() if n.endswith(".jsonl")))
+                        x["events"] = run_journal.events(sealed.read({n: z.read(n) for n in z.namelist()}))
                     for e in x["events"]:
                         run_journal.when(e)                      # here every line needs its time
                     x["problem"] = None if x["events"] else "an empty log"

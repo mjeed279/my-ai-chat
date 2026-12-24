@@ -72,6 +72,15 @@ def lines(rows: list[dict]) -> list[dict]:
     return [event(e) for e in rows if e.get("kind") in RUNNING or str(e.get("kind")).startswith("closer_")]
 
 
+def show(line: str) -> None:
+    """Prints one line of a log. Where the output is public: only how the process runs, never what it traded."""
+    if not on_github():
+        print(line, flush=True)
+        return
+    for e in lines([json.loads(line)]):
+        print(json.dumps(e), flush=True)
+
+
 def result(r: dict, raw=None) -> dict:
     """A matching without the numbers of the account: ``others`` is how many, a reason is its code."""
     codes = sorted({next((c for c, p in CODES if re.search(p, w)), "other") for w in r["reasons"]})

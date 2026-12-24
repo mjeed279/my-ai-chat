@@ -1,16 +1,16 @@
 name: Trading engine
 on:
   push:
-    paths: ['trading/**', 'tests/trading/**', '.github/workflows/trading.yml']
+    paths: ['trading/**', 'tests/trading/**', 'cloudflare/paper-watchdog/**', '.github/workflows/trading.yml', '.github/workflows/paper-*.yml']
   pull_request:
-    paths: ['trading/**', 'tests/trading/**', '.github/workflows/trading.yml']
+    paths: ['trading/**', 'tests/trading/**', 'cloudflare/paper-watchdog/**', '.github/workflows/trading.yml', '.github/workflows/paper-*.yml']
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   unit:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:

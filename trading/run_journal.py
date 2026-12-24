@@ -21,6 +21,8 @@ import urllib.request
 import zipfile
 from datetime import date, datetime, timedelta
 
+from . import sealed
+
 API = "https://api.github.com"
 WORKFLOW = "paper-trading.yml"
 READ = "journal_read"
@@ -188,7 +190,7 @@ def unresolved(repo: str, token: str, run_id: str, day: date, get=_get) -> Unkno
             for a in sorted(found, key=lambda a: (str(a.get("created_at")), a["id"]), reverse=True):       # newest first, like the runs
                 try:
                     with zipfile.ZipFile(io.BytesIO(get(f"{base}/artifacts/{a['id']}/zip", token))) as z:
-                        text = "".join(z.read(n).decode() for n in z.namelist() if n.endswith(".jsonl"))
+                        text = sealed.read({n: z.read(n) for n in z.namelist()})
                     rows = events(text)
                     if not rows:
                         raise ValueError("no events in it")

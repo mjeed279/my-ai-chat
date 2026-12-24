@@ -4,6 +4,9 @@ The opening print, the previous close and the minute range drive ORB and
 noise_momentum, so this measures exactly those, per symbol:
 
     python -m trading.compare_feeds --iex-dir data/iex --sip-dir data/sip --symbols SPY,QQQ
+
+A file whose record names another feed than its directory is refused: comparing a feed with itself
+would report a perfect match. Minutes with an unknown volume do not enter the volume share.
 """
 
 from __future__ import annotations
@@ -49,7 +52,7 @@ def compare(iex, sip) -> dict:
         s = si.get(b.ts)
         if s and s.high > s.low:
             rng.append((b.high - b.low) / (s.high - s.low))
-        if s and s.volume > 0:
+        if s and s.volume > 0 and b.volume >= 0:
             vol.append(b.volume / s.volume)
     r = lambda x: round(x, 4) if isinstance(x, float) else x
     return {k: r(v) for k, v in {
@@ -65,13 +68,18 @@ def compare(iex, sip) -> dict:
 
 
 def main(argv=None) -> dict:
-    from .data import load_csv
+    from .data import DataError, load_csv, record
     from .hours import regular
     ap = argparse.ArgumentParser()
     ap.add_argument("--iex-dir", required=True)
     ap.add_argument("--sip-dir", required=True)
     ap.add_argument("--symbols", default="SPY")
     a = ap.parse_args(argv)
+    for folder, feed in ((a.iex_dir, "iex"), (a.sip_dir, "sip")):
+        for s in a.symbols.split(","):
+            path = os.path.join(folder, f"{s}.csv")
+            if (record(path) or {}).get("feed", feed) != feed:
+                raise DataError(f"{path} holds {record(path)['feed']} data, not {feed}")
     out = {s: compare(regular(load_csv(os.path.join(a.iex_dir, f"{s}.csv"), s)), regular(load_csv(os.path.join(a.sip_dir, f"{s}.csv"), s)))
            for s in a.symbols.split(",")}
     print(json.dumps(out, indent=1))

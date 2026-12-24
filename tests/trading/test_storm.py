@@ -1,4 +1,6 @@
 """A fixed part of the storm (tests/trading/storm.py) on every push."""
+import json
+import os
 import unittest
 
 from tests.trading.storm import flaws
@@ -15,9 +17,44 @@ class Storm(unittest.TestCase):
                 self.assertEqual(flaws(seed)[0], [])
 
     def test_the_runner_and_the_closer_in_the_same_storm(self):
+        entries = 0
         for seed in range(24):
             with self.subTest(seed):
-                self.assertEqual(flaws(seed, closer=True)[0], [])
+                out, _, b, _ = flaws(seed, closer=True)
+                self.assertEqual(out, [])
+                entries += b.facts["entries"]
+        self.assertGreaterEqual(entries, 24)                    # without a trade it proves nothing
+
+    def test_the_exit_that_moves_the_stop_in_the_same_storm(self):
+        """Isolated mode. 3 is the session that showed an hour of protection as an hour without."""
+        entries = 0
+        for seed in range(16):
+            with self.subTest(seed):
+                out, _, b, _ = flaws(seed, closer=True, mode="stop")
+                self.assertEqual(out, [])
+                entries += b.facts["entries"]
+        self.assertGreaterEqual(entries, 16)
+
+    def test_every_seed_that_once_left_a_part_bare(self):
+        """The 25 seeds of ``storm_entry_seeds.json``. With their faults: no reversal, nothing left, and what took
+        longer is red. Without the faults: no entry is bare for more than five seconds, at the live speed
+        and at the slow one at which they were found. A fault at that very moment can still make it longer:
+        no client can place a stop with a broker that does not answer."""
+        with open(os.path.join(os.path.dirname(__file__), "storm_entry_seeds.json"), encoding="utf-8") as f:
+            seeds = [r["seed"] for r in json.load(f)["rows"]]
+        self.assertEqual(len(seeds), 25)
+        entries = 0
+        for seed in seeds:
+            for speed, calm in ((1.0, False), (0.35, False), (1.0, True), (0.35, True)):
+                with self.subTest(seed=seed, speed=speed, calm=calm):
+                    out, _, b, _ = flaws(seed, closer=True, speed=speed, calm_=calm)
+                    self.assertEqual(out, [])
+                    entries += b.facts["entries"] if calm and speed < 1 else 0
+        self.assertGreaterEqual(entries, 25)                    # the days do contain trades
+
+    def test_the_storms_contain_trades(self):
+        """A session without an entry proves nothing."""
+        self.assertGreaterEqual(sum(flaws(seed)[2].facts["entries"] for seed in range(12)), 12)
 
     def test_a_failed_look_after_an_entry_is_repeated_in_seconds(self):
         looks, sent = [], []

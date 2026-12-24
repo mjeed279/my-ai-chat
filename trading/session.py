@@ -3,6 +3,9 @@
 A session counts only when all of this is true:
   - the runner's log has no silence over ``GAP`` from the open until it is flat, five minutes
     before the close, hand-overs between two runs included;
+  - it received the market meanwhile: a heartbeat proves a living process, not a working engine, so
+    the live bars that its logs count must make up ``BARS`` of those minutes. Whether its decisions
+    were right is asked by the matching and the nightly shadow replay, not here;
   - the independent closer was watching from the open to the close (``closer.coverage``);
   - the session ended in order, every run that touched it was green, from main, on its first
     attempt, and left a whole log, whatever its title; nobody pressed the emergency stop;
@@ -11,7 +14,11 @@ Anything unknown does not count. Nothing here trades, blocks an entry or touches
 
 The verdict is written to the branch ``paper-sessions``, one file a day, with the logs' kinds and times:
 GitHub deletes the logs after 90 days. The branch is public, so no amount, price or order id goes there
-(``public.py``). An existing day is never replaced.
+(``public.py``). An existing day is never replaced. Evidence can still arrive later: a run started
+again, a conclusion that changed, a later run that measures a breach in an old position. For a week
+every day that counts is asked again, and what contradicts its verdict is kept beside it, in
+``late/<day>.json`` (for the matching in ``late-matching``). Such a day does not count any more.
+A changed rule is no evidence: with the same runs and the same logs a day is not judged twice.
 """
 
 from __future__ import annotations
@@ -32,6 +39,9 @@ from .paper import NY, AlpacaPaper
 GAP = timedelta(seconds=60)
 FLAT = timedelta(minutes=5)
 BRANCH = "paper-sessions"
+BARS = 0.9
+LATE = timedelta(days=7)
+SHAPE = {"late": "sessions", "late-matching": "matching"}          # which list of public.py a folder of late evidence follows
 FIRST = "2026-12-23"              # the first kept session
 RUNNER, CLOSER = "paper-trading.yml", "paper-closer.yml"
 
@@ -70,6 +80,41 @@ def exposure_gaps(day: str, every: list[dict], runner: list[dict]) -> list[str]:
     return why
 
 
+def engine_gaps(logs: list[list[dict]], opened: datetime, until: datetime) -> list[str]:
+    """Did the engine get its bars? Every run counts its live ones when it ends or hands over."""
+    counts = [e.get("bars_live") for rows in logs for e in rows if e.get("kind") in ("handoff", "session_end") and opened < at(e["t"])]
+    if not counts or any(type(n) is not int or n < 0 for n in counts):
+        return ["the number of live bars is not known"]
+    want = (until - opened).total_seconds() / 60
+    return [f"{sum(counts)} live bars in {want:.0f} minutes"] if sum(counts) < BARS * want else []
+
+
+def told_later(day: str, runs: list[dict]) -> dict[str, list[str]]:
+    """{earlier day: reasons}: breaches that the runs of ``day`` measured in positions that ended before it."""
+    out: dict[str, set] = {}
+    for e in (e for r in runs for e in r["events"] or []):
+        if e.get("kind") == "exposure" and e.get("status") == "breach" and e.get("end") and not e.get("still_open"):
+            d = at(e["end"]).astimezone(NY).date().isoformat()
+            if d < day:
+                out.setdefault(d, set()).add(f"a run of {day} measured: exposure breach: {e.get('no_stop_s')}")
+    return {d: sorted(x) for d, x in out.items()}
+
+
+def changed(old: dict, runs: list[dict]) -> bool:
+    """Are these other runs, or other logs, than the kept verdict was made from?"""
+    key = lambda rows: sorted(json.dumps([r.get(k) for k in ("workflow", "id", "title", "conclusion")]) for r in rows)  # noqa: E731
+    return old.get("logs_sha256") != fingerprint(runs) or key((old.get("verdict") or {}).get("runs") or []) != key(runs)
+
+
+def fingerprint(runs: list[dict]) -> str:
+    return public.digest([r["events"] for r in runs])
+
+
+def record(v: dict, runs: list[dict]) -> dict:
+    """What is kept of a day."""
+    return {"verdict": v, "logs": {f"{r['workflow']}:{r['id']}": [public.event(e) for e in r["events"] or []] for r in runs}, "logs_sha256": fingerprint(runs)}
+
+
 def judge(day: str, hours: tuple[datetime, datetime] | None, runs: list[dict]) -> dict:
     """``runs``: [{workflow, id, title, conclusion, commit, events or None, problem}] of that day."""
     out = {"day": day, "commits": sorted({r["commit"] for r in runs}), "runs": [{k: r[k] for k in ("workflow", "id", "title", "conclusion")} for r in runs]}
@@ -94,6 +139,7 @@ def judge(day: str, hours: tuple[datetime, datetime] | None, runs: list[dict]) -
     why += [f"runner silent for {g['seconds']:.0f} s from {g['from']}" for g in quiet]
     if not any(e.get("kind") == "session_end" and at(e["t"]) >= close - FLAT for rows in logs for e in rows):
         why.append("the runner never ended the session")
+    why += engine_gaps(logs, opened, close - FLAT)
     watch = closer.coverage([r["events"] for r in his if r["events"]], opened, close, GAP)
     if watch["eligible"] is not True:
         why += [f"closer not watching for {g['seconds']:.0f} s from {g['from']}" for g in watch["gaps"] if g["seconds"] > GAP.total_seconds()]
@@ -140,9 +186,11 @@ def collect(repo: str, token: str, day: str, span: tuple[datetime, datetime], ge
                 try:
                     with zipfile.ZipFile(io.BytesIO(get(f"{base}/artifacts/{found[0]['id']}/zip", token))) as z:
                         x["events"] = run_journal.events("".join(z.read(n).decode() for n in z.namelist() if n.endswith(".jsonl")))
+                    for e in x["events"]:
+                        run_journal.when(e)                      # here every line needs its time
                     x["problem"] = None if x["events"] else "an empty log"
                 except (ValueError, zipfile.BadZipFile) as e:
-                    x["problem"] = f"a damaged log: {e}"[:120]
+                    x["events"], x["problem"] = None, f"a damaged log: {e}"[:120]
                 continue
             jobs = json.loads(get(f"{base}/runs/{r['id']}/jobs", token))["jobs"]
             if not found and r["conclusion"] == "cancelled" and not any(j.get("steps") or j.get("runner_id") for j in jobs):
@@ -174,14 +222,18 @@ def kept(repo: str, token: str, folder: str, get=run_journal._get) -> dict[str, 
     out = {}
     for x in rows:
         blob = json.loads(get(f"{run_journal.API}/repos/{repo}/git/blobs/{x['sha']}", token))
-        out[x["name"].removesuffix(".json")] = json.loads(base64.b64decode(blob["content"]))
+        try:
+            d = json.loads(base64.b64decode(blob["content"]))
+        except ValueError:
+            d = None
+        out[x["name"].removesuffix(".json")] = d if isinstance(d, dict) else {}       # a damaged file: the day is there and does not count
     return out
 
 
 def keep(repo: str, token: str, day: str, data: dict, folder: str = "sessions") -> str:
     """Creates the day's file. GitHub refuses to replace one when its hash is not given. Anybody can
     read the branch: anything that is not on the list of ``public.py`` raises before it is sent."""
-    public.check(folder, data)
+    public.check(SHAPE.get(folder, folder), data)
     q = urllib.request.Request(f"{run_journal.API}/repos/{repo}/contents/{folder}/{day}.json", method="PUT", headers={
         "Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
         data=json.dumps({"message": f"{folder}: {day}", "branch": BRANCH, "content": base64.b64encode(json.dumps(data, indent=1).encode()).decode()}).encode())
@@ -192,13 +244,25 @@ def keep(repo: str, token: str, day: str, data: dict, folder: str = "sessions") 
         return "already kept, not replaced" if e.code == 422 and b"sha" in e.read() else f"refused ({e.code})"
 
 
-def waiting(broker: AlpacaPaper, now: datetime, done, back: int = 14) -> list[str]:
-    """The finished sessions of the last two weeks without a verdict. GitHub starts scheduled jobs
-    hours late or not at all: a job that asked only about "today" would lose the day after midnight."""
+def waiting(broker: AlpacaPaper, now: datetime, done) -> list[str]:
+    """Every finished session since ``FIRST`` without a verdict. GitHub starts scheduled jobs hours late
+    or not at all: a job that asked only about "today" would lose the day after midnight, and one that
+    asked about two weeks would forget an older day without a word. A day whose logs GitHub has deleted
+    gets its verdict too: runs that left no log do not count."""
     last = now.astimezone(NY).date()
-    rows = broker._call("GET", f"/v2/calendar?start={last - timedelta(days=back)}&end={last}", shape=(list, ()))
+    rows = broker._call("GET", f"/v2/calendar?start={FIRST}&end={last}", shape=(list, ()))
     ends = {c["date"]: datetime.fromisoformat(f"{c['date']}T{c['close']}").replace(tzinfo=NY) for c in rows}
     return sorted(d for d, end in ends.items() if d not in done and FIRST <= d and now >= end + timedelta(minutes=5))
+
+
+def add_late(repo: str, token: str, day: str, v: dict, runs: list[dict], done: dict) -> int:
+    """Keeps evidence against a kept day beside it. 0 when that worked."""
+    data = record(v, runs)
+    print(json.dumps(v, indent=1))
+    said = keep(repo, token, day, data, "late")
+    print(f"{day}: late evidence {said}")
+    done[day] = data
+    return int(said not in ("kept", "already kept, not replaced"))
 
 
 def main(argv=None) -> int:
@@ -209,10 +273,14 @@ def main(argv=None) -> int:
     now = datetime.now(timezone.utc)
     repo, token = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"]
     broker = AlpacaPaper(os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", ""))
-    days, code = [date.fromisoformat(a.day).isoformat()] if a.day else waiting(broker, now, kept(repo, token, "sessions")), 0
+    old = kept(repo, token, "sessions")
+    late = kept(repo, token, "late") if a.keep else {}
+    counts = lambda d: (old.get(d, {}).get("verdict") or {}).get("eligible") is True and d not in late  # noqa: E731
+    days, code = [date.fromisoformat(a.day).isoformat()] if a.day else waiting(broker, now, old), 0
+    again = [d for d in sorted(old) if counts(d) and d not in days and d >= (now - LATE).date().isoformat()] if a.keep and not a.day else []
     if not days:
         print("no finished session waits for a verdict")
-    for day in days:
+    for day in [*days, *again]:
         try:
             h = hours(broker, day)
             if h and now < h[1] + timedelta(minutes=5):
@@ -222,11 +290,23 @@ def main(argv=None) -> int:
             print(f"{day}: not judged: {type(e).__name__}: {e}")
             code = 1
             continue
+        if a.keep:
+            for d, why in told_later(day, runs).items():
+                if counts(d):
+                    code |= add_late(repo, token, d, {"day": d, "eligible": False, "no_session": False, "reasons": why, "commits": [], "runs": []}, [], late)
+        if day in again and not (changed(old[day], runs) and counts(day)):
+            print(f"{day}: no new evidence")
+            continue
         v = judge(day, h, runs)
+        if day in again:
+            if v["eligible"]:
+                print(f"{day}: new evidence, and it still counts")
+            else:
+                code |= add_late(repo, token, day, v, runs, late)
+            continue
         print(json.dumps(v, indent=1))
         if a.keep and not v["no_session"]:
-            said = keep(repo, token, day, {"verdict": v, "logs": {f"{r['workflow']}:{r['id']}": [public.event(e) for e in r["events"] or []] for r in runs},
-                                          "logs_sha256": public.digest([r["events"] for r in runs])})
+            said = keep(repo, token, day, record(v, runs))
             print(said)
             code |= said not in ("kept", "already kept, not replaced")
     return code

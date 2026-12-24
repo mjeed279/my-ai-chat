@@ -1,4 +1,6 @@
 """E4: the runner's heartbeat and the rule that says whether a session counts."""
+import base64
+import contextlib
 import copy
 import io
 import json
@@ -9,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 from tests.trading.test_paper import calls, make, utc
-from trading import session as S
+from trading import public, session as S
 
 DAY, OPEN, CLOSE = "2026-12-28", datetime(2026, 12, 28, 14, 30, tzinfo=timezone.utc), datetime(2026, 12, 28, 21, tzinfo=timezone.utc)
 
@@ -34,8 +36,8 @@ def day():
     """Two runners with a hand-over of 8 s, two closers with one of 30 s."""
     cut, flat = OPEN + timedelta(hours=4), CLOSE - timedelta(minutes=5)
     run = lambda w, i, e: {"workflow": w, "id": i, "title": "run", "conclusion": "success", "commit": "c" * 40, "events": e, "problem": None}  # noqa: E731
-    return [run(S.RUNNER, 1, [*marks(OPEN + timedelta(seconds=7), cut), ev(cut, "handoff")]),
-            run(S.RUNNER, 2, [*marks(cut + timedelta(seconds=8), flat), ev(cut + timedelta(minutes=9), "entry", order="p-e-1", filled_qty=5), OLD, RECORD, ev(flat + timedelta(seconds=7), "session_end", trades_today=1)]),
+    return [run(S.RUNNER, 1, [*marks(OPEN + timedelta(seconds=7), cut), ev(cut, "handoff", bars_live=239)]),
+            run(S.RUNNER, 2, [*marks(cut + timedelta(seconds=8), flat), ev(cut + timedelta(minutes=9), "entry", order="p-e-1", filled_qty=5), OLD, RECORD, ev(flat + timedelta(seconds=7), "session_end", trades_today=1, bars_live=144)]),
             run(S.CLOSER, 3, [ev(OPEN + timedelta(seconds=6), "closer_watching"), *marks(OPEN + timedelta(seconds=26), cut, "closer_seen"), ev(cut, "closer_handoff", blind=False)]),
             run(S.CLOSER, 4, [ev(cut + timedelta(seconds=30), "closer_watching"), *marks(cut + timedelta(seconds=50), CLOSE - timedelta(seconds=20), "closer_seen"), ev(CLOSE - timedelta(seconds=9), "closer_done")])]
 
@@ -84,9 +86,19 @@ class Verdict(unittest.TestCase):
         self.assertIs(S.judge(DAY, (OPEN, CLOSE), [])["eligible"], False)
         self.assertEqual({k: S.judge(DAY, None, [])[k] for k in ("eligible", "no_session")}, {"eligible": False, "no_session": True})
 
+    def test_a_beating_engine_without_a_market_does_not_count(self):
+        """214: the marks alone were enough, whatever the engine received."""
+        def told(*n):
+            r = day()
+            r[0]["events"][-1]["bars_live"], r[1]["events"][-1]["bars_live"] = n
+            return S.judge(DAY, (OPEN, CLOSE), r)
+        self.assertTrue(told(239, 108)["eligible"])                      # 347 of 385 minutes
+        for n, why in (((239, 107), "346 live bars in 385 minutes"), ((0, 0), "0 live bars in 385 minutes"), ((None, 384), "the number of live bars is not known"), ((True, 384), "the number of live bars is not known")):
+            self.assertEqual(told(*n)["reasons"], [why])
+
     def test_two_versions_in_one_session_do_not_count_and_one_that_only_waited_does_not_matter(self):
         rows = day()
-        late = {**rows[0], "id": 9, "commit": "d" * 40, "events": [ev(CLOSE + timedelta(minutes=2), "alive"), ev(CLOSE + timedelta(minutes=2), "session_end", trades_today=1)]}
+        late = {**rows[0], "id": 9, "commit": "d" * 40, "events": [ev(CLOSE + timedelta(minutes=2), "alive"), ev(CLOSE + timedelta(minutes=2), "session_end", trades_today=1, bars_live=0)]}
         self.assertTrue(S.judge(DAY, (OPEN, CLOSE), [*rows, late])["eligible"])
         rows[1]["commit"] = "d" * 40
         r = S.judge(DAY, (OPEN, CLOSE), rows)
@@ -104,6 +116,7 @@ class Beat(unittest.TestCase):
         for late in (0, 35):
             r, b, _, _ = make(utc(9, 30, 5), avail_delay=late)
             r.run(max_minutes=400)
+            self.assertEqual(S.engine_gaps([r.events], utc(9, 30), utc(15, 55)), [])
             self.assertEqual(S.silences([r.events], utc(9, 30), utc(15, 55)), [])
             t = [S.at(e["t"]) for e in r.events if e["kind"] == "alive"]
             self.assertLessEqual(max(y - x for x, y in zip(t, t[1:])), timedelta(seconds=30))      # room for a slow answer
@@ -208,6 +221,24 @@ class Collect(unittest.TestCase):
             self.assertEqual(S.main(["--keep"]), 1)
         self.assertEqual(kept, ["2026-12-28"])
 
+    def test_a_day_is_not_forgotten_after_two_weeks(self):
+        b = mock.Mock()
+        b._call.side_effect = lambda m, path, shape: [{"date": d, "open": "09:30", "close": "16:00"} for d in ("2026-12-23", "2027-02-01") if d >= path.split("start=")[1][:10]]
+        self.assertEqual(S.waiting(b, datetime(2027, 2, 2, tzinfo=timezone.utc), {"2027-02-01"}), ["2026-12-23"])
+
+    def test_a_damaged_kept_file_is_a_day_that_does_not_count(self):
+        import base64
+        from trading.matching import counted
+        for text in (b"{", b"[1]", b"null"):
+            get = lambda u, t: json.dumps({"content": base64.b64encode(text).decode()} if "/git/blobs/" in u else [{"name": "2026-12-24.json", "sha": "s"}] if "/sessions?" in u else [{"name": "sessions"}]).encode()  # noqa: E731, B023
+            old = S.kept("o/r", "t", "sessions", get)
+            self.assertEqual(old, {"2026-12-24": {}})
+            self.assertEqual(counted({d: x.get("verdict") or {} for d, x in old.items()}, {})["counted"], [])
+
+    def test_a_line_without_its_time_is_a_damaged_log(self):
+        got = self.get([self.run_(1)], {"1": self.zip('{"t":"2026-12-28T14:30:00Z","kind":"alive"}\n{"kind":"alive"}\n')})
+        self.assertEqual((got[1]["events"], got[1]["problem"][:13]), (None, "a damaged log"))
+
     def test_kept_days_are_read_back(self):
         import base64
         blob = base64.b64encode(b'{"verdict": 1}').decode()
@@ -230,6 +261,106 @@ class Collect(unittest.TestCase):
         b._call.return_value = [{"date": "2026-12-28", "open": "09:30", "close": "16:00"}]
         with self.assertRaises(RuntimeError):
             S.hours(b, "2026-12-25")
+
+
+class Late(unittest.TestCase):
+    """218: a verdict was final whatever became known afterwards."""
+
+    def night(self, now, runs, branch):
+        """One nightly job. ``branch``: {folder: {day: file}}, filled by ``keep`` as GitHub would."""
+        out = io.StringIO()
+
+        def urlopen(q, timeout):
+            folder, name = q.full_url.split("/contents/")[1].split("/")
+            place = branch.setdefault(folder, {})
+            if name[:-5] in place:
+                raise urllib.error.HTTPError("u", 422, "", {}, io.BytesIO(b'"sha" wasn\'t supplied'))
+            place[name[:-5]] = json.loads(base64.b64decode(json.loads(q.data)["content"]))
+            r = mock.MagicMock()
+            r.__enter__.return_value.status = 201
+            return r
+
+        class Now(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return now
+        days = sorted(runs)
+        with mock.patch.object(S, "datetime", Now), mock.patch.object(S, "kept", lambda r, t, f, *a: dict(branch.get(f, {}))), mock.patch.object(S, "collect", lambda r, t, d, h: copy.deepcopy(runs[d])), \
+                mock.patch.object(S, "waiting", lambda b, n, old: [d for d in days if d not in old]), mock.patch("urllib.request.urlopen", urlopen), contextlib.redirect_stdout(out), \
+                mock.patch.object(S, "hours", lambda b, d: (OPEN + timedelta(days=int(d[-2:]) - 28), CLOSE + timedelta(days=int(d[-2:]) - 28))), \
+                mock.patch.dict("os.environ", {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "ALPACA_PAPER_KEY_ID": "PK-test", "ALPACA_PAPER_SECRET": "s"}):
+            return S.main(["--keep"]), out.getvalue()
+
+    def counts(self, branch):
+        from trading.matching import counted
+        return counted({d: x["verdict"] for d, x in branch["sessions"].items()}, {d: {"day": d, "matched": True} for d in branch["sessions"]}, branch.get("late", {}))["counted"]
+
+    def test_new_evidence_is_kept_beside_the_verdict_and_takes_the_day_out(self):
+        branch, evening = {}, CLOSE + timedelta(hours=1)
+        self.assertEqual(self.night(evening, {DAY: day()}, branch)[0], 0)
+        first = copy.deepcopy(branch["sessions"])
+        self.assertEqual(self.counts(branch), [DAY])
+        self.assertIn("no new evidence", self.night(evening + timedelta(hours=2), {DAY: day()}, branch)[1])
+        self.assertNotIn("late", branch)
+        changed = day()
+        changed[0].update(problem="started again (attempt 2): an earlier log may be hidden", events=None)
+        for days, want in ((9, [DAY]), (1, [])):                       # after a week it is not asked any more
+            self.night(evening + timedelta(days=days), {DAY: changed}, branch)
+            self.assertEqual((self.counts(branch), branch["sessions"]), (want, first))
+        self.assertIn("started again", str(branch["late"][DAY]["verdict"]["reasons"]))
+        before = copy.deepcopy(branch)
+        self.night(evening + timedelta(days=2), {DAY: day()}, branch)          # and it does not come back
+        self.assertEqual(branch, before)
+
+    def test_new_evidence_that_changes_nothing_and_a_new_rule_are_not_against_it(self):
+        branch, evening = {}, CLOSE + timedelta(hours=1)
+        self.night(evening, {DAY: day()}, branch)
+        more = [*day(), {**day()[0], "id": 9, "events": [ev(CLOSE + timedelta(minutes=2), "alive"), ev(CLOSE + timedelta(minutes=2), "session_end", trades_today=1, bars_live=0)]}]
+        self.assertIn("still counts", self.night(evening + timedelta(hours=2), {DAY: more}, branch)[1])
+        with mock.patch.object(S, "BARS", 2.0):
+            self.night(evening + timedelta(hours=2), {DAY: day()}, branch)
+        self.assertEqual((self.counts(branch), "late" in branch), ([DAY], False))
+
+    def test_a_breach_that_a_later_day_measures(self):
+        branch, evening, second = {}, CLOSE + timedelta(hours=1), "2026-12-29"
+        self.night(evening, {DAY: day()}, branch)
+
+        def shift(r):
+            return [{**x, "events": [{**e, **{k: (S.at(e[k]) + timedelta(days=1)).isoformat() for k in ("t", "start", "end") if k in e}} for e in x["events"]]} for x in r]
+        next_day = shift(day())
+        next_day[1]["events"].insert(5, {**RECORD, "status": "breach", "no_stop_s": 7.5, "t": next_day[1]["events"][4]["t"]})
+        self.night(evening + timedelta(days=1), {DAY: day(), second: next_day}, branch)
+        self.assertEqual(branch["late"][DAY]["verdict"]["reasons"], ["a run of 2026-12-29 measured: exposure breach: 7.5"])
+        self.assertEqual(self.counts(branch), [second])
+
+    def test_a_record_of_the_broker_that_changed_takes_a_matched_day_out(self):
+        from trading import matching as M
+        branch = {"sessions": {DAY: {"verdict": {"day": DAY, "eligible": True, "commits": ["c"]}}}, "matching": {DAY: {"result": {"day": DAY, "matched": True, "raw_sha256": public.digest("a")}}}}
+        base = {"day": DAY, "executions": 1, "positions": 1, "others": [], "states": {}, "config_commit": "c"}
+
+        def night(r, raw, now=CLOSE + timedelta(days=1)):
+            sent = []
+            with mock.patch.object(M, "datetime", mock.Mock(now=lambda tz: now)), mock.patch.object(S, "kept", lambda r, t, f, *a: dict(branch.get(f, {}))), mock.patch.object(M, "one_day", lambda *a: ({**base, **r}, raw)), \
+                    mock.patch.object(S, "keep", lambda r, t, d, x, f="sessions": (sent.append(f), branch.setdefault(f, {}).setdefault(d, x), "kept")[2]), contextlib.redirect_stdout(io.StringIO()) as out, \
+                    mock.patch.dict("os.environ", {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "ALPACA_PAPER_KEY_ID": "PK-test", "ALPACA_PAPER_SECRET": "s"}):
+                code = M.main(["--keep"])
+            text = out.getvalue()
+            return code, sent, json.loads(text[text.rindex('{\n "counted"'):])["counted"]
+        bad = {"matched": False, "reasons": ["7 shares of ours are still open"]}
+        self.assertEqual(night({"matched": True, "reasons": []}, "a"), (0, [], [DAY]))
+        self.assertEqual(night({"matched": True, "reasons": []}, "b"), (0, [], [DAY]))
+        self.assertEqual(night(bad, "a"), (0, [], [DAY]))                     # the same records: only a rule changed
+        self.assertEqual(night(bad, "b", CLOSE + timedelta(days=9)), (0, [], [DAY]))
+        self.assertEqual(night(bad, "b"), (1, ["late-matching"], []))
+        self.assertEqual(night({"matched": True, "reasons": []}, "a"), (0, [], []))
+        self.assertTrue(branch["matching"][DAY]["result"]["matched"])
+
+    def test_late_evidence_is_public_only_in_the_allowed_shape(self):
+        with mock.patch("urllib.request.urlopen") as sent:
+            for folder, data in (("late", {"verdict": {"equity": 1}}), ("late", {"result": {}}), ("late-matching", {"verdict": {}}), ("later", {"verdict": {}})):
+                with self.assertRaises(public.Private):
+                    S.keep("o/r", "t", DAY, data, folder)
+            sent.assert_not_called()
 
 
 if __name__ == "__main__":

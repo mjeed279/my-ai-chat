@@ -20,7 +20,9 @@ the job's log are public, so only codes, counts and one SHA-256 of the raw rows 
 (``public.py``); ``--details`` prints the reasons in full on the owner's own machine and is refused on
 GitHub. The logs come from the runs themselves, the symbol and the prefix from the configuration of the
 commit that traded, not from today's. A day that does not match is a red job. ``counted`` is the only place that joins the two: a session counts
-when its verdict is eligible AND its matching passed. No matching yet means it does not count.
+when its verdict is eligible AND its matching passed AND no late evidence stands against either. No
+matching yet means it does not count. The broker can correct its records afterwards: for a week a
+matched day is read again, and when other records no longer match, ``late-matching/<day>.json`` says so.
 """
 
 from __future__ import annotations
@@ -265,8 +267,9 @@ def match(day: str, prefix: str, symbol: str, orders: list[dict], fills: list[di
             "states": {s: sum(1 for i in ours if flat[i]["status"] == s and on(flat[i])) for s in sorted({flat[i]["status"] for i in ours if on(flat[i])})}}
 
 
-def counted(sessions: dict[str, dict], matchings: dict[str, dict]) -> dict:
-    """{day: verdict or matching result} -> the days that count, and why each other one does not."""
+def counted(sessions: dict[str, dict], matchings: dict[str, dict], late=()) -> dict:
+    """{day: verdict or matching result} -> the days that count, and why each other one does not.
+    ``late``: the days with evidence against them that came after their verdict."""
     out, no = [], {}
     for d in sorted(sessions):
         v, m = sessions[d], matchings.get(d)
@@ -274,6 +277,8 @@ def counted(sessions: dict[str, dict], matchings: dict[str, dict]) -> dict:
             no[d] = "a file about another day"
         elif v.get("eligible") is not True:
             no[d] = "not eligible"
+        elif d in late:
+            no[d] = "late evidence against it"
         elif m is None:
             no[d] = "not matched with the broker yet"
         elif m.get("matched") is not True:
@@ -333,7 +338,7 @@ def one_day(broker: AlpacaPaper, repo: str, token: str, day: str, verdict: dict,
 
 def main(argv=None) -> int:
     from .fills import read_only
-    from .session import kept, keep
+    from .session import LATE, kept, keep
     ap = argparse.ArgumentParser()
     ap.add_argument("--day", default="", help="one session; empty = every kept session that has no matching yet")
     ap.add_argument("--keep", action="store_true")
@@ -344,9 +349,13 @@ def main(argv=None) -> int:
     broker = AlpacaPaper(os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", ""), http=read_only(_http))
     repo, token = os.environ["GITHUB_REPOSITORY"], os.environ["GITHUB_TOKEN"]
     sessions, done, code = kept(repo, token, "sessions"), kept(repo, token, "matching"), 0
-    for day in [a.day] if a.day else sorted(set(sessions) - set(done)):
+    late, late_matching = kept(repo, token, "late"), kept(repo, token, "late-matching")
+    verdicts, results = {d: s.get("verdict") or {} for d, s in sessions.items()}, {d: m.get("result") or {} for d, m in done.items()}
+    recent = (datetime.now(timezone.utc) - LATE).date().isoformat()
+    again = [d for d in counted(verdicts, results, {*late, *late_matching})["counted"] if d >= recent] if a.keep and not a.day else []
+    for day in [a.day] if a.day else [*sorted(set(sessions) - set(done)), *again]:
         try:
-            r, raw = one_day(broker, repo, token, day, sessions[day]["verdict"])
+            r, raw = one_day(broker, repo, token, day, verdicts[day])
         except Exception as e:                       # one day does not hold up the others; the text may hold account data
             print(f"{day}: not matched yet: {type(e).__name__}" + (f": {e}" if a.details else ""))
             code = 1
@@ -354,14 +363,22 @@ def main(argv=None) -> int:
         if a.details:
             print(json.dumps(r, indent=1))
         data = public.check("matching", {"result": public.result(r, raw)})
-        done[day] = data
+        if day in again:
+            if r["matched"] or data["result"]["raw_sha256"] == results[day].get("raw_sha256"):
+                continue
+            late_matching[day] = data
+            said = keep(repo, token, day, data, "late-matching")
+            print(f"{day}: matched before, and the broker's records of today do not: {said}")
+            code = 1
+            continue
+        results[day] = data["result"]
         print(json.dumps(data["result"], indent=1))
         code |= not r["matched"]
         if a.keep:
             said = keep(repo, token, day, data, "matching")
             print(said)
             code |= said not in ("kept", "already kept, not replaced")
-    c = counted({d: s["verdict"] for d, s in sessions.items()}, {d: m["result"] for d, m in done.items()})
+    c = counted(verdicts, results, {*late, *late_matching})
     print(json.dumps(c, indent=1))
     return int(code)
 

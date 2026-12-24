@@ -1,9 +1,18 @@
-"""Plain data types shared by the engine. Times are exchange-local and naive."""
+"""Plain data types shared by the engine. Times are exchange-local and naive.
+
+``Bar`` and ``Signal`` carry what a feed or a strategy said, right or wrong: ``live_guard`` has to
+hold a broken bar to name what is wrong with it. They are therefore checked where they enter
+(``data.validate`` in the loader and the backtester, ``live_guard.BarFilter`` live, ``bad_signal``
+and ``RiskManager.size`` for signals). ``Trade`` is a fact the engine produced: it refuses nonsense.
+"""
 
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass
 from datetime import datetime
+
+UNKNOWN = math.nan      # a volume nobody reported. 0.0 means: reported, and nothing traded.
 
 
 @dataclass(frozen=True)
@@ -14,7 +23,7 @@ class Bar:
     high: float
     low: float
     close: float
-    volume: float = 0.0
+    volume: float = UNKNOWN
 
 
 @dataclass(frozen=True)
@@ -34,6 +43,12 @@ class Signal:
     reason: str = ""
 
 
+def bad_signal(s: Signal) -> bool:
+    """A signal no fill may be computed from (NaN compares false, so it would pass every later check)."""
+    return s.side not in (-1, 0, 1) or any(x is not None and not (math.isfinite(x) and x > 0)
+                                           for x in ((s.stop, s.target) if s.side else ()))
+
+
 @dataclass
 class Position:
     symbol: str
@@ -47,7 +62,7 @@ class Position:
 
     @property
     def side(self) -> int:
-        return 1 if self.qty > 0 else -1
+        return (self.qty > 0) - (self.qty < 0)      # 0 when flat: nothing is not a short
 
 
 @dataclass(frozen=True)
@@ -64,6 +79,12 @@ class Trade:
     risk_amount: float  # money at risk to the initial stop
     exit_reason: str
     reason: str
+
+    def __post_init__(self):
+        if (self.side not in (1, -1) or not self.qty > 0 or self.exit_ts < self.entry_ts
+                or not all(math.isfinite(x) for x in (self.qty, self.fees, self.net_pnl, self.risk_amount))
+                or not all(math.isfinite(x) and x > 0 for x in (self.entry_price, self.exit_price))):
+            raise ValueError(f"impossible trade: {self}")
 
     @property
     def r_multiple(self) -> float:

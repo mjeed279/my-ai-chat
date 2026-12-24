@@ -3,7 +3,7 @@ import unittest
 
 from tests.trading.storm import flaws
 from tests.trading.test_network_faults import FAULTS, session
-from tests.trading.test_paper import hold, utc
+from tests.trading.test_paper import hold
 
 
 class Storm(unittest.TestCase):
@@ -15,10 +15,12 @@ class Storm(unittest.TestCase):
                 self.assertEqual(flaws(seed)[0], [])
 
     def test_a_failed_look_after_an_entry_is_repeated_in_seconds(self):
-        looks = []
+        looks, sent = [], []
 
         def plan(i, method, path, at):
-            if "/positions/" in path and utc(10, 0) < at:
+            if method == "POST":
+                sent.append(at)
+            if "/positions/" in path and sent:
                 looks.append(at)
                 return (FAULTS["503"], "before") if len(looks) <= 6 else None
         r, b, _, _ = session(plan, path=hold, partial=3)

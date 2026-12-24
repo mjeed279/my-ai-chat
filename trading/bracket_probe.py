@@ -2,7 +2,14 @@
 
 It sends real PAPER orders, so it refuses to start unless ``--send-paper-orders`` is given, the
 market is open, the account holds nothing in the symbol and has no open order in it, and the
-symbol is not the one the bot trades. It always ends by closing what it opened.
+symbol is not the one the bot trades. It ends by closing what it opened: every step of that is
+repeated for minutes, and it is over only when a fresh look shows neither an order nor a share of
+ours. No process can promise that about its own death, so ``--clean-up`` does the same from a second
+one, for whatever an earlier run left behind; the workflow always runs it.
+
+The exit code is 1 when the broker does not behave as ``exit_mode: replace`` needs. On GitHub, whose
+logs and artifacts are public, only states, times and the verdict are shown and saved, and one
+SHA-256 of the full record; on your own machine everything is.
 
 Questions, each answered from the broker's own records:
  1. After the entry fills, is the stop leg accepted as working, and after how long?
@@ -24,21 +31,30 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import signal
+import sys
 import time
 from datetime import datetime, timedelta, timezone
 
-from . import exposure
+from . import exposure, public
 from .alpaca_data import NY
 from .paper import EPS, FINAL, AlpacaPaper, _num
 
 PREFIX = "myai-probe"
 NEAR, TOUCH_S = 0.0002, 180     # question 7: a stop this close below the price, and how long to wait for it
+CLEAN_TRIES = 25               # with waits of 1, 2, 4, 8, then 10 s: about four minutes of a broker that does not answer
+SHOWN = frozenset(("target", "stop", "status", "seconds", "stop_after", "states_seen", "under_parent", "on_its_own", "client_id_kept", "listed_before", "target_after", "found",
+                   "orders_with_this_id", "broker_said"))
 KEEP = ("id", "client_order_id", "type", "side", "status", "qty", "filled_qty", "filled_avg_price", "limit_price", "stop_price", "time_in_force",
         "order_class", "created_at", "submitted_at", "filled_at", "canceled_at", "replaced_at", "replaced_by", "replaces")
 
 
 class Refused(RuntimeError):
     pass
+
+
+class Foreign(RuntimeError):
+    """A position that our orders do not explain. It is never touched."""
 
 
 def slim(o: dict) -> dict:
@@ -49,7 +65,8 @@ class Probe:
     def __init__(self, broker: AlpacaPaper, symbol: str, bot_symbol: str, sleep=time.sleep, now=lambda: datetime.now(timezone.utc)):
         self.b, self.sym, self.sleep, self.now = broker, symbol, sleep, now
         self.start = now()
-        self.tag = f"{PREFIX}-{self.start:%Y%m%d%H%M%S}"
+        self.tag = self.mine = f"{PREFIX}-{self.start:%Y%m%d%H%M%S}"
+        self.out: dict = {}
         if symbol == bot_symbol:
             raise Refused("this is the bot's symbol: the probe would look like somebody else's trade to it")
         if not broker.clock()["is_open"]:
@@ -87,29 +104,72 @@ class Probe:
     quote = None                                      # set by main (IEX last bar) or a test
 
     def close(self) -> None:
-        """Whatever happened: no order and no position of ours is left."""
+        """Whatever happened: no order and no position of ours is left. A request that fails is repeated
+        like everything else; the end is one look that shows both."""
         after = (self.start - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
-        last = None
-        for _ in range(5):
-            rows = [o for o in self.b.orders(self.sym, after) if str(o.get("client_order_id", "")).startswith(self.tag)]
-            for o in rows:
-                for x in (o, *(o.get("legs") or [])):
-                    if x["status"] not in FINAL:
-                        self.b.cancel(x["id"])
-            self.sleep(1)
-            p = self.b.position(self.sym)
-            q = _num(p["qty"], "position") if p else 0.0
-            if abs(q) < EPS:
-                return
-            if abs(q) > self.limit_shares + EPS:
-                raise RuntimeError(f"{self.sym}: {q} shares is more than the probe can own; nothing sold")
-            self.closes += 1
+        last: Exception | None = None
+        for i in range(CLEAN_TRIES):
             try:
-                o = self.b.submit_market(self.sym, abs(q), -1 if q > 0 else 1, f"{self.tag}-x-close{self.closes}")
-                self.until(o["id"], ("filled",))
-            except RuntimeError as err:                # refused or unknown: read everything again
+                rows = [o for o in self.b.orders(self.sym, after) if str(o.get("client_order_id", "")).startswith(self.mine)]
+                working = [x for o in rows for x in (o, *(o.get("legs") or [])) if x["status"] not in FINAL]
+                for x in working:
+                    self.b.cancel(x["id"])
+                if working:
+                    self.sleep(1)
+                p = self.b.position(self.sym)
+                q = _num(p["qty"], "position") if p else 0.0
+                if abs(q) < EPS and not working:
+                    return
+                if abs(q) > self.limit_shares + EPS:
+                    raise Foreign(f"{self.sym}: the position is larger than the probe can own; nothing sold")
+                if abs(q) >= EPS:
+                    self.closes += 1
+                    o = self.b.submit_market(self.sym, abs(q), -1 if q > 0 else 1, f"{self.tag}-x-close{self.closes}")
+                    self.until(o["id"], ("filled",))
+                continue                               # look again at once: only that look may end this
+            except Foreign:
+                raise
+            except (RuntimeError, OSError) as err:     # refused, unreachable or unknown: read everything again
                 last = err
-        raise RuntimeError(f"{self.sym}: could not close the probe's position: {last}")
+            self.sleep(min(10, 2 ** i))
+        raise RuntimeError(f"{self.sym}: could not close the probe's position: {type(last).__name__}: {last}")
+
+    @classmethod
+    def clean_up(cls, broker: AlpacaPaper, symbol: str, bot_symbol: str, sleep=time.sleep, now=lambda: datetime.now(timezone.utc)) -> bool:
+        """For a run that was killed: ends every order of any probe of the last two days, and sells exactly what
+        their executions still hold. True when there was nothing to do."""
+        if symbol == bot_symbol:
+            raise Refused("this is the bot's symbol")
+        p = cls.__new__(cls)
+        p.b, p.sym, p.sleep, p.now, p.n, p.closes, p.out = broker, symbol, sleep, now, 0, 0, {}
+        p.start, p.mine, p.tag = now() - timedelta(days=2), PREFIX + "-", f"{PREFIX}-{now():%Y%m%d%H%M%S}-clean"
+        after, held, idle = p.start.strftime("%Y-%m-%dT%H:%M:%SZ"), 0.0, True
+        for i in range(CLEAN_TRIES):                   # first the orders, so that what is held cannot change any more
+            try:
+                rows = [x for o in broker.orders(symbol, after) if str(o.get("client_order_id", "")).startswith(p.mine) for x in (o, *(o.get("legs") or []))]
+                working = [x for x in rows if x["status"] not in FINAL]
+                if not working:
+                    ex = broker.executions(symbol, after)
+                    if any(abs(sum(abs(n) for _, n, _ in ex.get(x["id"], [])) - _num(x.get("filled_qty") or 0, "filled qty")) > EPS for x in rows):
+                        raise RuntimeError("executions do not add up yet")
+                    held = sum(n for i in {x["id"] for x in rows} for _, n, _ in ex.get(i, []))
+                    break
+                idle = False
+                for x in working:
+                    broker.cancel(x["id"])
+            except (RuntimeError, OSError):
+                pass
+            sleep(min(10, 2 ** i))
+        else:
+            raise RuntimeError(f"{symbol}: the probe's orders could not be read or ended")
+        if abs(held) < EPS:
+            return idle
+        at = broker.position(symbol)
+        if abs((_num(at["qty"], "position") if at else 0.0) - held) > EPS:
+            raise Foreign(f"{symbol}: the position is not what the probe's executions left; nothing sold")
+        p.limit_shares = abs(held)
+        p.close()
+        return False
 
     def listed(self, parent: str, cid: str) -> dict:
         after = (self.start - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -118,7 +178,7 @@ class Probe:
                 "on_its_own": any(o.get("client_order_id") == cid for o in rows)}
 
     def run(self) -> dict:
-        out: dict = {"symbol": self.sym, "started": self.start.isoformat(), "answers": {}}
+        out = self.out = {"symbol": self.sym, "started": self.start.isoformat(), "answers": {}}       # kept by ``main`` even when this raises
         a = out["answers"]
         try:
             e, target, stop, px = self.enter()
@@ -206,10 +266,44 @@ def verdict(a: dict) -> dict:
     return {"supported": all(need.values()), "checks": need}
 
 
+def shown(out: dict) -> dict:
+    """The part without orders, sizes and prices: what may stand in a public log."""
+    answers = {q: {**{k: v for k, v in a.items() if k in SHOWN}, **({"flat_after": a["position_after"] is None} if "position_after" in a else {})} for q, a in out.get("answers", {}).items()}
+    ex = out.get("exposure") or {}
+    return {**{k: out[k] for k in ("symbol", "started", "verdict", "failed") if k in out}, "answers": answers,
+            "exposure": {k: ex[k] for k in ("status", "limit_s", "worst_no_stop_s") if k in ex}, "raw_sha256": public.digest(json.loads(json.dumps(out, default=str)))}
+
+
+def save(path: str, out: dict, view) -> dict:
+    """Whole or not at all. On GitHub the public part only."""
+    seen = view(out) if public.on_github() else out
+    with open(path + ".tmp", "w", encoding="utf-8") as f:
+        json.dump(seen, f, indent=1, default=str)
+    os.replace(path + ".tmp", path)
+    return seen
+
+
+def guarded(probe, path: str, view, *args) -> dict | None:
+    """Runs the experiment. Whatever happens, its record so far is on disk; None: it did not end properly. A
+    cancelled job (SIGTERM) still cleans up, as far as the machine gives it time."""
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    try:
+        return probe.run(*args)
+    except Exception as e:
+        probe.out["failed"] = type(e).__name__
+        if not public.on_github():
+            raise
+        print(f"the experiment failed: {type(e).__name__}")       # the text may name sizes and prices
+        return None
+    finally:
+        save(path, probe.out, view)
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--symbol", default="SPY")
     ap.add_argument("--send-paper-orders", action="store_true")
+    ap.add_argument("--clean-up", action="store_true", help="no experiment: end the orders and close the shares that an earlier probe left behind")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
     if not a.send_paper_orders:
@@ -218,13 +312,16 @@ def main(argv=None) -> int:
     key, secret = os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", "")
     with open(os.path.join(os.path.dirname(__file__), "paper.json"), encoding="utf-8") as f:
         bot = json.load(f)["symbol"]
+    if a.clean_up:
+        print("nothing was left" if Probe.clean_up(AlpacaPaper(key, secret), a.symbol, bot) else "something was left and is closed now")
+        return 0
     p = Probe(AlpacaPaper(key, secret), a.symbol, bot)
     p.quote = lambda s: live_bars(s, p.now() - timedelta(minutes=20), p.now(), key, secret)[-1].close
-    out = p.run()
-    with open(a.out, "w", encoding="utf-8") as f:
-        json.dump(out, f, indent=1, default=str)
-    print(json.dumps({k: out[k] for k in ("answers", "exposure", "verdict")}, indent=1, default=str))
-    return 0
+    out = guarded(p, a.out, shown)
+    if out is None:
+        return 1
+    print(json.dumps(shown(out) if public.on_github() else {k: out[k] for k in ("answers", "exposure", "verdict")}, indent=1, default=str))
+    return 0 if out["verdict"]["supported"] else 1
 
 
 if __name__ == "__main__":

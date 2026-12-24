@@ -4,10 +4,16 @@
 completely filled; one leg filling cancels the other; cancelling a leg cancels the group; a limit
 can be moved with PATCH. Whether the real broker behaves so is the paper experiment E2a
 (trading/bracket_probe.py). Nothing here is evidence about Alpaca."""
+import contextlib
+import io
 import json
+import os
 import random
+import signal
+import tempfile
 import unittest
 from datetime import timedelta
+from unittest import mock
 
 from tests.trading.test_network_faults import FAULTS, Killed, Wire, boom, session
 from tests.trading.test_paper import ET, CFG, Clock, FakeAlpaca, calls, hold, iso, kinds, utc
@@ -490,6 +496,95 @@ class Experiment(unittest.TestCase):
             race_probe.result(b.orders_, {})
         with self.assertRaises(SystemExit):
             race_probe.main(["--out", "x.json"])
+
+    def wire(self, p, fails):
+        """``fails(method, path, n)``: this request is lost."""
+        real, n = p.b.http, [0]
+
+        def http(method, url, headers, body=None):
+            n[0] += 1
+            if fails(method, url, n[0]):
+                raise TimeoutError()
+            return real(method, url, headers, body)
+        p.b.http = http
+
+    def test_the_clean_up_outlives_a_broker_that_does_not_answer(self):
+        """One failed read ended it, and the share stayed."""
+        p, b = self.probe()
+        p.enter()
+        quiet = [p.now() + timedelta(seconds=100)]
+        self.wire(p, lambda m, u, n: p.now() < quiet[0])
+        p.close()
+        self.assertEqual((held(b), working(b)), (0, (0, 0)))
+        p, b = self.probe()
+        p.enter()
+        self.wire(p, lambda m, u, n: True)
+        with self.assertRaises(RuntimeError):                         # never silent
+            p.close()
+
+    def test_a_second_process_closes_what_a_killed_one_left(self):
+        def again(b, p):
+            return bracket_probe.Probe.clean_up(p.b, "SPY", "QQQ", p.sleep, p.now)
+        p, b = self.probe()
+        self.assertTrue(again(b, p))
+        p.enter()                                                     # killed here
+        self.assertEqual(held(b), 1)
+        self.assertFalse(again(b, p))
+        self.assertEqual((held(b), working(b)), (0, (0, 0)))
+        self.assertTrue(again(b, p))
+        p, b = self.probe()
+        p.enter()
+        real = p.b.position
+        p.b.position = lambda s: {"qty": "6"}                         # somebody else bought five more
+        n = len(b.orders_)
+        with self.assertRaises(bracket_probe.Foreign):
+            again(b, p)
+        self.assertEqual(len(b.orders_), n)                           # nothing sold
+        p.b.position = real
+        with self.assertRaises(bracket_probe.Refused):
+            bracket_probe.Probe.clean_up(p.b, "QQQ", "QQQ")
+
+    def main(self, module, argv, github, **kw):
+        """The command itself on the simulated broker: (exit code, printed, saved)."""
+        p, b = self.probe(**kw)
+        cls, name = (bracket_probe.Probe, "Probe") if module is bracket_probe else (race_probe.Race, "Race")
+
+        def make(broker, symbol, bot, **k):
+            x = cls(p.b, symbol, bot, sleep=p.sleep, now=p.now, **k)
+            type(x).quote = property(lambda s: lambda sym: b._last().close, lambda s, v: None)
+            return x
+        out, old = io.StringIO(), signal.getsignal(signal.SIGTERM)
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(module, name, make), mock.patch.dict("os.environ", {"GITHUB_ACTIONS": "true" if github else "", "ALPACA_PAPER_KEY_ID": "PK-test", "ALPACA_PAPER_SECRET": "s"}), contextlib.redirect_stdout(out):
+            path = os.path.join(d, "o.json")
+            try:
+                code = module.main([*argv, "--send-paper-orders", "--out", path])
+            finally:
+                signal.signal(signal.SIGTERM, old)
+                cls.quote = None
+            with open(path) as f:
+                self.assertEqual(os.listdir(d), ["o.json"])
+                return code, out.getvalue(), json.load(f), b
+
+    def test_a_broker_that_differs_is_a_red_job(self):
+        self.assertEqual(self.main(bracket_probe, [], False)[0], 0)
+        for kw in ({"move": "rest"}, {"path": hold}):
+            code, _, saved, _ = self.main(bracket_probe, [], False, **kw)
+            self.assertEqual((code, saved["verdict"]["supported"]), (1, False))
+
+    def test_the_public_part_has_no_order_size_or_price_and_a_failure_leaves_a_record(self):
+        for module, argv in ((bracket_probe, []), (race_probe, ["--rounds", "3"])):
+            code, text, saved, b = self.main(module, argv, True)
+            self.assertEqual(code, 0)
+            private = {str(o[k]) for o in b._all() for k in ("id", "client_order_id", "filled_avg_price", "stop_price", "limit_price") if o.get(k)}
+            for x in private:
+                self.assertNotIn(f'"{x}"', text + json.dumps(saved))
+            self.assertNotIn("qty", text + json.dumps(saved))
+            self.assertRegex(saved["raw_sha256"], "^[0-9a-f]{64}$")
+        with mock.patch.object(bracket_probe.Probe, "listed", side_effect=RuntimeError("7 shares at 663.5")):
+            code, text, saved, b = self.main(bracket_probe, [], True)
+            self.assertEqual((code, saved["failed"], held(b), working(b)), (1, "RuntimeError", 0, (0, 0)))
+            self.assertIn("2_moved_target", saved["answers"])
+            self.assertNotIn("663.5", text + json.dumps(saved))
 
     def test_refuses_to_start(self):
         with self.assertRaises(bracket_probe.Refused):

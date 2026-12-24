@@ -268,7 +268,7 @@ class Protect(unittest.TestCase):
             if isinstance(got["status"], Exception):
                 raise got["status"]
             return got
-        r.__dict__.update(prefix="t", sym="QQQ", failed=False, exposed=None, unsure=False, safe_at=None, restoring=None, _flattening=False, planned={}, stop_hint=None, hist=[], confirmed={}, reads=3, blocks={}, cancelled=set(),
+        r.__dict__.update(prefix="t", sym="QQQ", failed=False, exposed=None, unsure=None, extra_since=None, safe_at=None, restoring=None, _flattening=False, planned={}, stop_hint=None, hist=[], confirmed={}, reads=3, blocks={}, cancelled=set(),
                           broker=SimpleNamespace(submit_stop=stop, cancel=lambda i: None, position=lambda s: {"qty": "3"}), now=lambda: t, log=lambda kind, **kw: self.log.append(kind),
                           block=lambda why, **kw: r.blocks.update({why: True}), flatten=lambda why: self.closed.append(why), not_ours_to_protect=lambda b, covered=False: None,
                           _wait=lambda oid, **kw: {"id": oid, "status": "new", "qty": self.sent[-1][0] if self.sent else "0", "filled_qty": "0", **(answer or {})})
@@ -463,9 +463,10 @@ class Protect(unittest.TestCase):
         self.assertEqual([ask(rep=bare(x))[0] for x in (0, limit, limit + 1)], [None, None, "bare_too_long"])
         self.assertIsNone(ask(rep=bare(50), covered=True)[0])
         why, r = ask(rep={"status": "unknown"})
-        self.assertEqual((why, r.unsure), ("unknown", True))
-        self.assertEqual(ask(rep={"status": "unknown"}, unsure=True)[0], "bare_unknown")
-        self.assertIs(ask(unsure=True)[1].unsure, False)
+        self.assertEqual((why, r.unsure), ("unknown", t0))
+        self.assertEqual([ask(rep={"status": "unknown"}, unsure=t0 - s(paper.UNSURE_S - x))[0] for x in (.001, 0)], ["unknown", "bare_unknown"])
+        self.assertEqual(ask(rep={"status": "unknown"}, unsure=t0 - s(1))[1].unsure, t0 - s(1))                 # since the first doubt, not the last
+        self.assertIsNone(ask(unsure=t0)[1].unsure)
         day = lambda h, m, us=0: t0.replace(hour=h, minute=m) - timedelta(microseconds=us)  # noqa: E731
         self.assertEqual([ask([stop], at=x)[0] for x in (day(9, 30, 1), day(9, 30), day(16, 0, 1), day(16, 0))], [None, "stop_cancelled_elsewhere", "stop_cancelled_elsewhere", None])
 
@@ -473,11 +474,15 @@ class Protect(unittest.TestCase):
         sig = SimpleNamespace(side=1, stop=98.0)
         part = {"status": "canceled", "filled_qty": "3", "legs": [{"id": "l", "status": "canceled", "filled_qty": "0"}]}
 
-        def cover(entry, held="3", s=sig, answer=None, leg=None):
-            r = self.runner(answer)
-            r.broker.position = lambda _: {"qty": held}
-            r.cancel, asked = (lambda i: True), []
-            r._wait = lambda i, **k: asked.append(i) or leg
+        def cover(entry, held="3", s=sig, answer=None, ended=True, lost=0):
+            r, asked = self.runner(answer), []
+
+            def position(_):
+                asked.append(1)
+                if len(asked) <= lost:
+                    raise RuntimeError("503")
+                return {"qty": held}
+            r.broker.position, r.cancel = position, lambda i: ended
             r.cover_part({**part, **entry}, s, "t-e-k")
             return self.sent, self.log
         self.assertEqual(cover({}), ([(3, -1, 98.0, "t-s-k-0")], ["order_confirmed", "part_covered"]))
@@ -489,8 +494,78 @@ class Protect(unittest.TestCase):
         for nothing in ({"status": "filled"}, {"status": "partially_filled"}, {"filled_qty": "0"}, {"legs": [{"id": "l", "status": "filled", "filled_qty": "3"}]}):
             self.assertEqual(cover(nothing), ([], []), nothing)
         live = {"legs": [{"id": "l", "status": "held", "filled_qty": "0"}]}
-        self.assertEqual(len(cover(live, leg={"status": "canceled", "filled_qty": "0"})[0]), 1)
-        self.assertEqual(cover(live, leg={"status": "pending_cancel", "filled_qty": "0"})[0], [])
+        self.assertEqual([len(cover(live, ended=x)[0]) for x in (True, False)], [1, 0])
+        self.assertEqual(cover({"legs": [{"id": "l", "status": "held", "filled_qty": "1"}]})[0], [])
+        self.assertEqual([len(cover({}, lost=x)[0]) for x in (1, 2, 3)], [1, 1, 0])                  # asked three times, and never placed blindly
+
+    def test_one_good_stop_stays_while_the_others_end(self):
+        t0, good = T.replace(tzinfo=timezone.utc), {"stop_price": "99", "client_order_id": "good"}
+
+        def ends(*stops, qty=5, **k):
+            r, gone = self.runner(**k), []
+            r.cancel, r.cancel_and_settle, r.safe_book = gone.append, (lambda rows, **kw: gone.append("all")), None
+            b = self.book(qty, *stops, pending_exit=k.get("pending", False))
+            return r.ensure_protection(b), gone, r
+        ok, gone, r = ends({**good, "qty": "3"}, good)
+        self.assertEqual((ok, gone, r.exposed, r.failed, r.safe_at, r.extra_since, self.log, self.sent), (True, ["0"], True, False, t0, t0, ["extra_stop_ending"], []))
+        self.assertEqual(ends(good, good)[1], ["0"])                                                   # of two good ones the newest stays
+        self.assertEqual(ends(good, {**good, "status": "pending_cancel"})[1], [])                     # asked for already
+        for late, want in ((60, ([], False)), (60.001, (["1"], True))):                                # for more than a minute: asked again, and red
+            _, gone, r = ends(good, {**good, "status": "pending_cancel"}, extra_since=t0 - timedelta(seconds=late))
+            self.assertEqual((gone, r.failed, r.extra_since, self.log), (*want, t0 - timedelta(seconds=late), []))
+        self.assertTrue(ends(good, good, failed=True)[2].failed)
+        self.assertEqual(ends({**good, "qty": "7", "filled_qty": "2"}, {**good, "qty": "1"})[1], ["1"])
+        for bad in ([{**good, "status": "pending_cancel"}, {**good, "qty": "3"}], [{**good, "qty": "3"}, {**good, "qty": "3"}], [{**good, "stop_price": "80"}, {**good, "qty": "3"}]):      # none of them covers it as it should
+            self.assertEqual(ends(*bad)[:2], (False, ["all"]))
+        self.assertIsNone(ends(good, extra_since=t0)[2].extra_since)
+
+    def wait(self, answers, took=0.0, **k):
+        """``_wait`` on a clock of its own. ``answers``: status (or None: no answer) from a second on. (status, how long, cancels)"""
+        r, clock, gone = object.__new__(paper.Runner), [100.0], []
+
+        def ask(i):
+            clock[0] += took
+            st = [s for at, s in answers if at <= clock[0] - 100][-1]
+            if st is None:
+                raise RuntimeError("503")
+            return {"status": st}
+        r.__dict__.update(mono=lambda: clock[0], sleep=lambda s: clock.__setitem__(0, clock[0] + s), broker=SimpleNamespace(order=ask), cancel=lambda i: gone.append(round(clock[0] - 100, 2)))
+        if "sent" in k:
+            k["sent"] = 100.0 - k["sent"]
+        return r._wait("o", **k).get("status"), round(clock[0] - 100, 3), gone
+
+    def test_how_long_an_order_is_watched(self):
+        self.assertEqual(self.wait([(0, "new"), (1, "filled")]), ("filled", 1.0, []))
+        self.assertEqual(self.wait([(0, "new")]), ("new", 20.0, []))
+        self.assertEqual(self.wait([(0, "new"), (4.5, "filled")]), ("filled", 5.0, []))                    # every second after the third
+        self.assertEqual(self.wait([(0, "new")], seconds=3.125), ("new", 3.125, []))
+        self.assertEqual(self.wait([(0, "new")], seconds=2, done=("new",)), ("new", 0, []))
+        self.assertEqual(self.wait([(0, "new"), (2.6, "canceled")], seconds=9, again=True), ("canceled", 2.75, [1.0, 2.0]))
+        # a part: so much longer and no more; the rest may come meanwhile
+        self.assertEqual(self.wait([(0, "partially_filled")], part=1.5, sent=0), ("partially_filled", 1.5, []))
+        self.assertEqual(self.wait([(0, "new"), (1, "partially_filled")], part=1.5, sent=0), ("partially_filled", 2.5, []))
+        self.assertEqual(self.wait([(0, "partially_filled"), (1, "filled")], part=1.5, sent=0), ("filled", 1.0, []))
+        self.assertEqual(self.wait([(0, "new"), (8, "filled")], part=1.5, sent=0), ("filled", 8.0, []))     # nothing filled: no hurry, but no slower looks
+        # the budget from the sending on: 4.7 s less one step and seven requests as slow as the slowest seen
+        self.assertEqual(self.wait([(0, None)], part=1.5, sent=0), (None, 4.45, []))
+        self.assertEqual(self.wait([(0, None)], part=1.5, sent=.2), (None, 2.85, []))
+        self.assertEqual(self.wait([(0, "partially_filled")], part=1.5, sent=1), ("partially_filled", 0, []))
+        self.assertEqual(self.wait([(0, "partially_filled")], took=.5, part=1.5, sent=0), ("partially_filled", 1.25, []))       # slow answers: sooner
+
+    def test_a_cancel_needs_the_brokers_own_word(self):
+        def cancel(*answers):
+            left, slept = list(answers), []
+            b = SimpleNamespace(_request=lambda m, p: left.pop(0), sleep=slept.append)
+            try:
+                paper.AlpacaPaper.cancel(b, "o")
+                return "yes", len(answers) - len(left), slept
+            except RuntimeError as e:
+                return type(e).__name__, len(answers) - len(left), slept
+        for code in (204, 404, 422):
+            self.assertEqual(cancel((code, None)), ("yes", 1, []))
+        self.assertEqual(cancel((200, None), (200, None), (204, None)), ("yes", 3, [.1, .1]))
+        self.assertEqual(cancel(*[(200, None)] * 9), ("BrokerError", 3, [.1] * 3))
+        self.assertEqual((cancel((503, {"message": "x"}))[0], cancel((403, "x"))[0]), ("BrokerError", "RuntimeError"))
 
 
 if __name__ == "__main__":

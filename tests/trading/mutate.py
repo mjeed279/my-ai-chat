@@ -45,7 +45,7 @@ TARGETS = {
     "trading/matching.py": (["ts", "num", "way", "recount", "match", "counted"], ["test_matching.Matching", "test_matching.Counted", "test_matching.Edges", "test_matching.Independent"]),
     "trading/closer.py": (["runner_at_work", "Closer.reason", "coverage"], ["test_mutants.Closer", "test_closer.Judgement", "test_closer.Coverage", "test_closer.SetUp", "test_session.Verdict", "test_closer.OnlyOurs"]),
     # what decides about protection; the long sessions around it have their own tests (storm.py)
-    "trading/paper.py": (["_num", "flag", "way", "AlpacaPaper.slow", "build_book", "own_fills", "Runner.owns", "Runner.covered", "Runner.cancel_and_settle", "Runner.wrong_price", "Runner.not_ours_to_protect",
+    "trading/paper.py": (["_num", "flag", "way", "AlpacaPaper.slow", "AlpacaPaper.cancel", "Runner._wait", "build_book", "own_fills", "Runner.owns", "Runner.covered", "Runner.cancel_and_settle", "Runner.wrong_price", "Runner.not_ours_to_protect",
                           "Runner.ensure_protection", "Runner.cover_part", "Runner._flatten"],
                          ["test_mutants.PaperHelpers", "test_mutants.Protect", "test_repairs.Answers", "test_repairs.Protection", "test_bundle.Ownership", "test_paper.Races"]),
 }

@@ -29,7 +29,7 @@ class Probe(unittest.TestCase):
         self.assertEqual(r["race"]["verdict"], "seen_correct")
         self.assertEqual((r["windows"]["all_whole_s"]["n"], r["windows"]["filled_in_parts_whole_s"]["n"]), (8, 7))         # "near" does not trigger here
         self.assertTrue(all(x["window"]["old_status"] == "replaced" and x["window"]["whole_s"] >= x["window"]["move_s"] for x in r["rounds"] if x["how"] != "cancel"))
-        self.assertTrue(all(x["old_filled"] + x["can_still_sell"] == 6 for x in twice))
+        self.assertTrue(all(x["matched"] and x["matching"][-1]["sold_by_old"] + x["matching"][-1]["can_still_sell"] == 6 for x in twice))
 
     def test_a_successor_for_the_whole_size_is_named(self):
         p, b = probe(parts=True, exit_delay=2)

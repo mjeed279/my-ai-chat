@@ -20,11 +20,11 @@ from __future__ import annotations
 import argparse
 import json
 import os
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 
 from . import exposure
 from .bracket_probe import slim
-from .paper import EPS, FINAL, AlpacaPaper, _filled, _http, _num, own_fills
+from .paper import EPS, FINAL, AlpacaPaper, _filled, _http, _num, _order_http, own_fills
 from .race_probe import MAX_USD, Race, result
 
 KINDS = ("twice", "twice", "far", "twice", "twice", "near", "twice", "twice", "cancel")
@@ -122,14 +122,39 @@ class StopProbe(Race):
             return old
         out["answer"], shown = nxt, self.b.order(nxt["id"])   # the first answer and the next look, as they came
         out["shown"] = shown
-        # Alpaca shows the whole size and the fills so far (2026-12-24): what it can still sell is the difference.
         out["old_filled"], out["successor_qty"], out["successor_filled"] = _filled(old), _num(shown.get("qty"), "qty"), _filled(shown)
-        out["can_still_sell"] = out["successor_qty"] - out["successor_filled"]
-        if out["old_filled"] + out["can_still_sell"] > self.qty + EPS and shown["status"] not in FINAL:
-            out["TOO_LARGE"] = True
-            self.b.cancel(nxt["id"])
-            raise Halt(f"the new stop can sell {out['can_still_sell']:g} after {out['old_filled']:g} of {self.qty} were sold")
+        self.match(new["id"], nxt["id"], out)
         return nxt
+
+    def match(self, old: str, new: str, out: dict) -> None:
+        """What the successor can still sell, as its numbers say it (size less fills: Alpaca shows it with the fills
+        so far of the one before it), against two things that do not depend on them: the single executions and
+        the position. All three must agree while it works; too much, or no agreement in 8 seconds, ends it all."""
+        looks = out["matching"] = []
+        t0 = self.now()
+        while True:
+            x = self.b.order(new)
+            rows, ex = super().history()
+            p = self.b.position(self.sym)
+            again = self.b.order(new)
+            sold = {i: sum(abs(q) for _, q, _ in ex.get(i, [])) for i in (old, new)}
+            held, can = _num((p or {"qty": 0})["qty"], "position"), _num(x.get("qty"), "qty") - _filled(x)
+            still = self.qty - sold[old] - sold[new]
+            look = {"at": self.now().isoformat(), "status": x["status"], "can_still_sell": can, "sold_by_old": sold[old], "sold_by_new": sold[new], "held": held,
+                    "steady": (x["status"], x.get("filled_qty")) == (again["status"], again.get("filled_qty"))}
+            looks.append(look)
+            if still < -EPS or held < -EPS:
+                self.b.cancel(new)
+                raise Halt(f"sold too much: {look}")
+            if look["steady"] and abs(still - held) < EPS and (x["status"] in FINAL or abs(can - held) < EPS):
+                out["matched"] = True
+                return
+            if (self.now() - t0).total_seconds() > 8:
+                self.b.cancel(new)
+                if look["steady"] and can > held + EPS and abs(still - held) < EPS:
+                    out["TOO_LARGE"] = True
+                raise Halt(f"size, executions and position do not agree: {look}")
+            self.sleep(.5)
 
     def verify(self) -> None:
         """After every round: flat, never turned, nothing working, and every share accounted for."""
@@ -155,6 +180,7 @@ class StopProbe(Race):
                 out["rounds"].append({"how": KINDS[i % len(KINDS)]})
                 out["rounds"][-1] = self.round(KINDS[i % len(KINDS)])
                 self.verify()
+                out["rounds"][-1]["complete"] = "refused" not in out["rounds"][-1]
                 self.sleep(2)
         except (RuntimeError, KeyError, StopIteration) as e:
             out["halted"] = f"{type(e).__name__}: {e}"[:300]
@@ -166,6 +192,7 @@ class StopProbe(Race):
         try:
             rows, ex = self.history()
             out["raw_orders"] = self.raw
+            out["rounds_asked"], out["rounds_complete"] = rounds, sum(bool(r.get("complete")) for r in out["rounds"])
             out["orders"], out["executions"] = [slim(o) for o in rows], {k: [(t.isoformat(), q, p) for t, q, p in v] for k, v in ex.items()}
             out["race"] = race(rows, ex)
             for r in out["rounds"]:
@@ -179,6 +206,21 @@ class StopProbe(Race):
         except (RuntimeError, KeyError) as e:
             out["halted"] = f"{out.get('halted') or ''} | records: {e}"[:400]
         return out
+
+
+def logged(http, log: list, now):
+    """Every request with its times; the whole answer of those that change something."""
+    def send(method, url, headers, body=None):
+        row = {"sent": now().isoformat(), "method": method, "path": url.split("/v2/", 1)[-1], "body": body}
+        log.append(row)
+        try:
+            status, data = http(method, url, headers, body)
+        except Exception as e:
+            row.update(done=now().isoformat(), error=f"{type(e).__name__}: {e}"[:160])
+            raise
+        row.update(done=now().isoformat(), status=status, **({"answer": data} if method != "GET" else {}))
+        return status, data
+    return send
 
 
 def windows(rounds: list[dict]) -> dict:
@@ -218,7 +260,9 @@ def main(argv=None) -> int:
     key, secret = os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", "")
     with open(os.path.join(os.path.dirname(__file__), "paper.json"), encoding="utf-8") as f:
         bot = json.load(f)["symbol"]
-    p = StopProbe(AlpacaPaper(key, secret), a.symbol, bot, qty=a.qty)
+    requests: list = []
+    clock = lambda: datetime.now(timezone.utc)  # noqa: E731
+    p = StopProbe(AlpacaPaper(key, secret, http=logged(_order_http, requests, clock)), a.symbol, bot, qty=a.qty)
     head = {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret}
 
     def last(s):
@@ -229,11 +273,12 @@ def main(argv=None) -> int:
         return _num(d["trade"]["p"], "last price")
     p.quote = last
     out = p.run(a.rounds)
+    out["requests"] = requests
     with open(a.out, "w", encoding="utf-8") as f:
         json.dump(out, f, indent=1, default=str)
-    print(json.dumps({"rounds": out["rounds"], "result": out.get("result"), "race": out.get("race"), "windows": out.get("windows"), "halted": out.get("halted")}, indent=1, default=str))
+    print(json.dumps({"rounds": out["rounds"], "result": out.get("result"), "race": out.get("race"), "windows": out.get("windows"), "rounds_complete": out.get("rounds_complete"), "halted": out.get("halted")}, indent=1, default=str))
     r = out.get("result")
-    return 0 if r and not out.get("halted") and out["race"]["verdict"] != "failed" and r["never_reversed"] and abs(r["net"]) < EPS and not r["position_left"] else 1
+    return 0 if r and not out.get("halted") and out["rounds_complete"] == out["rounds_asked"] and out["race"]["verdict"] != "failed" and r["never_reversed"] and abs(r["net"]) < EPS and not r["position_left"] else 1
 
 
 if __name__ == "__main__":

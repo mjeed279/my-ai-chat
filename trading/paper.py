@@ -77,7 +77,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 
 from .alpaca_data import NY, _get, fetch_bars, to_session_rows
-from . import exposure, run_journal
+from . import exposure, public, pulse, run_journal
 from .guard import assert_paper
 from .hours import close_time, regular
 from .models import Bar, Position, Signal
@@ -143,6 +143,7 @@ SLOW_S, HUNG_S = 0.3, 1.5                 # a broker slower than this in the med
 RESTORE_S = 20.0                          # a position bare for longer is closed, not protected again: the closer acts from 45 s on, and
 #                                           a stop placed while somebody else sells would turn the position round
 DOUBT = 0.03                              # the broker's price of the position this far from a fresh bar: one of them is wrong
+PULSE_S = 480.0                           # a heartbeat comes every three minutes; two may be lost
 RISK_SLACK = 1.1                          # what the real fill may risk, as a multiple of what the size was computed for
 PART_WAIT_S = 1.5                         # a part of an order is without a stop until the rest has filled: an exit's (Alpaca cancels
 #                                           the whole stop at the target's first partial fill) and an entry's (its stop sleeps until then)
@@ -1859,13 +1860,30 @@ class Runner:
         return self.events
 
 
-def at_work(repo: str, token: str, workflow: str, http=_http) -> bool:
-    """Does a run of that workflow work right now? Raises when GitHub does not say."""
-    status, data = http("GET", f"https://api.github.com/repos/{repo}/actions/workflows/{workflow}/runs?status=in_progress&branch=main&per_page=5",
-                        {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}, None)
+def at_work(repo: str, token: str, workflow: str, sure: bool, http=_http, now=None) -> bool:
+    """Is a run of that workflow at work? "in progress" says only that GitHub has not ended the job: a hung one
+    looks the same. So its heartbeat (``pulse.py``) is asked for too. A run whose loop is reported stuck, or
+    whose heartbeat is older than ``PULSE_S``, does not work. One without any heartbeat: with ``sure`` (may we
+    rely on it?) it counts in its first ten minutes only; without (is it proved to be absent?) it counts.
+    Raises when GitHub does not say."""
+    h, now = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}, now or datetime.now(timezone.utc)
+    status, data = http("GET", f"https://api.github.com/repos/{repo}/actions/workflows/{workflow}/runs?status=in_progress&per_page=20", h, None)
     if status != 200 or not isinstance(data, dict) or not isinstance(data.get("workflow_runs"), list):
         raise RuntimeError(f"runs of {workflow} -> {status}")
-    return bool(data["workflow_runs"])
+    for r in data["workflow_runs"]:
+        if r.get("display_title") in ("flatten", "resume", "broker-check"):
+            continue
+        status, rows = http("GET", f"https://api.github.com/repos/{repo}/commits/{r['head_sha']}/statuses?per_page=100", h, None)
+        if status != 200 or not isinstance(rows, list):
+            raise RuntimeError(f"heartbeat of {workflow} -> {status}")
+        words = [x["description"].split(" ", 1) for x in rows if x.get("context") == f"pulse/{workflow.removesuffix('.yml')}/{r['id']}"]
+        beats = sorted((datetime.fromisoformat(t.replace("Z", "+00:00")), w) for w, t in (x for x in words if len(x) == 2))
+        if beats:
+            if beats[-1][1] == "alive" and (now - beats[-1][0]).total_seconds() < PULSE_S:
+                return True
+        elif not sure or now - datetime.fromisoformat(r["run_started_at"].replace("Z", "+00:00")) < timedelta(minutes=10):
+            return True
+    return False
 
 
 def broker_check(broker: AlpacaPaper, symbol: str, price: float, log=print, sleep=_time.sleep) -> bool:
@@ -1966,7 +1984,7 @@ def main(argv=None) -> int:
     out = open(a.log, "a", encoding="utf-8")
 
     def log(line):
-        print(line, flush=True)
+        public.show(line)
         out.write(line + "\n")
         out.flush()
 
@@ -1976,11 +1994,14 @@ def main(argv=None) -> int:
     seen: dict = {}
     control = (lambda: github_control(repo, token, memory=seen, own=int(os.environ.get("GITHUB_RUN_NUMBER") or 0))) if repo and token else None
     bars = lambda s, start, end: live_bars(s, start, end, key, secret, getter=_bars_http)
-    closer = (lambda: at_work(repo, token, "paper-closer.yml")) if repo and token else None
+    closer = (lambda: at_work(repo, token, "paper-closer.yml", True)) if repo and token else None
     run_id = os.environ.get("GITHUB_RUN_ID", "")
     earlier = (lambda day: run_journal.unresolved(repo, token, run_id, day)) if repo and token else None
     raw = lambda s, start, end: live_bars(s, start, end, key, secret, getter=_bars_http, raw=True)
-    r = Runner(cfg, broker, bars, log=log, control_fn=control, earlier_fn=earlier, raw_fn=raw, closer_fn=closer)
+    beat = pulse.Pulse("paper-trading")            # what the watchdog outside can read of a running job
+    if a.action == "run":
+        beat.start()
+    r = Runner(cfg, broker, bars, sleep_fn=beat.sleep, log=log, control_fn=control, earlier_fn=earlier, raw_fn=raw, closer_fn=closer)
     code = 0
     try:
         if a.action == "broker-check":
@@ -2009,12 +2030,13 @@ def main(argv=None) -> int:
             r.run(a.max_minutes)
             code = 1 if r.failed else 0
     finally:
+        beat.stop()
         out.close()
         step = os.environ.get("GITHUB_STEP_SUMMARY")
         if step:
             with open(step, "a", encoding="utf-8") as f:
                 f.write(f"### Paper {cfg['symbol']} ({cfg['strategy']}) — {a.action}\n\n")
-                for e in r.events:
+                for e in public.lines(r.events) if public.on_github() else r.events:
                     if e["kind"] not in ("warm_up", "alive"):
                         f.write(f"- `{e['t']}` {e['kind']} " + ", ".join(f"{k}={v}" for k, v in e.items() if k not in ("t", "kind")) + "\n")
     return code

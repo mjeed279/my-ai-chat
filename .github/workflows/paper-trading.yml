@@ -40,6 +40,10 @@ jobs:
   paper:
     runs-on: ubuntu-24.04
     timeout-minutes: 355
+    permissions:
+      contents: read
+      actions: read
+      statuses: write       # the heartbeat of trading/pulse.py, and nothing else
     env:
       ALPACA_PAPER_KEY_ID: ${{ secrets.ALPACA_PAPER_KEY_ID }}
       ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
@@ -54,10 +58,13 @@ jobs:
           python-version: '3.12'
       - name: Run the paper session (refuses any non-paper endpoint or key)
         run: python -m trading.paper --config trading/paper.json --action "$ACTION" --max-minutes 340 --log paper-log.jsonl
+      - name: Seal the log (this repository is public, and so are its artifacts)
+        if: always()
+        run: python -m trading.sealed paper-log.jsonl
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: paper-log-${{ github.run_id }}
-          path: paper-log.jsonl
+          path: paper-log.jsonl.sealed
           if-no-files-found: ignore
           retention-days: 90

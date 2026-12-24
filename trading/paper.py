@@ -127,7 +127,7 @@ EXIT_PADS = (0.002, 0.01)                 # how far through the last price the m
 EXIT_TRIES = 4                            # moves in one go; then again within the minute, the stop still working
 PART_WAIT_S = 1.5                         # a part of an order is without a stop until the rest has filled: an exit's (Alpaca cancels
 #                                           the whole stop at the target's first partial fill) and an entry's (its stop sleeps until then)
-PART_STEPS, PART_BUDGET_S = 8, 4.0        # what follows that wait takes about so many requests; all of it must fit into the 5 s
+PART_STEPS, PART_BUDGET_S = 9, 4.0        # what follows that wait takes about so many requests; all of it must fit into the 5 s
 EXIT_WAIT_S = 10.0                        # then the next step; the stop works all the while
 ORDER = (dict, ("id", "status"))
 
@@ -1264,8 +1264,8 @@ class Runner:
         self.reconcile()                      # exact protection and the cap, for what actually filled
 
     def cover_part(self, entry: dict, sig: Signal, cid: str) -> None:
-        """A stop for the part of an entry that filled, with nothing asked in between: the entry has ended,
-        so its count is final. Its own stop, for the whole size, must have ended first. The id is
+        """A stop for the part of an entry that filled, with only the position asked in between: the entry
+        has ended, so its count is final. Its own stop, for the whole size, must have ended first. The id is
         the one that ``ensure_protection`` would use: whoever comes second is refused. Whatever fails or
         stays unclear here, the look at the broker right after it decides as always."""
         n = _filled(entry)
@@ -1278,6 +1278,11 @@ class Runner:
                     x = self._wait(x["id"], seconds=3)
                 if x.get("status") not in FINAL or _filled(x) > EPS:
                     return
+            # Somebody may have closed it meanwhile (the closer, the owner): a stop for shares that are gone
+            # could open a position the other way.
+            if self.broker_qty()[0] * sig.side < n - EPS:
+                self.log("part_gone", order=cid, qty=n)
+                return
             sid = f"{self.prefix}-s-{cid[len(self.prefix) + 3:]}-0"
             self.broker.submit_stop(self.sym, n, -sig.side, sig.stop, sid)
             self.confirmed[sid] = self.reads

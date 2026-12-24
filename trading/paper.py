@@ -127,7 +127,7 @@ EXIT_PADS = (0.002, 0.01)                 # how far through the last price the m
 EXIT_TRIES = 4                            # moves in one go; then again within the minute, the stop still working
 PART_WAIT_S = 1.5                         # a part of an order is without a stop until the rest has filled: an exit's (Alpaca cancels
 #                                           the whole stop at the target's first partial fill) and an entry's (its stop sleeps until then)
-PART_STEPS, PART_BUDGET_S = 9, 4.0        # what follows that wait takes about so many requests; all of it must fit into the 5 s
+PART_STEPS, PART_BUDGET_S = 9, 3.0        # what follows that wait takes about so many requests; all of it must fit into the 5 s
 EXIT_WAIT_S = 10.0                        # then the next step; the stop works all the while
 ORDER = (dict, ("id", "status"))
 

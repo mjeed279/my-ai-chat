@@ -1,9 +1,15 @@
 """Trade-by-trade matching with the broker. The base is the real trade of 2026-12-22: five executions."""
+import ast
+import collections
 import copy
 import json
+import os
+import random
 import unittest
+from datetime import datetime, timedelta, timezone
 
-from trading import matching as M
+from trading import exposure, matching as M, public
+from trading.paper import build_book, to_local
 
 DAY, P = "2026-12-22", "myai-noise"
 
@@ -29,7 +35,7 @@ def base():
 
 def run(change=None, record=True):
     o, f, e = base()
-    first = M.exposure.report(o, P, M.ts(f"{DAY}T21:00:00Z"), (), {i: [(M.ts(x["transaction_time"]), M.way(x["side"]) * float(x["qty"])) for x in f if x["order_id"] == i] for i in ("in", "out")})
+    first = exposure.report(o, P, M.ts(f"{DAY}T21:00:00Z"), (), {i: [(M.ts(x["transaction_time"]), M.way(x["side"]) * float(x["qty"])) for x in f if x["order_id"] == i] for i in ("in", "out")})
     for x in first["positions"] if record else []:
         e.append({"kind": "exposure", "status": "breach" if x["start"] in first["breaches"] else "ok", **{k: x[k] for k in ("start", "end", "no_stop_s")}})
     if change:
@@ -46,7 +52,7 @@ class Matching(unittest.TestCase):
     def clean(self, change=None):
         def both(o, f, e):
             quick(o, f, e)
-            x = M.exposure.report(o, P, M.ts(f"{DAY}T21:00:00Z"), (), {i: [(M.ts(y["transaction_time"]), M.way(y["side"]) * float(y["qty"])) for y in f if y["order_id"] == i] for i in ("in", "out")})
+            x = exposure.report(o, P, M.ts(f"{DAY}T21:00:00Z"), (), {i: [(M.ts(y["transaction_time"]), M.way(y["side"]) * float(y["qty"])) for y in f if y["order_id"] == i] for i in ("in", "out")})
             e[-1].update(status="ok" if x["status"] == "ok" else "breach", no_stop_s=x["positions"][0]["no_stop_s"])
             if change:
                 change(o, f, e)
@@ -129,6 +135,149 @@ class Matching(unittest.TestCase):
     def test_a_quiet_day_matches(self):
         r = M.match("2026-12-23", P, "QQQ", base()[0], [], [{"kind": "session_end", "trades_today": 0}])
         self.assertEqual((r["matched"], r["executions"]), (True, 0))
+
+
+def history(seed, others=True):
+    """One random day of raw orders and executions, sensible or not: parts, cancelled remainders, stops too large,
+    too small or too late, stops that sell in parts, exits that sell too much, other clients in between."""
+    r, orders, fills, n = random.Random(seed), [], [], [0]
+    start = datetime(2026, 12, 22, 14, 30, tzinfo=timezone.utc)
+    iso, sec = (lambda t: t.isoformat().replace("+00:00", "Z")), (lambda a, b: timedelta(seconds=round(r.uniform(a, b), 6)))
+
+    def order(cid, side, typ, qty, made):
+        n[0] += 1
+        return {"id": f"o{n[0]}", "client_order_id": cid, "symbol": "QQQ", "side": side, "type": typ, "qty": str(qty), "filled_qty": "0", "filled_avg_price": None, "status": "new",
+                "created_at": iso(made), "submitted_at": iso(made), "updated_at": iso(made), "legs": []}
+
+    def fill(o, parts, t):
+        done = 0
+        for q in parts:
+            done, last, n[0] = done + q, t, n[0] + 1
+            fills.append({"id": f"f{n[0]}", "order_id": o["id"], "symbol": "QQQ", "side": o["side"], "qty": str(q), "price": "600", "transaction_time": iso(t), "cum_qty": str(done)})
+            t += sec(.001, 4)
+        if not done:
+            return t
+        o.update(filled_qty=str(done), filled_avg_price="600", updated_at=iso(last), status="partially_filled")
+        if done == int(o["qty"]):
+            o.update(status="filled", filled_at=iso(last))
+        return last
+
+    def end(o, t, how=None):
+        how = how or r.choice(("canceled", "canceled", "expired", "rejected", "replaced"))
+        o.update({"status": how, {"rejected": "failed_at"}.get(how, how + "_at"): iso(t), "updated_at": iso(t)})
+
+    def split(q):
+        out = []
+        while q > 0:
+            out.append(r.randint(1, q))
+            q -= out[-1]
+        return out
+    t = start + sec(-30, 600)
+    for k in range(r.randint(1, 4)):
+        side, q = r.choice(("buy", "sell")), r.randint(1, 9)
+        away = {"buy": "sell", "sell": "buy"}[side]
+        entry, leg = order(f"{P}-e-{k}", side, "market", q, t), order(f"leg{k}", away, "stop", q, t)
+        entry["legs"] = [leg]
+        orders.append(entry)
+        held = got = q if r.random() < .75 else r.randint(0, q)
+        t, stops = fill(entry, split(got), t + sec(0, 3)), [leg]
+        if got < q:
+            end(entry, t + sec(0, 3), "canceled")
+            end(leg, t + sec(0, 3), "canceled")
+            stops = []
+        for j in range(r.choice((0, 0, 1, 2))):
+            stops.append(order(f"{P}-s-{k}-{j}", away, "stop", r.choice((got or 1, got or 1, r.randint(1, 9))), t + sec(0, 20)))
+            orders.append(stops[-1])
+        leave = t + sec(5, 900)
+        if others and r.random() < .3:
+            orders.append(order(f"z{k}", r.choice(("buy", "sell")), "market", r.randint(1, 9), t + sec(1, 300)))
+            fill(orders[-1], split(int(orders[-1]["qty"])), M.ts(orders[-1]["created_at"]) + sec(0, 2))
+        for s in stops:
+            x = r.random()
+            if x < .25 and held > 0:
+                sells = r.randint(1, min(int(s["qty"]), held) if r.random() < .8 else int(s["qty"]))
+                held, last = held - sells, fill(s, split(sells), max(leave, M.ts(s["created_at"])) + sec(.001, 2))
+                leave = last + sec(.001, 3)
+                if s["status"] != "filled" and r.random() < .8:
+                    end(s, leave)
+            elif x < .9:
+                end(s, max(M.ts(s["created_at"]), leave + sec(-3, 6)))
+        if held > 0 or r.random() < .1:
+            sells = max(1, held) + (r.random() < .05)
+            orders.append(order(f"{P}-x-{k}-0", away, "market", sells, leave + sec(0, 6)))
+            t = fill(orders[-1], split(sells), M.ts(orders[-1]["created_at"]) + sec(.001, 3))
+        t = max(t, leave) + sec(1, 1200)
+    r.shuffle(fills)
+    return orders, fills, max([t, *(M.ts(f["transaction_time"]) for f in fills)]) + timedelta(seconds=30)
+
+
+def judged(orders, prefix, fills, now):
+    """What the runner itself would have measured: its book for the shares that others closed, and exposure.py."""
+    parts = {}
+    for f in sorted(fills, key=lambda f: M.ts(f["transaction_time"])):
+        parts.setdefault(f["order_id"], []).append((to_local(f["transaction_time"]), M.way(f["side"]) * float(f["qty"]), float(f["price"])))
+    ny = lambda t: t.replace(tzinfo=M.NY)  # noqa: E731
+    cuts = [(ny(t), q) for t, q in build_book(orders, prefix, now.date(), parts).cuts]
+    return cuts, exposure.report(orders, prefix, now, cuts, {i: [(ny(t), q) for t, q, _ in v] for i, v in parts.items()})
+
+
+class Independent(unittest.TestCase):
+    """``recount`` against exposure.py and the runner's book: two programs that share no code."""
+
+    def same(self, orders, prefix, fills, now):
+        cuts, a = judged(orders, prefix, fills, now)
+        b = M.recount(orders, prefix, fills, now)
+        self.assertAlmostEqual(sum(abs(q) for _, q in cuts), b["taken"])
+        self.assertEqual(len(a["positions"]), len(b["positions"]))
+        for x, y in zip(a["positions"], b["positions"]):
+            self.assertEqual((exposure.ts(x["start"]), exposure.ts(x["end"]), bool(x.get("still_open")), x["flipped"], x["start"] in a["breaches"]), (y["start"], y["end"], y["open"], y["flipped"], y["bad"]))
+            self.assertAlmostEqual(x["no_stop_s"], y["no_stop_s"], delta=M.AGREE_S)
+        return b
+
+    def test_many_random_histories_give_the_same_numbers(self):
+        seen = collections.Counter()
+        for seed in range(1500):
+            with self.subTest(seed=seed):
+                orders, fills, now = history(seed)
+                b = self.same(orders, P, fills, now)
+                seen.update({"positions": len(b["positions"]), "taken": b["taken"] > 0, "loose": b["loose_s"] > M.BARE_S, "open": bool(b["held"]), "bad": any(x["bad"] for x in b["positions"]),
+                             "good": bool(b["positions"]) and not any(x["bad"] for x in b["positions"]), "flipped": any(x["flipped"] for x in b["positions"])})
+        self.assertTrue(all(seen[k] > 50 for k in ("positions", "taken", "loose", "open", "bad", "good", "flipped")), seen)       # they were not all of one kind
+
+    def test_the_fourteen_real_positions_of_the_race_experiment(self):
+        """Alpaca's own records of 2026-12-23, with stops cancelled at a target's first part."""
+        with open(os.path.join(os.path.dirname(M.__file__), "..", "coordination", "results", "e2a-stop-move-20261223.json"), encoding="utf-8") as f:
+            d = json.load(f)["data"]
+        fills = [{"order_id": i, "side": "buy" if q > 0 else "sell", "qty": abs(q), "price": p, "transaction_time": t} for i, v in d["executions"].items() for t, q, p in v]
+        b = M.recount(d["orders"], d["orders"][0]["client_order_id"].split("-e-")[0], fills, M.ts("2026-12-23T21:00:00Z"))
+        self.assertEqual([x["no_stop_s"] for x in b["positions"]], [x["no_stop_s"] for x in d["exposure"]["positions"]])
+        self.assertEqual((len(b["positions"]), b["loose_s"], b["held"], b["taken"]), (14, 0, 0, 0))
+
+    def test_the_known_difference_a_stop_for_more_than_is_held(self):
+        """exposure.py asks only whether the stops cover the position: 5 shares held and a stop for 9 is "ok" there."""
+        o = [{**order("in", f"{P}-e-1", "buy", qty=5, filled=5, avg="600", done="17:30:10"), "legs": []},
+             {**order("s", f"{P}-s-1-0", "sell", "canceled", qty=9, filled=0, made="17:30:11", type="stop", stop_price="590", canceled_at=f"{DAY}T17:59:59Z"), "legs": []},
+             {**order("out", f"{P}-x-1-0", "sell", qty=5, filled=5, avg="601", made="18:00:00", done="18:00:01"), "legs": []}]
+        f = [fill("a", "in", "buy", 5, 600, "17:30:10", 5), fill("b", "out", "sell", 5, 601, "18:00:01", 5)]
+        _, a = judged(o, P, f, M.ts(f"{DAY}T21:00:00Z"))
+        self.assertEqual((a["status"], self.same(o, P, f, M.ts(f"{DAY}T21:00:00Z"))["loose_s"]), ("ok", 1788.0))
+        logs = [{"kind": "order_confirmed", "order": x["client_order_id"]} for x in o] + [{"kind": "entry", "order": f"{P}-e-1", "side": 1, "filled_qty": 5, "fill_price": 600}] \
+            + [{"kind": "exposure", "status": "ok", **{k: x[k] for k in ("start", "end", "no_stop_s")}} for x in a["positions"]]
+        r = M.match(DAY, P, "QQQ", o, f, logs)
+        self.assertEqual((r["matched"], len(r["reasons"])), (False, 1), r["reasons"])
+        self.assertEqual(public.result(r)["reasons"], ["exposure_differs"])
+        o[1]["qty"] = "5"
+        self.assertEqual(M.match(DAY, P, "QQQ", o, f, logs)["reasons"], [])
+
+    def test_the_log_and_the_records_must_agree_on_shares_that_others_closed(self):
+        r = Matching.clean(self, lambda o, f, e: e.append({"kind": "closed_by_others", "our_qty": 0}))
+        self.assertEqual((r["matched"], public.result(r)["reasons"]), (False, ["closed_by_another_client"]))
+
+    def test_it_uses_neither_exposure_nor_the_book(self):
+        with open(M.__file__, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        names = {a.name for n in ast.walk(tree) if isinstance(n, (ast.Import, ast.ImportFrom)) for a in n.names} | {n.id for n in ast.walk(tree) if isinstance(n, ast.Name)}
+        self.assertFalse(names & {"exposure", "build_book", "Book", "to_local", "parts"})
 
 
 class Counted(unittest.TestCase):

@@ -76,6 +76,7 @@ class Matching(unittest.TestCase):
             "unknown order id": put(1, order_id="x"),
             "wrong side": put(1, side="buy"),
             "other quantity": put(1, qty="3"),
+            "a running total that jumps": put(0, cum_qty="4"),
             "other price": put(1, price="663.5"),
             "price that is not a price": put(1, price="0"),
             "missing part": lambda o, f, e: f.pop(3),

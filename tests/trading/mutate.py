@@ -119,6 +119,15 @@ class Finder(importlib.abc.MetaPathFinder):
         return importlib.util.spec_from_file_location(name, self.path, loader=Loader(name, self.path))
 
 
+def through(tb, path) -> bool:
+    """Does this traceback pass the changed file?"""
+    while tb:
+        if os.path.abspath(tb.tb_frame.f_code.co_filename) == os.path.abspath(path):
+            return True
+        tb = tb.tb_next
+    return False
+
+
 class Result(unittest.TestResult):
     """Stops at the first failed assertion. An error alone is no assertion: go on and look for one."""
 
@@ -137,10 +146,7 @@ class Result(unittest.TestResult):
         if issubclass(kind, unittest.TestCase.failureException) and isinstance(test, unittest.TestCase) and not isinstance(test, unittest.loader._FailedTest):
             self.say("noticed", name)
             return self.stop()
-        inside = False
-        while tb:
-            inside |= os.path.abspath(tb.tb_frame.f_code.co_filename) == self.path
-            tb = tb.tb_next
+        inside = through(tb, self.path)
         running = isinstance(test, unittest.TestCase) and not isinstance(test, unittest.loader._FailedTest) and not issubclass(kind, (ImportError, SyntaxError))
         self.say("crashed" if inside and running else "broken", name)
         self.bad += 1
@@ -169,7 +175,7 @@ def run_tests(names, path) -> dict:
     try:
         suite = loader.loadTestsFromNames(names)
     except BaseException as e:                     # noqa: BLE001 whatever stops the loading is no verdict
-        return {"outcome": "broken", "told": f"loading: {type(e).__name__}: {e}"[:200], "tests": 0}
+        return {"outcome": "unloadable" if through(e.__traceback__, path) else "broken", "told": f"loading: {type(e).__name__}: {e}"[:200], "tests": 0}
     if loader.errors:
         inside = f'File "{os.path.abspath(path)}"' in loader.errors[0]           # raised by the changed file while another module was loaded
         return {"outcome": "unloadable" if inside else "broken", "told": loader.errors[0].strip().splitlines()[-1][:200], "tests": 0}

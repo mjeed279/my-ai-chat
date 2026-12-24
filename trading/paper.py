@@ -209,24 +209,30 @@ class AlpacaPaper:
         self.http, self.sleep = http, sleep
         self.mono = _time.monotonic            # the runner puts its own clock here
         self.took: deque = deque(maxlen=20)    # seconds of the last requests
+        self.lame: deque = deque(maxlen=20)    # which of them had no usable answer
         self.replaced: dict[str, dict] = {}    # orders that a move took the place of: they do not change any more
 
     def _once(self, method, path, body=None):
         """One request. Every connection failure becomes BrokerError: urllib raises URLError,
         timeouts, resets and broken answers, and none of them is a RuntimeError."""
-        t0 = self.mono()
+        t0, lame = self.mono(), True
         try:
-            return self.http(method, self.base + path, self.h, body)
+            got = self.http(method, self.base + path, self.h, body)
+            lame = got[0] in TRANSIENT
+            return got
         except PermissionError:              # a read-only wrapper refusing a write
             raise
         except (OSError, http.client.HTTPException, ValueError) as e:
             raise BrokerError(f"{method} {path.split('?')[0]}: {type(e).__name__}: {e}") from e
         finally:
             self.took.append(self.mono() - t0)
+            self.lame.append(lame)
 
     def slow(self) -> str | None:
-        """Why the broker answers too slowly to protect a part of an entry in time, or None."""
+        """Why the broker answers too slowly, or too seldom, to protect a part of an entry in time; or None."""
         t = list(self.took)
+        if sum(self.lame) >= 2:
+            return f"{sum(self.lame)} of the last {len(self.lame)} requests without an answer"
         if len(t) >= 5 and statistics.median(t) > SLOW_S:
             return f"median request {statistics.median(t):.2f} s"
         return f"a request of {max(t[-5:]):.1f} s" if t and max(t[-5:]) > HUNG_S else None

@@ -91,16 +91,20 @@ class Shared(Clock):
             raise self.errors[0]
 
 
-def storm(seed, closer=False, mode=None, near=False, family=False):
+def storm(seed, closer=False, mode=None, near=False, family=False, speed=1.0, calm_=False):
     """``closer``: the independent closer runs beside the runner, on its own connection, and the
     runner may die for good. ``mode``: the exit to use, "cancel" or "stop", both on the same broker
-    that can move stops, with the same faults at the same moments of the seed. Every request then takes a moment, so the two meet inside each other's."""
+    that can move stops, with the same faults at the same moments of the seed. Every request then takes a moment, so the two meet inside each other's.
+    ``speed``: 1 = a slow broker, 0.42 s a request; 0.35 = as measured live on 2026-12-24 (0.14 s in the median).
+    ``calm_``: the same day without a single fault or death: whatever is late then is our own doing."""
     rng = random.Random(seed)
     data = history(walk(rng))
     p, names = rng.choice((0.002, .01, .05, .15, .4)), rng.sample(sorted(FAULTS), rng.choice((1, 3, len(FAULTS))))
     calm = [utc(9, 30) + timedelta(minutes=rng.uniform(0, 330)) for _ in range(2)]      # the storm blows between two moments
     lo, hi = (min(calm), max(calm)) if rng.random() < .5 else (utc(9, 0), HEAL)
     kills = sorted(utc(9, 40) + timedelta(minutes=rng.uniform(0, 330)) for _ in range(rng.choice((0, 0, 1, 3))))
+    if calm_:
+        p, kills = 0.0, []
     n_kills = len(kills)
     kw = dict(partial=rng.choice((None, None, 3)), exit_delay=rng.choice((0, 0, 3, 25)), stop_leg=rng.random() > .1, price=rng.random() > .1)
     if mode:
@@ -119,11 +123,11 @@ def storm(seed, closer=False, mode=None, near=False, family=False):
         return None
     def slow(wire):
         def send(*a):
-            clock.sleep(lag.uniform(.02, .4))
+            clock.sleep(speed * lag.uniform(.02, .4))
             try:
                 return wire(*a)
             finally:
-                clock.sleep(lag.uniform(.02, .4))
+                clock.sleep(speed * lag.uniform(.02, .4))
         return send
 
     def watcher():
@@ -238,6 +242,10 @@ def flaws(seed, closer=False, mode=None, **more):
     rep = exposure.report(rows, "t", b.c.now(), (), ex)
     if rep["status"] != "ok" and not any(r.failed for r in runs):
         out.append(f"{rep['status']} and no red job: {rep.get('worst_no_stop_s', rep.get('error'))}")
+    if more.get("calm_"):                                         # nothing failed: no part of an entry may be bare for long
+        late = [x["entry_no_stop_s"] for x in rep["positions"] if x["entry_no_stop_s"] > exposure.LIMIT_S]
+        if late or rep["status"] == "unknown":
+            out.append(f"no fault, and an entry was bare for {late}, {rep.get('error')}")
     longest = lambda k: max((x[f"{k}_no_stop_s"] for x in rep["positions"]), default=0.0)  # noqa: E731
     b.facts = {**{k: longest(k) for k in ("entry", "exit", "other")}, "entries": len(ids), "exposure": rep["status"], "worst_no_stop_s": rep.get("worst_no_stop_s"), "red": any(r.failed for r in runs), "runs": len(runs),
                **({"n_moves": sum(c[0] == "move" for c in b.log), "n_near": sum(e["kind"] == "exit_near_stop" for r in runs for e in r.events)} if mode else {})}

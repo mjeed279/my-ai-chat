@@ -442,7 +442,8 @@ class SetUp(unittest.TestCase):
         with open(os.path.join(ROOT, ".github", "workflows", "paper-closer.yml"), encoding="utf-8") as f:
             text = f.read()
         self.assertIn("group: paper-closer\n", text)
-        self.assertNotIn("write", text)
+        may = [x.split("#")[0].strip() for x in text.splitlines() if "write" in x and not x.strip().startswith("#")]
+        self.assertEqual(may, ["statuses: write"])               # its heartbeat; no code, no run of a workflow
         self.assertNotIn("inputs", text)
 
     def test_it_refuses_replace_and_a_missing_view_of_the_runner(self):

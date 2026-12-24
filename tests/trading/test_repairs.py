@@ -97,6 +97,21 @@ class Protection(unittest.TestCase):
             paper._order_http("GET", "u", {})
         self.assertEqual(h.call_args.kwargs["timeout"], paper.CALL_S)
 
+    def test_28_a_broker_that_loses_answers_gets_no_entry(self):
+        b = paper.AlpacaPaper("PK-test", "s", http=lambda *a: (200, []), sleep=lambda s: None)
+        for _ in range(20):
+            b._once("GET", "/x")
+        self.assertIsNone(b.slow())
+        b.http = lambda *a: (503, None)
+        b._once("GET", "/x")
+        self.assertIsNone(b.slow())                             # one lost answer is no pattern
+        b._once("GET", "/x")
+        self.assertIn("without an answer", b.slow())
+        b.http = lambda *a: (200, [])
+        for _ in range(20):
+            b._once("GET", "/x")
+        self.assertIsNone(b.slow())                             # and it is forgotten when the broker answers again
+
     def test_7_a_stop_with_the_right_size_and_a_wrong_price_is_replaced(self):
         for wrong in (90.0, 100.25, 170.0):
             with self.subTest(wrong):

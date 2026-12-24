@@ -149,7 +149,7 @@ fake.submit_entry = lambda *a: os.kill(os.getpid(), signal.SIGKILL)
 real = paper.Runner
 paper.AlpacaPaper = lambda k, s: fake
 paper.live_bars = lambda s, a, b, k, x, raw=False, getter=None: [z for z in fake.bars if a.astimezone(P.ET).replace(tzinfo=None) <= z.ts <= b.astimezone(P.ET).replace(tzinfo=None)]
-paper.Runner = lambda c, b, f, **kw: real({**P.CFG}, b, f, now_fn=clock.now, sleep_fn=clock.sleep, **kw)
+paper.Runner = lambda c, b, f, **kw: real({**P.CFG}, b, f, **{**kw, "now_fn": clock.now, "sleep_fn": clock.sleep})
 paper.main(["--log", sys.argv[1], "--max-minutes", "20", "--without-control"])
 """
         env = {k: v for k, v in os.environ.items() if not k.startswith("GITHUB_")}

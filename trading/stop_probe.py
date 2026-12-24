@@ -29,6 +29,17 @@ KINDS = ("far", "twice", "near", "cancel")
 
 
 class StopProbe(Race):
+    STEP = 0.8                                        # the bot shares the account's 200 requests a minute
+
+    def until(self, oid: str, states, seconds: float = 20, step: float | None = None) -> dict:
+        waited, step = 0.0, step or self.STEP
+        while True:
+            o = self.b.order(oid)
+            if o["status"] in states or waited >= seconds:
+                return o
+            self.sleep(step)
+            waited += step
+
     def history(self):
         rows, ex = super().history()
         return self.b.with_replaced(rows), ex
@@ -70,7 +81,7 @@ class StopProbe(Race):
 
     def again(self, new: dict, ref: float, out: dict) -> dict:
         """Moves it once more in the middle of its fill, if there is a middle."""
-        cur = self.until(new["id"], ("partially_filled", *FINAL), 30)
+        cur = self.until(new["id"], ("partially_filled", *FINAL), 8, .25)
         out["at_second_move"] = {"status": cur["status"], "filled": _filled(cur)}
         if cur["status"] != "partially_filled":
             return cur

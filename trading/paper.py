@@ -789,6 +789,7 @@ class Runner:
         self.safe_at: datetime | None = None   # the last look that showed the position covered, or nothing held
         self.unsure: datetime | None = None    # since when the looks cannot learn for how long the position has been bare
         self.exposed_at: datetime | None = None   # since when the looks come every second
+        self.extra_since: datetime | None = None  # since when a second stop has been ending beside the one that covers us
         self.until: datetime | None = None     # a closing must not begin another attempt after this
         self.failed = False
         self._replay: Replay | None = None
@@ -1152,6 +1153,7 @@ class Runner:
             self.failed = True
             self.log("stop_price_wrong", found=[o.get("stop_price") for o in stops], planned=wrong)
         if abs(have - need) < EPS and not wrong:
+            self.extra_since = None
             self.exposed = any(o.get("status") not in STOPPING for o in stops)
             if not self.exposed:
                 self.safe_at, self.unsure = self.now(), None
@@ -1162,10 +1164,14 @@ class Runner:
         self.exposed = True
         good = [o for o in stops if o.get("status") in STOPPING and abs(_num(o.get("qty") or 0, "stop qty") - _filled(o) - need) < EPS and not self.wrong_price(b, [o])]
         if good and len(stops) > 1 and not b.pending_exit:       # one covers it exactly: only the others go, and it keeps working meanwhile
+            if self.extra_since is None:
+                self.extra_since = self.now()
+                self.log("extra_stop_ending", keeps=good[-1].get("client_order_id"), had=have, qty=need)
+            long = (self.now() - self.extra_since).total_seconds() > 60
+            self.failed = self.failed or long
             for o in stops:
-                if o is not good[-1] and o.get("status") != "pending_cancel":
+                if o is not good[-1] and (long or o.get("status") != "pending_cancel"):
                     self.cancel(o["id"])
-            self.log("extra_stop_ending", keeps=good[-1].get("client_order_id"), had=have, qty=need)
             self.safe_at, self.unsure = self.now(), None
             return True                      # still ``exposed``: looked at again until the others have ended
         why = None if self._flattening else self.not_ours_to_protect(b, have >= need - EPS)
@@ -1671,7 +1677,7 @@ class Runner:
         self.planned[cid[len(self.prefix) + 3:]] = round(sig.stop, 2)
         self.log("entry_sending", order=cid)  # before the request: a run that dies here leaves a trace
         self.exposed = True                   # until a look at the broker has shown the stop: a failed look is repeated in a second
-        sent = self.mono()
+        self.exposed_at, sent = None, self.mono()
         try:
             if self.exit_mode == "replace":
                 far = round(bar.close * (1 + FAR_TARGET * sig.side), 2)

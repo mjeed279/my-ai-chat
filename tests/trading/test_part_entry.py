@@ -93,7 +93,7 @@ class PartEntry(unittest.TestCase):
 
     def test_a_sleeping_stop_that_ends_slowly_does_not_cost_the_new_one(self):
         """The broker shows ``pending_cancel`` for a while: 49 and 20 looked like the wrong size, and both went."""
-        for seconds in (.3, 1, 2, 4):
+        for seconds in (.3, 1, 2, 4, 90):
             with self.subTest(seconds):
                 r, b, w, clock = session(path=hold, partial=20)
                 real, tick, ends = b.cancel, b.tick, {}
@@ -124,6 +124,8 @@ class PartEntry(unittest.TestCase):
                 r.run(max_minutes=20)
                 self.assertEqual([(o["client_order_id"][-1], o["qty"], o["status"]) for o in b._all() if o["type"] == "stop" and o["status"] == "new"], [("0", "20", "new")])
                 self.assertEqual(len(calls(b, "stop")), 1)
+                self.assertLessEqual([e["kind"] for e in r.events].count("extra_stop_ending"), 1)
+                self.assertEqual(r.failed, seconds > 60)        # a stop too many for so long is no good day
 
     def test_the_looks_at_what_nobody_can_repair_become_slower(self):
         r, b, w, clock = session(path=hold)

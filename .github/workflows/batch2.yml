@@ -1,26 +1,22 @@
 name: Batch 2 simulations (research only)
-# Leverage simulator on the proven base trades (trading/leverage40.py). Paper keys, market
-# data only, no orders, never during market hours.
+# TEMPORARY BRANCH, never to be merged: the live experiment of PR #140 on Alpaca PAPER.
 on:
   workflow_dispatch:
     inputs:
       study:
-        type: choice
-        options: [leverage]
-        default: leverage
+        default: stop-probe
 permissions:
   contents: read
 concurrency:
-  group: confirm
+  group: stop-probe
   cancel-in-progress: false
 jobs:
-  study:
+  probe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 120
+    timeout-minutes: 30
     env:
       ALPACA_PAPER_KEY_ID: ${{ secrets.ALPACA_PAPER_KEY_ID }}
       ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
-      STUDY: ${{ inputs.study }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -28,29 +24,49 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Outside market hours
-        run: |
-          pip install -q -r trading/requirements-ml.txt
-          python -c "import sys; from trading.flow import market_busy; sys.exit('market hours: the paper session keeps its quota' if market_busy() else 0)"
-      - name: Download SIP minute bars, one year at a time (not committed)
-        run: |
-          python - <<'PY'
-          import os, subprocess, sys
-          rows = []
-          for y in range(2016, 2024):
-              subprocess.run([sys.executable, "-m", "trading.fetch", "--feed", "sip", "--symbols", "QQQ",
-                              "--start", max("2016-01-04", f"{y}-01-01"), "--end", min("2023-12-29", f"{y}-12-31"), "--out", f"data/{y}"], check=True)
-              rows += open(f"data/{y}/QQQ.csv").read().splitlines()[bool(rows):]
-          os.makedirs("data/cache", exist_ok=True)
-          open("data/cache/QQQ.csv", "w").write("\n".join(rows) + "\n")
-          PY
-      - name: Study
-        run: |
+      - run: |
           set -o pipefail
-          python -m trading.batch2 "$STUDY" --csv data/cache/QQQ.csv --out result.json | tee result.txt
-          { echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          cat > probe.crt <<'CRT'
+          -----BEGIN CERTIFICATE-----
+          MIIEHTCCAoWgAwIBAgIUfW7u1pomcEylLr8nEuTJJXNKwMcwDQYJKoZIhvcNAQEL
+          BQAwHjEcMBoGA1UEAwwTbXktYWkgcHJvYmUgcmVjb3JkczAeFw0yNjEyMjQxNzQx
+          NTBaFw0yNzAyMjIxNzQxNTBaMB4xHDAaBgNVBAMME215LWFpIHByb2JlIHJlY29y
+          ZHMwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGKAoIBgQCut9yP1Z09ROsy/IEl
+          lUzz9z/aAbc1atroFYkQ8TmWXwgnuD2Z8yfp49M/5f2PEw9Nx1jYOO0Idnnb7KtI
+          1o7dElCcKSL7vqjBoIXasADrZkV5s0yr/7OUQ1Y1RiljPHAxOMTMTSe4XtwPyI3H
+          0q5tTtHHiRFMWklwQsNid1s/bmM9/vgSMToW837KfQcCsS8tEin7wCO8+Evpme6s
+          2ttFt56ANEpIp4kE3c+l+oWFAjG1bqf0SVZO1cGey85J/oSMMrkxKVfKVmy5NL1W
+          8XNA4mwR01A5QZ/JvHKFX+EQLNuG8+APFfBwqZ9szILGvz6aYP06AtT+UhkCcXs3
+          DVNFdLHXrmLoUnoJl5sXH233FenibCJ833dS5deL0wigvqsuQAhbCIg/oYSjTuXo
+          sB+WbaoJSvKhCTlPxBnXNou6Ji97N9/B/YgcitofiOzmjPhve3Hk5ZDiu9q7FEu8
+          +Z7rw0P1UigCU6DcWG4SpUjzih5crWSqJhBAjTkKhvPdRDkCAwEAAaNTMFEwHQYD
+          VR0OBBYEFFNNvjhTwHuDqjHi3nZ3PQUwOk3FMB8GA1UdIwQYMBaAFFNNvjhTwHuD
+          qjHi3nZ3PQUwOk3FMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggGB
+          AGrlCjN7p5PW/C1lUj22eVnaKb005qEEu2V/F3DQjZGWYK9+BRESsnsKiaZa78Ce
+          NSpO43Ec3l0oDYY/dvzjvhR4QqapcdKLXBwKAtlFL6t8RTGuUEt7AVOtGH+ud7Sf
+          Zc+qQUjSyPWa+xaDvdly5wWArLpC66BECRPdXw7taj1ofaWoI3eZI6rxQyDCewd+
+          0VNVGzo6eX6Y8z+AwLPRojXod2F046Ze+WZZQQ7VAbV1iQ9ShtJ7c9HYl5/J/B0o
+          PMGx8Y29OCuovHTgt+toMJ8E6THP2e2deJyAD0bR4aBLDqlyVy/oZ/eqB74ce6LT
+          2n6VrG09HNPaiGbahjyzQqeuRDUpPLZCDwXuowqVHlKiXc4g4OMeIocTJc+GZb7g
+          Nb4CnX0yWovEFtBF1MLsX7gFcqNXzd0qJIcaO5CXWapmbBld+BOYGEVCciWMHn1v
+          vaRjx/rsnNw/tciA7+7JQavZ+IkoLL+AxkqL9yxhWifjP1pHUOYk1p0n8PX6wIrf
+          HA==
+          -----END CERTIFICATE-----
+          CRT
+          code=0
+          python -m trading.stop_probe --symbol SPY --qty 6 --rounds 6 --kinds lost --send-paper-orders --out result.json || code=$?
+          # The repository is public: the raw records leave this machine only encrypted, the owner's side holds the key.
+          if [ -f result.json ]; then
+            sha256sum result.json | tee result.sha256
+            openssl cms -encrypt -binary -aes256 -outform DER -in result.json -out result.json.cms probe.crt
+            rm result.json
+          fi
+          exit $code
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
-          name: batch2-${{ inputs.study }}
-          path: result.*
+          name: stop-probe
+          path: |
+            result.json.cms
+            result.sha256
           retention-days: 90

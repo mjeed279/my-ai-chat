@@ -58,7 +58,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ['0', '1', '2']
+        part: ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9']
     steps:
       - uses: actions/checkout@v4
         with:
@@ -67,3 +67,50 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m tests.trading.parts ${{ matrix.part }}
+  all-storms:
+    # All 2020 sessions on exactly the commit that was pushed (a pull request would test a merge that nobody has).
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ['0/10', '1/10', '2/10', '3/10', '4/10', '5/10', '6/10', '7/10', '8/10', '9/10']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: mkdir out && python -m tests.trading.storm_full --part ${{ matrix.part }} --out out
+      - run: echo "NAME=$(echo '${{ matrix.part }}' | tr / -)" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: storm-part-${{ env.NAME }}
+          path: out
+          retention-days: 90
+  storms-together:
+    needs: all-storms
+    if: github.event_name != 'pull_request' && !cancelled()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: storm-part-*
+          path: parts
+      - run: |
+          set -o pipefail
+          echo "commit $(git rev-parse HEAD)"
+          python -m tests.trading.storm_full --sum parts | tee sum.txt
+      - name: Summary, also of a run that failed
+        if: always()
+        run: head -c 200000 sum.txt >> "$GITHUB_STEP_SUMMARY"

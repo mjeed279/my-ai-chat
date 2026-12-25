@@ -1,0 +1,34 @@
+name: Strategy search (research only, sends no orders)
+on:
+  push:
+    branches: [claude/alpha-search]
+    paths: ['discovery/job.json']
+permissions:
+  contents: read
+concurrency:
+  group: discovery
+  cancel-in-progress: false
+jobs:
+  panel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: echo "PANEL=$(python -c "import json;print(json.load(open('discovery/job.json'))['panel'])")" >> "$GITHUB_ENV"
+      - id: have
+        uses: actions/cache@v4
+        with:
+          path: data/panel.npz
+          key: panel-${{ env.PANEL }}
+      - if: steps.have.outputs.cache-hit != 'true'
+        env:
+          ALPACA_PAPER_KEY_ID: ${{ secrets.ALPACA_PAPER_KEY_ID }}
+          ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
+        run: |
+          pip install -q --require-hashes --only-binary :all: -r trading/requirements-ml.lock.txt
+          python -m discovery.panel --out data/panel.npz

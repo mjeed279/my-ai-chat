@@ -1517,7 +1517,6 @@ class Runner:
                     # Alpaca paper, 2026-12-24), and the size is checked right after the move.
                     self.log("exit_near_stop", reason=why, note="moved all the same: the size is checked right after")
             if self.exit_mode == "stop" and self.movable(b) and not self.last_resort(why, moved):
-                keep = True
                 if moved >= EXIT_TRIES:
                     break                          # the stop works: leave it at the price and try again later
                 got = self.exit_by_stop(b, quote, STOP_PADS[min(refused, len(STOP_PADS) - 1)], why)

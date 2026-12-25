@@ -48,9 +48,8 @@ TARGETS = {
     "trading/paper.py": (["_num", "flag", "way", "AlpacaPaper.slow", "AlpacaPaper.cancel", "Runner._wait", "build_book", "own_fills", "Runner.owns", "Runner.covered", "Runner.cancel_and_settle", "Runner.wrong_price", "Runner.not_ours_to_protect",
                           "Runner.ensure_protection", "Runner.cover_part"],
                          ["test_mutants.PaperHelpers", "test_mutants.Protect", "test_repairs.Answers", "test_repairs.Protection", "test_bundle.Ownership", "test_paper.Races"]),
-    # closing, in all three ways: the tests of the two that are not in use take a minute, so this is a part of its own
-    "trading/paper.py:exits": (["Runner._flatten"], ["test_repairs.Answers", "test_repairs.Protection", "test_bundle.Ownership", "test_paper.Races", "test_bracket_exit.Normal", "test_bracket_exit.BadAnswers",
-                                                     "test_stop_exit.Moving", "test_stop_exit.Compound"]),
+    # closing, in all three ways, step by step; a part of its own so that a run of it stays short
+    "trading/paper.py:exits": (["Runner._flatten"], ["test_exits.Exits", "test_repairs.Answers", "test_paper.Races"]),
 }
 CMP = {ast.Lt: ast.LtE, ast.LtE: ast.Lt, ast.Gt: ast.GtE, ast.GtE: ast.Gt, ast.Eq: ast.NotEq, ast.NotEq: ast.Eq,
        ast.In: ast.NotIn, ast.NotIn: ast.In, ast.Is: ast.IsNot, ast.IsNot: ast.Is}

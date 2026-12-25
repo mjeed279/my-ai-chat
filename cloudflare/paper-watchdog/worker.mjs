@@ -1,6 +1,6 @@
 // The paper bot's watchdog. GitHub's own schedule starts nothing for hours at times (2026-12-22:
 // six hours late), and "in progress" on GitHub does not prove that a job still works. This Worker
-// presses "Run workflow" and nothing else: it holds no broker key, reads no prices, sends no
+// presses "Run workflow" and nothing else: it holds no broker key, decides nothing from prices, sends no
 // orders, cancels no run and never sends flatten or resume.
 //
 // Every 5 minutes on trading days (New York time; holidays and half days are known):
@@ -15,7 +15,7 @@
 // "enabled": false. The closer is: it can only close, and its own schedule does the same.
 //
 // Heartbeat (trading/pulse.py): the job writes a commit status on its own commit every 3 minutes:
-//   context "pulse/<workflow>/<run id>", description "<alive|stuck> <time its loop last turned>".
+//   context "pulse/<workflow>/<run id>", description "<alive|stuck|blind> <time its loop last turned>".
 // Free to read, no broker key, no account data. GitHub's own time of the status counts, not the job's.
 //
 // Two sessions cannot trade together, whatever happens here: each workflow's concurrency group runs
@@ -26,6 +26,8 @@
 // Secrets: GITHUB_TOKEN (fine-grained, this repository only: Actions read and write, Issues read and
 // write for the second alert channel). Optional: TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID.
 // Variable: ACTIVE = "true" to act; anything else only logs the decision and writes nothing to GitHub.
+
+import { snapshot } from './prices.mjs';
 
 const OWNER = 'mjeed279', REPO = `${OWNER}/my-ai-chat`, API = `https://api.github.com/repos/${REPO}`;
 const MIN = 6e4, OPEN = 570, START = 540;     // minutes after midnight, New York
@@ -89,8 +91,10 @@ export function decide(now, w, runs, beat = {}) {
     if (beat.unread) return is({ act: 'none', why: 'running, but its heartbeat cannot be read', alert: true });
     const sick = !beat.word ? age > GRACE && ['in progress on GitHub without any heartbeat', began + GRACE * MIN]
       : beat.age > SILENT ? [`silent for ${Math.round(beat.age)} minutes`, now - (beat.age - SILENT) * MIN]
-      : beat.word === 'stuck' && ['its loop is stuck', beat.since];
-    if (sick) return is({ act: waiting ? 'none' : 'start', why: `${sick[0]}: cancel run ${active.id} by hand, the queued one takes over`, alert: true, since: sick[1] });
+      : beat.word === 'stuck' ? ['its loop is stuck', beat.whole ? null : beat.since]
+      : beat.word === 'blind' && now - beat.since > 5 * MIN && ['it cannot read the broker', beat.whole ? null : beat.since + 5 * MIN];
+    const then = beat.word === 'blind' ? `is Alpaca down? Then nothing here helps; if not, cancel run ${active.id} by hand` : `cancel run ${active.id} by hand, the queued one takes over`;
+    if (sick) return is({ act: waiting ? 'none' : 'start', why: `${sick[0]}: ${then}`, alert: true, since: sick[1] });
     if (!waiting && age >= w.limit - AHEAD && w.limit - age < s.close - ny.minute) return is({ act: 'start', why: 'successor for the hand-over' });
     return is({ act: 'none', why: beat.word ? 'running' : 'running, no heartbeat yet' });
   }
@@ -144,20 +148,23 @@ export function gate(now, d, runs, enabled, stop) {
 export function heartbeat(now, w, run, statuses) {
   const context = `pulse/${w.file.replace('.yml', '')}/${run.id}`, mine = [];
   for (const s of statuses) {
-    const m = s.context === context && /^(alive|stuck) \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.exec(s.description);
+    const m = s.context === context && /^(alive|stuck|blind) \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/.exec(s.description);
     if (m) mine.push({ word: m[1], at: at(s.created_at) });
   }
   if (!mine.length) return {};
   const n = mine.findIndex(b => b.word !== mine[0].word);          // where the present word began
-  return { word: mine[0].word, age: (now - mine[0].at) / MIN, since: mine[n < 0 ? mine.length - 1 : n - 1].at };
+  // ``whole``: the page ends before the present word began. Its last entry moves on with every tick, so no repeat may be counted from it.
+  return { word: mine[0].word, age: (now - mine[0].at) / MIN, since: mine[n < 0 ? mine.length - 1 : n - 1].at, ...(n < 0 && statuses.length >= PAGE && { whole: true }) };
 }
 
+const PAGE = 100;                                                  // statuses read: over an hour of both jobs on one commit
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 const plain = e => String(e?.message || e).slice(0, 160);
 
-// Reads are tried three times; a refusal (4xx but 429) at once. The free plan allows 50 requests per tick.
+// Reads are tried three times; a refusal (4xx but 429) at once. The free plan allows 50 requests per tick,
+// and the price record (prices.mjs) needs up to 12 of them.
 function client(env, wait) {
-  let left = 40;
+  let left = 35;
   const once = async (path, init = {}) => {
     if (!env.GITHUB_TOKEN) throw new Error('GITHUB_TOKEN is missing');
     if (left-- <= 0) throw new Error('GitHub: too many requests in one tick');
@@ -193,7 +200,7 @@ function client(env, wait) {
 async function readBeat(gh, now, w, run, cache) {
   try {
     const sha = run.head_sha;
-    cache[sha] ??= gh.get(`/commits/${sha}/statuses?per_page=50`);
+    cache[sha] ??= gh.get(`/commits/${sha}/statuses?per_page=${PAGE}`);
     const [statuses, jobs] = await Promise.all([cache[sha], gh.get(`/actions/runs/${run.id}/jobs?per_page=10`)]);
     // run_started_at is the hour a run was queued: only its job knows when the work began
     const began = at(jobs.jobs.find(j => j.name === w.job && j.status !== 'queued')?.started_at);
@@ -299,7 +306,11 @@ export async function tick(env, now, wait = sleep) {
 export default {
   // Throwing is the last channel: Cloudflare then lists this run as failed under Cron Events.
   async scheduled(event, env) {
-    if ((await tick(env, event.scheduledTime)).told === false) throw new Error('an alert reached nobody: see the log above');
+    let told, failed;
+    try { told = (await tick(env, event.scheduledTime)).told; } catch (e) { failed = e; }
+    if (env.WATCH) try { await snapshot(event.scheduledTime, env); } catch (e) { console.log(`prices: ${plain(e)}`); }   // last: it may never cost the watch its time
+    if (failed) throw failed;
+    if (told === false) throw new Error('an alert reached nobody: see the log above');
   },
   async fetch() { return new Response('Not found', { status: 404 }); },   // nothing is reachable from outside
 };

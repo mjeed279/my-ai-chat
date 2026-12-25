@@ -1,0 +1,28 @@
+5: h = 5 min, test 2024-07..2026-12, 141636 decisions
+  model                  IC  trades     net   gross    hit     PF  verdict
+  mlf_lightgbm      +0.0132    3859  -2.133   0.777 0.4408  0.746  no_edge_after_costs
+  mlf_ridge         +0.0189      93  -5.358  -2.986 0.3763  0.409  insufficient_evidence
+  ar1               +0.0098       1 -81.005 -76.865    0.0    0.0  insufficient_evidence
+  last_move         -0.0098   70591   -2.25  -0.057  0.374   0.53  no_edge_after_costs
+
+15: h = 15 min, test 2024-07..2026-12, 137886 decisions
+  model                  IC  trades     net   gross    hit     PF  verdict
+  mlf_lightgbm      +0.0031    6523  -2.098   0.491 0.4662  0.813  no_edge_after_costs
+  mlf_ridge         +0.0005    1942  -0.822   1.359 0.4938  0.915  no_edge_after_costs
+  ar1               +0.0045       1 -18.191 -13.399    0.0    0.0  insufficient_evidence
+  last_move         +0.0068   35409  -2.153   0.041 0.4292  0.703  no_edge_after_costs
+
+30: h = 30 min, test 2024-07..2026-12, 132261 decisions
+  model                  IC  trades     net   gross    hit     PF  verdict
+  mlf_lightgbm      +0.0023    6625  -2.059   0.354 0.4708  0.851  no_edge_after_costs
+  mlf_ridge         -0.0004    5671  -1.575   0.585 0.4692  0.869  no_edge_after_costs
+  ar1               +0.0041      39   3.439   6.175 0.5641  1.251  insufficient_evidence
+  last_move         -0.0007   20470  -2.156    0.05 0.4505   0.78  no_edge_after_costs
+
+tsfresh_30: h = 30 min, test 2024-07..2026-12, 16731 decisions, tsfresh kept 1
+  model                  IC  trades     net   gross    hit     PF  verdict
+  tsfresh_catboost  +0.0046    3104  -2.182  -0.065 0.4668   0.82  no_edge_after_costs
+  tsfresh_ridge     +0.0338    1089  -1.405   0.794 0.4968  0.893  no_edge_after_costs
+  mlf_lightgbm      +0.0114    4707  -1.977   0.087 0.4651  0.803  no_edge_after_costs
+  last_move         -0.0337    9303  -2.459  -0.363  0.435  0.732  no_edge_after_costs
+

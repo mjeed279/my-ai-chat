@@ -239,7 +239,7 @@ class PaperHelpers(unittest.TestCase):
         self.assertEqual(([q for _, q in b.cuts], b.closed_by_others, b.fills[-1][1:], len(b.open_ours)), ([-2], date(2026, 1, 20), (-2, 103), 2))
         self.assertEqual(paper.build_book(rows[:4], "t", date(2026, 1, 20)).last_stop, 99)
         self.assertEqual(paper.build_book(rows, "t", date(2026, 1, 21)).trades_today, 0)
-        sold = {**leg, "status": "filled", "filled_qty": "5", "filled_avg_price": "99", "filled_at": T0.format(6)}         # listed under its parent and on its own: one sale
+        sold = {**leg, "client_order_id": "t-x-k-1", "status": "filled", "filled_qty": "5", "filled_avg_price": "99", "filled_at": T0.format(6)}         # listed under its parent and on its own: one sale
         self.assertEqual(paper.build_book([{**rows[3], "legs": [sold]}, sold], "t", date(2026, 1, 20)).qty, 0)
         b = paper.build_book([self.order("e", "t-e-k", "sell", .5, .5, at=T0.format(5)), self.order("z", "z", "buy", .2, .2, at=T0.format(6)), self.order("x", "t-x-k-0", "buy", .3, 0)], "t", date(2026, 1, 20))
         self.assertAlmostEqual(b.qty, -.3)
@@ -537,7 +537,7 @@ class Protect(unittest.TestCase):
     def test_how_long_an_order_is_watched(self):
         self.assertEqual(self.wait([(0, "new"), (1, "filled")]), ("filled", 1.0, []))
         self.assertEqual(self.wait([(0, "new")]), ("new", 20.0, []))
-        self.assertEqual(self.wait([(0, "new"), (4.5, "filled")]), ("filled", 5.0, []))                    # every second after the third
+        self.assertEqual(self.wait([(0, "new"), (3.5, "filled")]), ("filled", 4.0, []))                    # every second after the third
         self.assertEqual(self.wait([(0, "new")], seconds=3.125), ("new", 3.125, []))
         self.assertEqual(self.wait([(0, "new")], seconds=2, done=("new",)), ("new", 0, []))
         self.assertEqual(self.wait([(0, "new"), (2.6, "canceled")], seconds=9, again=True), ("canceled", 2.75, [1.0, 2.0]))
@@ -549,8 +549,17 @@ class Protect(unittest.TestCase):
         # the budget from the sending on: 4.7 s less one step and seven requests as slow as the slowest seen
         self.assertEqual(self.wait([(0, None)], part=1.5, sent=0), (None, 4.45, []))
         self.assertEqual(self.wait([(0, None)], part=1.5, sent=.2), (None, 2.85, []))
+        self.assertGreater(self.wait([(0, None)], took=.1, part=1.5, sent=0)[1], 3.7)                       # the mean of the requests, not their sum
         self.assertEqual(self.wait([(0, "partially_filled")], part=1.5, sent=1), ("partially_filled", 0, []))
         self.assertEqual(self.wait([(0, "partially_filled")], took=.5, part=1.5, sent=0), ("partially_filled", 1.25, []))       # slow answers: sooner
+
+    def test_orders_that_must_end_are_cancelled_again_until_they_have(self):
+        r, asked = self.runner(), []
+        r.cancel, r._wait = (lambda i: asked.append(i)), lambda i, **k: asked.append((i, k)) or {"status": "canceled" if i == "a" else "new"}
+        self.assertIs(r.cancel_and_settle([{"id": "a"}]), True)
+        self.assertEqual(asked, ["a", ("a", {"seconds": 10, "again": True})])
+        self.assertIs(r.cancel_and_settle([{"id": "a"}, {"id": "b"}], 3), False)
+        self.assertEqual((sorted(r.settled), asked[-1]), (["a", "b"], ("b", {"seconds": 3, "again": True})))
 
     def test_a_cancel_needs_the_brokers_own_word(self):
         def cancel(*answers):

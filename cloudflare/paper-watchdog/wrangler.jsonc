@@ -9,5 +9,6 @@
   // 13:00-23:59 UTC covers 9:00 New York to the jobs after the close, in summer and winter time.
   // Names, not numbers: for Cloudflare 1 is Sunday.
   "triggers": { "crons": ["*/5 13-23 * * MON-FRI"] },
+  "kv_namespaces": [{ "binding": "WATCH", "id": "f19bcf42ba034acfbca95cda5c495bc8" }],     // prices.mjs only: MY_AI_PAPER_WATCH_15M
   "vars": { "ACTIVE": "false" }
 }

@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
+import { snapshot } from '../../cloudflare/paper-watchdog/prices.mjs';
 import worker, { AFTER, CALENDAR_END, CLOSER, RUNNER, calendarNote, decide, decideAfter, gate, heartbeat, newYork, session, tick } from '../../cloudflare/paper-watchdog/worker.mjs';
 
 const MIN = 6e4, T = s => Date.parse(s);
@@ -228,7 +229,7 @@ async function day(h, date, { env = {}, scheduled = {}, each = 1, act = {} } = {
         h.asks = 0;
         const e = { GITHUB_TOKEN: 't', ACTIVE: 'true', TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_CHAT_ID: '1', ...env };
         h.ticks.push(...await Promise.all(Array.from({ length: each }, () => tick(e, h.now, nap))));
-        assert.ok(h.asks <= 48, `the free plan allows 50 requests, this tick made ${h.asks}`);
+        assert.ok(h.asks <= 38, `the free plan allows 50 requests and the price record needs 12, this tick made ${h.asks}`);
       }
     }
   } finally { globalThis.fetch = real; console.log = log; }
@@ -423,7 +424,8 @@ test('nothing is reachable from outside; no broker, no cancelling, no flatten or
   assert.match(conf, /"traces": \{ "enabled": false \}/);
   assert.match(conf, /"ACTIVE": "false"/);
   assert.match(conf, /13-23 \* \* MON-FRI/);
-  assert.ok(!/kv_namespaces|durable_objects|d1_databases|r2_buckets|queues/.test(conf));
+  assert.ok(!/durable_objects|d1_databases|r2_buckets|queues/.test(conf));
+  assert.equal(src.match(/WATCH/g).length, 1);          // the store belongs to prices.mjs, the watch keeps nothing
 });
 
 test('the limits, titles, jobs and groups are those of the workflows', () => {
@@ -440,4 +442,52 @@ test('the limits, titles, jobs and groups are those of the workflows', () => {
     const [, m, hour] = /cron: '(\d+) (\d+) /.exec(file(`.github/workflows/${w.file}`));
     assert.ok(w.from >= +hour * 60 + +m + 20, `${w.file}: GitHub's own schedule comes first`);
   }
+});
+
+test('a closer that cannot read the broker is told after five minutes', () => {
+  const r = run({ display_title: 'Paper closer (independent)' });
+  const d = m => decide(noon, CLOSER, [r], { word: 'blind', age: 1, since: noon - m * MIN });
+  assert.equal(d(3).alert, undefined);
+  assert.match(d(6).why, /cannot read the broker/);
+});
+
+// The former Worker stored these: the same key, form and lifetime, at the same moments.
+const PAGE = (s, p, when) => `<div>${s} stock ${s === 'QQQ' ? 'NASDAQ' : 'NYSE'} ETF Market Open ${when} ${p} USD +1.00 % (+${(p - p / 1.01).toFixed(2)}) Overnight</div>`;
+async function store(ms, answer, make = snapshot) {
+  const kv = new Map(), real = globalThis.fetch, clock = Date.now;
+  let asks = 0;
+  const env = { WATCH: { get: async k => kv.get(k) ?? null, put: async (k, v, o) => kv.set(k, [v, o]) } };
+  globalThis.fetch = async url => { asks++; return answer(String(url)); };
+  Date.now = () => ms + 400;
+  try { await make(ms, env); await make(ms, env); } finally { globalThis.fetch = real; Date.now = clock; }
+  return { kv, asks };
+}
+
+test('the price record: every quarter hour of the session, once, and nothing else', async () => {
+  const good = u => new Response(PAGE(/-(\w+)\/$/.exec(u)[1].toUpperCase(), 100, 'Dec 28, 2026 11:59:50 AM EST'));
+  const noon28 = T('2026-12-28T17:00:00Z'), { kv, asks } = await store(noon28, good);
+  assert.deepEqual([[...kv.keys()], asks], [['ny:2026-12-28:1200'], 4]);
+  const [text, opts] = kv.get('ny:2026-12-28:1200'), rec = JSON.parse(text);
+  assert.equal(opts.expirationTtl, 2592000);
+  assert.deepEqual(Object.keys(rec), ['mode', 'source', 'scheduled', 'checked', 'ny', 'quotes']);
+  assert.deepEqual(rec.quotes.map(q => [q.symbol, q.price, q.status, q.source]), ['SPY', 'QQQ', 'IWM', 'GLD'].map(s => [s, 100, 'ok', 'ChartExchange']));
+  for (const t of ['2026-12-28T17:05:00Z', '2026-12-28T14:15:00Z', '2026-12-25T17:00:00Z', '2026-12-28T21:15:00Z']) assert.equal((await store(T(t), good)).kv.size, 0, t);
+  const worst = await store(noon28, () => new Response('no', { status: 503 }));
+  assert.equal(worst.asks, 12);                                  // three sources for each: with the watch's 38 this is the plan's 50
+  assert.ok(JSON.parse(worst.kv.get('ny:2026-12-28:1200')[0]).quotes.every(q => q.status === 'http-503'));
+});
+
+test('the price record never costs the watch its work, whatever fails', async () => {
+  const real = globalThis.fetch, log = console.log, h = hub(), said = [];
+  h.now = T('2026-12-28T17:00:00Z'); console.log = x => said.push(x);
+  globalThis.fetch = async (u, i) => /chartexchange|nasdaq|yahoo/.test(String(u)) ? Promise.reject(new Error('down')) : h.fetch(u, i);
+  const env = { GITHUB_TOKEN: 't', ACTIVE: 'true', TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_CHAT_ID: '1' };
+  try {
+    await worker.scheduled({ scheduledTime: h.now }, { ...env, WATCH: { get: async () => { throw new Error('kv down'); } } });
+    assert.ok(h.posts.length);
+    assert.match(said.at(-1), /prices: kv down/);
+    let kept = 0;
+    await assert.rejects(worker.scheduled({ scheduledTime: h.now }, { ACTIVE: 'true', WATCH: { get: async () => null, put: async () => { kept++; } } }), /reached nobody/);
+    assert.equal(kept, 1);                                       // and a watch without its key does not stop the record
+  } finally { globalThis.fetch = real; console.log = log; }
 });

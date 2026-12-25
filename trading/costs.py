@@ -1,20 +1,55 @@
 """Execution cost model.
 
 Fixed part: deliberately conservative floors for liquid US equities and ETFs traded
-commission-free (as on Alpaca). Regulatory fee rates change over time: treat the
-defaults as assumptions and override them when the current rates are known.
+commission-free (as on Alpaca). The regulatory fee defaults are one constant assumption: the
+SEC rate is the highest of 2016-2026, the TAF is that of 2024-2025. ``dated_fees`` charges the
+rates in force on the day of the sale instead (the backtester asks ``on(day)`` every session).
 
 Dynamic part (off unless set, see ``DYNAMIC``): costs widen with the *previous* bar's
 high-low range (a volatility proxy known before the fill, never the fill bar itself)
 and with order size relative to that bar's volume (square-root market impact). The
 dynamic terms only ever add to the fixed floors, so a dynamic model is never cheaper
-than the fixed one.
+than the fixed one. ``max_cost_bps`` caps spread and slippage only: impact is the price of our
+own size, and a cap there made the largest orders the cheapest per share. A reference bar without
+volume (zero or unknown) is the least liquid case, not a free one: see ``impact_bps``.
+
+What a minute bar cannot give is the order book: the impact is a square-root assumption, not a
+measurement, and hidden or displayed depth is unknown.
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from bisect import bisect_right
+from dataclasses import dataclass, fields, replace
+from datetime import date
+
+# Section 31 fee in dollars per million sold, from its first charge date (SEC fee rate advisories;
+# the values registered in prereg/qqq-2016-2023.json and prereg/batch1b.json).
+SEC_PER_MILLION = ((date(2015, 2, 14), 18.4), (date(2016, 2, 16), 21.8), (date(2017, 7, 4), 23.1), (date(2018, 5, 22), 13.0),
+                   (date(2019, 4, 16), 20.7), (date(2020, 2, 18), 22.1), (date(2021, 2, 25), 5.1), (date(2022, 5, 14), 22.9),
+                   (date(2023, 2, 27), 8.0), (date(2024, 5, 22), 27.8), (date(2025, 5, 14), 0.0), (date(2026, 4, 4), 20.6))
+# FINRA trading activity fee: per share sold, most per trade (SR-FINRA-2024-019). The rates before
+# 2024 were lower and are not listed there: the 2024 rate is charged, which errs on the dear side.
+TAF = ((date(2024, 1, 1), 0.000166, 8.30), (date(2026, 1, 1), 0.000195, 9.79), (date(2029, 1, 1), 0.000232, 11.61),
+       (date(2030, 1, 1), 0.000240, 12.05), (date(2031, 1, 1), 0.000249, 12.50))
+
+
+def _row(table, day: date):
+    return table[max(0, bisect_right([r[0] for r in table], day) - 1)]
+
+
+def impact_bps(coef: float, range_bps: float, half_bps: float, qty: float, volume: float) -> float:
+    """Square-root impact of ``qty`` shares after a bar with ``volume`` (already scaled to the market).
+
+    No volume is not no impact. Zero counts as one share, so that the cost never falls when the
+    volume does; an unknown volume (NaN) counts as our own size, i.e. the order is the whole market.
+    A bar without trades also has no range, so there the range is at least the spread."""
+    if not qty or not coef:
+        return 0.0
+    if volume > 0:
+        return coef * range_bps * math.sqrt(abs(qty) / max(volume, 1.0))
+    return coef * max(range_bps, 2 * half_bps) * (math.sqrt(abs(qty)) if volume == 0 else 1.0)
 
 
 @dataclass(frozen=True)
@@ -29,22 +64,35 @@ class CostModel:
     spread_range_frac: float = 0.0    # half-spread >= frac x previous bar range (bps)
     impact_coef: float = 0.0          # + coef x range_bps x sqrt(qty / (volume x volume_scale))
     volume_scale: float = 1.0         # > 1 when bar volume covers part of the market (IEX ~ 2-3 %)
-    max_cost_bps: float = 100.0       # cap on spread + slippage + impact for one fill
+    max_cost_bps: float = 100.0       # cap on spread + slippage for one fill (impact is never capped)
+    dated_fees: bool = False          # SEC and TAF rates of the day of the sale instead of the constants
+
+    def __post_init__(self):
+        for f in fields(self):
+            v = getattr(self, f.name)
+            if not math.isfinite(v) or v < 0 or (f.name == "volume_scale" and v == 0):
+                raise ValueError(f"impossible cost {f.name}={v}")      # a negative cost pays us to trade
+
+    def on(self, day: date) -> "CostModel":
+        """The model as it stands on ``day``."""
+        if not self.dated_fees:
+            return self
+        _, taf, most = _row(TAF, day)
+        return replace(self, sec_fee_rate=_row(SEC_PER_MILLION, day)[1] / 1e6, taf_per_share=taf, taf_max=most)
 
     def cost_bps(self, ref_bar=None, qty: int = 0) -> float:
         """One-way market-order cost in bps, from what was known before the fill."""
-        half, slip = self.half_spread_bps, self.slippage_bps
+        half, slip, impact = self.half_spread_bps, self.slippage_bps, 0.0
         if ref_bar is not None and ref_bar.close > 0:
             rng = max(0.0, (ref_bar.high - ref_bar.low) / ref_bar.close * 1e4)
             half = max(half, self.spread_range_frac * rng)
-            vol = ref_bar.volume * self.volume_scale
-            if qty and self.impact_coef and vol > 0:
-                slip += self.impact_coef * rng * math.sqrt(abs(qty) / vol)
-        return min(half + slip, max(self.max_cost_bps, self.half_spread_bps + self.slippage_bps))
+            impact = impact_bps(self.impact_coef, rng, half, qty, ref_bar.volume * self.volume_scale)
+        return min(half + slip, max(self.max_cost_bps, self.half_spread_bps + self.slippage_bps)) + impact
 
     def market_fill(self, side: int, ref_price: float, ref_bar=None, qty: int = 0) -> float:
         """Price for a market order of direction ``side`` (+1 buy, -1 sell)."""
-        return ref_price * (1 + side * self.cost_bps(ref_bar, qty) / 1e4)
+        bps = self.cost_bps(ref_bar, qty)
+        return ref_price * (1 + side * (bps if side > 0 else min(bps, 9_900.0)) / 1e4)   # a sale still gets a price
 
     def fees(self, side: int, qty: int, price: float) -> float:
         """Commission plus sell-side regulatory fees for one fill of ``abs(qty)`` shares."""

@@ -1,5 +1,6 @@
 import random
 import unittest
+from unittest import mock
 from datetime import datetime
 
 from tests.trading.helpers import Script, bars
@@ -42,7 +43,10 @@ class Model(unittest.TestCase):
         i1 = c.cost_bps(b(101, 99, v=10_000), 100) - wild
         i4 = c.cost_bps(b(101, 99, v=10_000), 400) - wild
         self.assertAlmostEqual(i4 / i1, 2.0)  # 4x size -> 2x impact
-        self.assertEqual(c.cost_bps(b(101, 99, v=0), 100), wild)   # no volume: no impact term, no crash
+        # Until 2026-12-24 this line asserted that a bar without volume has no impact at all: the least
+        # liquid minute was the cheapest. Zero now counts as one share, an unknown volume as our own size.
+        self.assertGreater(c.cost_bps(b(101, 99, v=0), 100), c.cost_bps(b(101, 99, v=2), 100))
+        self.assertAlmostEqual(c.cost_bps(b(101, 99, v=float("nan")), 100), wild + 200)
 
     def test_cap(self):
         c = CostModel(spread_range_frac=1.0, max_cost_bps=30)
@@ -123,6 +127,47 @@ class Calibration(unittest.TestCase):
         self.assertIn("end=2026-01-05T14%3A35%3A10Z", urls[0])        # 10 seconds, not a minute
         self.assertEqual((out["feed"], out["samples"]), ("sip", 26))
         self.assertAlmostEqual(out["suggest"]["half_spread_bps"], 0.074, places=3)  # no 1 bps floor
+
+    def ask(self, getter, days=3, feed="iex"):
+        return calibrate(synthetic(3, symbol="SPY", seed=1), "SPY", "PKTEST", "s", days=days, getter=getter, feed=feed)
+
+    def test_no_quotes_is_not_a_free_market(self):
+        """It suggested a half-spread of 0.0 bps from nothing on SIP."""
+        from trading.horizon import calibrated
+        for quotes in ({}, None, {"SPY": []}, {"SPY": [{"bp": 1, "ap": 1}, {"bp": float("nan"), "ap": 2}, {"bp": True, "ap": 5}]}):
+            for feed in ("sip", "iex"):
+                r = self.ask(lambda u, h, quotes=quotes: {"quotes": quotes, "next_page_token": None}, feed=feed)
+                self.assertEqual((r["status"], r["suggest"], r["samples"]), ("insufficient", None, 0))
+                with self.assertRaises(TypeError):
+                    calibrated(r)                               # nothing can go on with it
+
+    def test_too_few_windows_give_no_number(self):
+        good, n = {"quotes": {"SPY": [{"bp": 99.98, "ap": 100.02}]}, "next_page_token": None}, []
+
+        def some(share):
+            n.clear()
+            return lambda u, h: (n.append(1), good if len(n) % 10 < share else {"quotes": {}, "next_page_token": None})[1]
+        self.assertEqual(self.ask(some(9))["status"], "ok")
+        r = self.ask(some(6))
+        self.assertEqual((r["status"], r["windows"], r["samples"] + r["windows_without_quotes"]), ("insufficient", 15, 15))
+        self.assertEqual(self.ask(some(10), days=1)["status"], "insufficient")           # 5 windows, all good
+
+    def test_a_window_that_was_not_read_to_its_end_is_not_used(self):
+        """Three pages were read and the rest was dropped without a word."""
+        from trading.calibrate import MAX_PAGES, Incomplete, fetch_quotes
+        page = lambda t: {"quotes": {"SPY": [{"bp": 99.98, "ap": 100.02}]}, "next_page_token": t}  # noqa: E731
+
+        def pages(k):
+            left = [f"t{i}" for i in range(k - 1)] + [None]
+            return lambda u, h: page(left.pop(0))
+        at = datetime(2026, 1, 5, 9, 45)
+        with mock.patch("trading.calibrate._time.sleep"):
+            self.assertEqual(len(fetch_quotes("SPY", at, 1, "PKTEST", "s", pages(7))), 7)
+            for bad in (pages(MAX_PAGES + 1), lambda u, h: page("same"), lambda u, h: {"message": "x"}, lambda u, h: []):
+                with self.assertRaises(Incomplete):
+                    fetch_quotes("SPY", at, 1, "PKTEST", "s", bad)
+        r = self.ask(lambda u, h: page("same"))
+        self.assertEqual((r["windows_incomplete"], r["samples"], r["suggest"]), (15, 0, None))
 
 
 if __name__ == "__main__":

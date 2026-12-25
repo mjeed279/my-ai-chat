@@ -89,9 +89,9 @@ class StopProbe(Race):
             raise Refused(f"open orders in {self.sym}")
 
     def foreign(self) -> list:
-        return [o["id"] for o in self.b.open_orders(self.sym) if not self.mine(o)]
+        return [o["id"] for o in self.b.open_orders(self.sym) if not self.is_ours(o)]
 
-    def mine(self, o: dict) -> bool:
+    def is_ours(self, o: dict) -> bool:
         """By our id, or as the leg or the successor of an order of ours."""
         return str(o.get("client_order_id", "")).startswith(self.tag) or o["id"] in getattr(self, "known", ())
 
@@ -112,7 +112,7 @@ class StopProbe(Race):
         for wait in (0, .5, 1, 2):                            # executions are listed a moment late
             self.sleep(wait)
             left, chain, _ = self.own()
-            others = [o["id"] for o in self.b.orders(self.sym, after) if not self.mine(o)] + self.foreign()
+            others = [o["id"] for o in self.b.orders(self.sym, after) if not self.is_ours(o)] + self.foreign()
             held = _num((self.b.position(self.sym) or {"qty": 0})["qty"], "position")
             busy = [x["id"] for o in chain for x in (o, *(o.get("legs") or [])) if x["status"] not in FINAL] if flat else []
             why = f"{len(others)} orders of others" if others else f"{held:g} held, {left:g} by our own executions" if abs(held - left) > EPS or flat and abs(held) > EPS else f"{len(busy)} orders still work" if busy else None

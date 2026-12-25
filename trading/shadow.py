@@ -8,11 +8,13 @@ history is recomputed every night, so no state is stored and any night can be re
 The ledger has one row per entry signal: executed or refused, the exact reason, and the
 outcome. A refused signal gets a hypothetical outcome from a separate one-signal replay with
 the risk filters off (same strategy, same exits, same costs). Per filter it then shows the
-profit missed and the loss avoided. Hypothetical money never enters a book's result.
+profit missed and the loss avoided. A book holds one position at a time, so a refused signal whose
+hypothetical trade overlaps the book's own trade, or one already counted for the same filter, adds
+no money: it is counted as ``overlapping``. Hypothetical money never enters a book's result.
 
 This is a REPLAY, not a record of what the bot saw live: IEX history can differ from the bars
-that arrived in real time. For the book the paper runner trades, the entry signals are compared
-with the runner's own order ids.
+that arrived in real time. For the book the paper runner trades, each trade is compared with what
+the broker filled: an order id alone proves nothing. Quantity, both prices and the exit's time count.
 
     python -m trading.shadow --out shadow.json
 """
@@ -31,6 +33,7 @@ from .alpaca_data import fetch_bars, to_session_rows
 from .backtest import Backtester
 from .costs import NBBO
 from .models import Bar
+from .paper import EPS, _num, to_local
 from .risk import RiskLimits
 from .strategies.noise import NoiseBoundaryMomentum
 from .strategy import OpeningRangeBreakout, Strategy
@@ -52,6 +55,9 @@ class Recorder(Strategy):
 
     def on_day(self, day):
         self.inner.on_day(day)
+
+    def on_fill(self, signal, qty):
+        self.inner.on_fill(signal, qty)
 
     def on_bar(self, bar, position):
         out = []
@@ -121,32 +127,91 @@ def replay(book: dict, bars: list[Bar], start: date, equity: float, sessions: li
 
 
 def filters(ledger: list[dict]) -> dict:
-    """Per refusal reason: what the refused signals would have made (hypothetical)."""
-    out = defaultdict(lambda: {"refused": 0, "missed_profit_usd": 0.0, "avoided_loss_usd": 0.0, "not_executable": 0})
+    """Per refusal reason: what the refused signals would have made (hypothetical), one position at a time."""
+    out = defaultdict(lambda: {"refused": 0, "missed_profit_usd": 0.0, "avoided_loss_usd": 0.0, "not_executable": 0, "overlapping": 0})
+    taken = defaultdict(list)                            # (book, filter or None for its own trades) -> [(entry, exit)]
     for r in ledger:
+        if r["decision"] == "executed":
+            taken[r.get("book"), None].append((r["outcome"]["entry"], r["outcome"]["exit"]))
+    for r in sorted(ledger, key=lambda r: r["signal"]):
         if r["decision"] == "refused":
             f, h = out[r["refused_by"]], r["hypothetical"]
             f["refused"] += 1
             if "net_usd" not in h:
                 f["not_executable"] += 1
-            elif h["net_usd"] > 0:
+                continue
+            mine = taken[r.get("book"), r["refused_by"]]
+            if any(h["entry"] < b and a < h["exit"] for a, b in [*taken[r.get("book"), None], *mine]):
+                f["overlapping"] += 1
+                continue
+            mine.append((h["entry"], h["exit"]))
+            if h["net_usd"] > 0:
                 f["missed_profit_usd"] = round(f["missed_profit_usd"] + h["net_usd"], 2)
             else:
                 f["avoided_loss_usd"] = round(f["avoided_loss_usd"] - h["net_usd"], 2)
     return {k: {**v, "net_effect_of_filter_usd": round(v["avoided_loss_usd"] - v["missed_profit_usd"], 2)} for k, v in sorted(out.items())}
 
 
+PRICE_BPS, EXIT_MIN = 10.0, 2.0       # further apart than this is a difference
+
+
+def paper_trades(orders: list[dict], prefix: str) -> tuple[dict, set, int]:
+    """({(signal, side): trade}, entries that filled nothing, orders of an unreadable name) from the broker's
+    records. An exit is a leg of the entry, or an order that carries the entry's key."""
+    mine = [o for o in orders if str(o.get("client_order_id", "")).startswith(prefix + "-")]
+    out, empty, bad = {}, set(), 0
+    for o in mine:
+        key = o["client_order_id"][len(prefix) + 3:]
+        if not o["client_order_id"].startswith(prefix + "-e-"):
+            continue
+        try:
+            k = (datetime.strptime(key[:12], "%Y%m%d%H%M").isoformat(), {"L": 1, "S": -1}[key[12:]])
+        except (ValueError, KeyError):
+            bad += 1
+            continue
+        qty = _num(o.get("filled_qty") or 0, "filled qty")
+        if qty <= EPS:
+            empty.add(k)
+            continue
+        if o.get("side") != ("buy" if k[1] > 0 else "sell"):
+            bad += 1
+            continue
+        away = {x.get("id"): x for x in [*(o.get("legs") or []), *(y for x in mine if x["client_order_id"].startswith((f"{prefix}-x-{key}-", f"{prefix}-s-{key}-")) for y in (x, *(x.get("legs") or [])))]}
+        gone = [x for x in away.values() if _num(x.get("filled_qty") or 0, "filled qty") > EPS]
+        if any(x.get("side") != ("sell" if k[1] > 0 else "buy") for x in gone):          # a fill the same way closes nothing
+            bad += 1
+            continue
+        parts = [(_num(x["filled_qty"], "filled qty"), _num(x.get("filled_avg_price"), "fill price"), to_local(x.get("filled_at") or x["updated_at"])) for x in gone]
+        n = sum(q for q, _, _ in parts)
+        out[k] = {"qty": qty, "entry_price": _num(o.get("filled_avg_price"), "fill price"), "exit_qty": n,
+                  "exit_price": sum(q * p for q, p, _ in parts) / n if n else None, "exit": max((t for _, _, t in parts), default=None)}
+    return out, empty, bad
+
+
 def compare_paper(rows: list[dict], orders: list[dict], prefix: str) -> dict:
-    """The replay's executed entries against the ids of the paper runner's entry orders."""
-    live = set()
-    for o in orders:
-        cid = str(o.get("client_order_id", ""))
-        if cid.startswith(prefix + "-e-"):
-            k = cid[len(prefix) + 3:]
-            live.add((datetime.strptime(k[:12], "%Y%m%d%H%M").isoformat(), 1 if k[12] == "L" else -1))
-    mine = {(r["signal"], r["side"]) for r in rows if r["decision"] == "executed"}
+    """The replay's executed trades against what the broker filled for the paper runner. ``both`` entered in
+    both; ``differences`` says in what such a trade is not the same trade."""
+    live, empty, bad = paper_trades(orders, prefix)
+    mine = {(r["signal"], r["side"]): r["outcome"] for r in rows if r["decision"] == "executed"}
     fmt = lambda s: sorted(f"{t} {'long' if d > 0 else 'short'}" for t, d in s)  # noqa: E731
-    return {"both": fmt(mine & live), "replay_only": fmt(mine - live), "paper_only": fmt(live - mine)}
+    diff = []
+    for k in sorted(mine.keys() & live.keys()):
+        a, b, d = mine[k], live[k], {}
+        if abs(a["qty"] - b["qty"]) > EPS:
+            d["qty"] = [a["qty"], b["qty"]]
+        if abs(b["entry_price"] / a["entry_price"] - 1) * 1e4 > PRICE_BPS:
+            d["entry_price"] = [a["entry_price"], round(b["entry_price"], 4)]
+        if abs(b["exit_qty"] - b["qty"]) > EPS:
+            d["exit_qty"] = [a["qty"], b["exit_qty"]]          # still open, or closed by somebody else
+        else:
+            if abs(b["exit_price"] / a["exit_price"] - 1) * 1e4 > PRICE_BPS:
+                d["exit_price"] = [a["exit_price"], round(b["exit_price"], 4)]
+            if abs((b["exit"] - datetime.fromisoformat(a["exit"])).total_seconds()) > EXIT_MIN * 60:
+                d["exit_time"] = [a["exit"], b["exit"].isoformat()]
+        if d:
+            diff.append({"trade": fmt([k])[0], **d})
+    return {"both": fmt(mine.keys() & live.keys()), "replay_only": fmt(mine.keys() - live.keys()), "paper_only": fmt(live.keys() - mine.keys()),
+            "not_filled": fmt(empty), "unreadable": bad, "differences": diff}
 
 
 def in_session(bars: list[Bar], calendar: dict[date, time]) -> list[Bar]:

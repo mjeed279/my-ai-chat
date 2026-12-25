@@ -3,6 +3,12 @@
 Rules in ``trading/prereg/batch1b.json``. The base strategy, engine and costs are those of
 ``trading/confirm.py``; variants are overlays on the base trades, so the base decisions never
 change. Features use bars up to the close of the signal bar.
+
+Version note: both registered phases have run (``prereg/batch1b.*.result.json``, runs 51056372366
+and 51068224684); their files name the commits that reproduce them, e85d7a1 (phase 1) and 5a8fa9c
+(phase 2): `git show <commit>:trading/opportunity.py`. Changed since, without running them again: a feature that cannot be measured is
+missing instead of neutral, a missing value stops a test instead of lowering its p-value
+(``step_down``), and size weights are normalised with earlier trades only (``sized``).
 """
 
 from __future__ import annotations
@@ -48,7 +54,7 @@ class Signals(NoiseBoundaryMomentum):
                 sig = self.sigma(bar.symbol, d.last_check)
                 ref = s.stop
                 width = ref * sig
-                self.notes[bar.ts] = (s.side, s.stop, (s.side * (bar.close - ref) - width) / width if width > 0 else 0.0,
+                self.notes[bar.ts] = (s.side, s.stop, (s.side * (bar.close - ref) - width) / width if width > 0 else math.nan,
                                       s.side * (d.open / d.prev_close - 1))
         return out
 
@@ -89,8 +95,8 @@ def base_run(good: dict, cfg: dict, mult: float = 1.0):
         usual = float(np.mean([cum_at(p, m) for p in past]))
         path = [known[0].open] + [b.close for b in known]
         length = float(np.abs(np.diff(path)).sum())
-        rows.append(Row(t, stop, (cum_at(d, m) / usual if usual > 0 else 1.0, strength, float(np.mean([rng[p] for p in past])),
-                                  gap, side * (path[-1] - path[0]) / length if length > 0 else 0.0)))
+        rows.append(Row(t, stop, (cum_at(d, m) / usual if usual > 0 else math.nan, strength, float(np.mean([rng[p] for p in past])),
+                                  gap, side * (path[-1] - path[0]) / length if length > 0 else math.nan)))
     return rows, rets, eq_start
 
 
@@ -107,6 +113,8 @@ def slope_t(x, y) -> float:
     Not a rank correlation of the outcomes: on random prices a trend trade that starts far
     from its stop wins more often and smaller, so its *rank* moves with such features while
     its mean does not. A rehearsal on random walks showed that false positive (z = 4)."""
+    if not (np.isfinite(np.asarray(x, float)).all() and np.isfinite(np.asarray(y, float)).all()):
+        raise ValueError("missing values in a test statistic")
     a = ranks(np.asarray(x, float))
     a = a - a.mean()
     e = np.asarray(y, float) - np.mean(y)
@@ -125,7 +133,12 @@ def outcome(row: Row) -> float:
 
 
 def step_down(obs: np.ndarray, null: np.ndarray) -> np.ndarray:
-    """Romano-Wolf adjusted p-values: ``obs`` (k,), ``null`` (draws, k), larger = stronger."""
+    """Romano-Wolf adjusted p-values: ``obs`` (k,), ``null`` (draws, k), larger = stronger.
+
+    A missing value is refused: ``NaN >= obs`` is false, so every draw lost to a NaN would count as
+    a draw the strategy had beaten (half a null of NaN once turned p = 0.28 into 0.14)."""
+    if not len(null) or not (np.isfinite(obs).all() and np.isfinite(null).all()):
+        raise ValueError("missing values in a null distribution")
     order = np.argsort(-obs)
     p, last = np.empty(len(obs)), 0.0
     for i, k in enumerate(order):
@@ -136,6 +149,15 @@ def step_down(obs: np.ndarray, null: np.ndarray) -> np.ndarray:
 
 
 def fit_predict(kind: str, X, y, Z) -> np.ndarray:
+    """Predictions for ``Z``; NaN where a feature is missing. Training rows must be complete."""
+    if not len(X) or not (np.isfinite(X).all() and np.isfinite(y).all()):
+        raise ValueError("no training rows, or missing values in them")
+    gone = ~np.isfinite(Z).all(axis=1)
+    if gone.any():
+        out = np.full(len(Z), np.nan)
+        if not gone.all():
+            out[~gone] = fit_predict(kind, X, y, Z[~gone])
+        return out
     if kind == "ridge":
         mu, sd = X.mean(0), X.std(0)
         sd = np.where(sd > 0, sd, 1)
@@ -147,7 +169,8 @@ def fit_predict(kind: str, X, y, Z) -> np.ndarray:
 
 
 def walk(kind: str, X, y, year, tests) -> tuple[np.ndarray, np.ndarray]:
-    """Out-of-sample predictions for ``tests`` years, each trained on all earlier years."""
+    """Out-of-sample predictions for ``tests`` years, each trained on all earlier years. Every trade
+    ends in its own session, so no training outcome reaches into the test year."""
     idx, pred = [], []
     for t in tests:
         te = np.flatnonzero(year == t)
@@ -169,10 +192,13 @@ def explore(X, y, year, test_years, shifts: int = 1000, min_shift: int = 30, see
         return np.array(out)
     raw = scores(y)
     pool = np.arange(min_shift, len(y) - min_shift)
+    if not len(pool):
+        raise ValueError(f"{len(y)} trades are too few for a circular-shift null")
     picks = np.random.default_rng(seed).choice(pool, size=min(shifts, len(pool)), replace=False)
     null = np.array([scores(np.roll(y, int(s))) for s in picks])
     mu, sd = null.mean(0), null.std(0)
-    z, zn = (raw - mu) / sd, (null - mu) / sd
+    one = np.where(sd > 0, sd, 1)                              # a constant feature scores 0 in every draw: no evidence
+    z, zn = (raw - mu) / one, (null - mu) / one
     single = len(FEATURES)
     z[:single], zn[:, :single] = np.abs(z[:single]), np.abs(zn[:, :single])
     adj = step_down(z, zn)
@@ -241,11 +267,14 @@ def thirds(x: np.ndarray) -> tuple[float, float]:
 
 
 def sized(rows: list[Row], score: np.ndarray, cuts, sign: float) -> dict[date, float]:
-    """Daily P&L difference (USD) of size 0.5/1/1.5 by thirds, at the base's mean size."""
+    """Daily P&L difference (USD) of size 0.5/1/1.5 by thirds. Each weight is divided by the mean
+    weight of the trades before it (and one ordinary trade), so the size of a trade never depends on
+    later ones; the mean size is therefore the base's only approximately. No score = ordinary size."""
     s = sign * score
     lo, hi = sorted(sign * c for c in cuts)
     w = np.where(s < lo, 0.5, np.where(s > hi, 1.5, 1.0))
-    w = w / w.mean()
+    w = w / ((1 + np.cumsum(w) - w) / (1 + np.arange(len(w))))
+    w[np.isnan(s)] = 1.0
     out: dict = defaultdict(float)
     for r, k in zip(rows, w):
         out[r.trade.entry_ts.date()] += (k - 1) * r.trade.net_pnl
@@ -280,6 +309,8 @@ def phase1(good: dict, cfg: dict, split: str, shifts: int = 1000, models=MODELS)
     X = np.array([r.x for r in rows])
     y = np.array([outcome(r) for r in rows])
     when = np.array([r.trade.entry_ts.date() for r in rows])
+    full = np.isfinite(X).all(axis=1)                          # a trade with an unmeasured feature is counted, not tested
+    X, y, when = X[full], y[full], when[full]
     year = np.array([d.year for d in when])
     ex = when <= date.fromisoformat(split)
     tests = sorted(set(year[ex]))[2:]
@@ -293,8 +324,8 @@ def phase1(good: dict, cfg: dict, split: str, shifts: int = 1000, models=MODELS)
         r["passes"] = bool(r["p_adjusted"] < 0.05 and same)
     diffs, count = exit_variants(rows, good, cfg)
     ev = {k: {"changed_trades": count[k], "total_diff_usd": round(sum(v.values()), 2)} for k, v in diffs.items()}
-    rowsout = [[r.trade.entry_ts.isoformat(), r.trade.side, round(outcome(r), 5), *(round(v, 6) for v in r.x)] for r in rows]
-    return {"trades": {"explore": int(ex.sum()), "check": int((~ex).sum())}, "tests": res, "passing": [n for n in res if res[n]["passes"]],
+    rowsout = [[r.trade.entry_ts.isoformat(), r.trade.side, round(outcome(r), 5), *(round(v, 6) if math.isfinite(v) else None for v in r.x)] for r in rows]
+    return {"trades": {"explore": int(ex.sum()), "check": int((~ex).sum()), "unmeasured": int((~full).sum())}, "tests": res, "passing": [n for n in res if res[n]["passes"]],
             "exits_described_2016_2023": ev, "rows_header": ["entry", "side", "outcome", *FEATURES], "rows": rowsout,
             "base_daily": {str(d): round(v, 9) for d, v in rets.items()},
             "exit_daily_diff": {k: {str(d): round(v.get(d, 0.0) / eq[d], 9) for d in eq} for k, v in diffs.items()}}, (rows, rets, eq, good)
@@ -310,6 +341,8 @@ def phase2(good: dict, cfg: dict, first: str, explore_rows: list, passing: list[
     diffs = {k: {d: x for d, x in v.items() if d >= start} for k, v in diffs.items()}
     XE = np.array([r[3:] for r in explore_rows], float)
     yE = np.array([r[2] for r in explore_rows], float)
+    full = np.isfinite(XE).all(axis=1)
+    XE, yE = XE[full], yE[full]
     X = np.array([r.x for r in rows])
     for n in passing:
         if n in FEATURES:

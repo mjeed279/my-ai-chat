@@ -1,4 +1,5 @@
 import unittest
+from unittest import mock
 
 from trading.costs import DYNAMIC
 from trading.data import synthetic
@@ -9,6 +10,7 @@ from trading.strategy import OpeningRangeBreakout
 ONE_CONFIG = {"minutes": [5], "r_target": [1.0]}
 
 
+@mock.patch("trading.research.MIN_TRADES", 1)      # three training days cannot hold ten trades, and without them no OOS instance is made any more
 class ResearchFactory(unittest.TestCase):
     def test_factory_is_used_in_train_and_oos_with_fresh_instances(self):
         made = []

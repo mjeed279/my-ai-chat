@@ -12,14 +12,16 @@ market data licences generally forbid redistribution.
 from __future__ import annotations
 
 import csv
+import io
 import json
-import os
 import urllib.parse
 import urllib.request
 from datetime import datetime, time
 from zoneinfo import ZoneInfo
 
+from .atomic import write_text
 from .guard import LiveTradingBlocked
+from .models import UNKNOWN
 
 DATA_URL = "https://data.alpaca.markets/v2/stocks/bars"
 NY = ZoneInfo("America/New_York")
@@ -32,6 +34,18 @@ def _get(url: str, headers: dict) -> dict:
         return json.load(r)
 
 
+def next_token(page: dict, seen: set) -> str | None:
+    """The token of the next page, None at the end. A token that comes back would be read for ever,
+    and stopping there would pass a part off as the whole: it raises."""
+    token = page.get("next_page_token")
+    if not token:
+        return None
+    if token in seen:
+        raise RuntimeError("the same page token came twice: the data cannot be read completely")
+    seen.add(token)
+    return token
+
+
 def fetch_bars(symbols: list[str], start: str, end: str, key_id: str, secret: str,
                feed: str = "iex", timeframe: str = "1Min", getter=_get) -> dict[str, list[dict]]:
     if not key_id or not key_id.startswith("PK"):
@@ -40,7 +54,7 @@ def fetch_bars(symbols: list[str], start: str, end: str, key_id: str, secret: st
         raise ValueError(f"unknown feed {feed!r}")
     headers = {"APCA-API-KEY-ID": key_id, "APCA-API-SECRET-KEY": secret}
     out: dict[str, list[dict]] = {s: [] for s in symbols}
-    token = None
+    token, seen = None, set()
     while True:
         q = {"symbols": ",".join(symbols), "timeframe": timeframe, "start": start, "end": end,
              "feed": feed, "adjustment": "all", "limit": 10000, "sort": "asc"}
@@ -49,27 +63,27 @@ def fetch_bars(symbols: list[str], start: str, end: str, key_id: str, secret: st
         page = getter(DATA_URL + "?" + urllib.parse.urlencode(q), headers)
         for sym, rows in (page.get("bars") or {}).items():
             out.setdefault(sym, []).extend(rows)
-        token = page.get("next_page_token")
+        token = next_token(page, seen)
         if not token:
             return out
 
 
 def to_session_rows(rows: list[dict]) -> list[dict]:
-    """UTC bars -> exchange-local regular-session rows."""
+    """UTC bars -> exchange-local regular-session rows. A bar without a volume keeps that fact (NaN)."""
     res = []
     for r in rows:
         ts = datetime.fromisoformat(r["t"].replace("Z", "+00:00")).astimezone(NY).replace(tzinfo=None)
         if SESSION[0] <= ts.time() < SESSION[1]:
             res.append({"timestamp": ts.isoformat(), "open": r["o"], "high": r["h"], "low": r["l"],
-                        "close": r["c"], "volume": r["v"]})
+                        "close": r["c"], "volume": UNKNOWN if r.get("v") is None else r["v"]})
     return res
 
 
 def write_csv(path: str, symbol: str, rows: list[dict]) -> int:
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    with open(path, "w", newline="") as f:
-        w = csv.DictWriter(f, ["timestamp", "open", "high", "low", "close", "volume", "symbol"])
-        w.writeheader()
-        for r in rows:
-            w.writerow({**r, "symbol": symbol})
+    f = io.StringIO()
+    w = csv.DictWriter(f, ["timestamp", "open", "high", "low", "close", "volume", "symbol"])
+    w.writeheader()
+    for r in rows:
+        w.writerow({**r, "volume": "" if r["volume"] != r["volume"] else r["volume"], "symbol": symbol})
+    write_text(path, f.getvalue())
     return len(rows)

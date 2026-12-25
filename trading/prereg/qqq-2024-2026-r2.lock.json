@@ -1,0 +1,28 @@
+{
+ "id": "qqq-2024-2026-r2",
+ "python": "3.12",
+ "sha256": {
+  "trading/__init__.py": "6778152135b537f43b0475c71d5742d8d735a9f07b37a1631639fa945520fc64",
+  "trading/strategies/__init__.py": "0ef80540cfaceb0c7e3325c3c32eb00ffe1141f4b12f60efe7015b30da241366",
+  "trading/strategies/noise.py": "72a29f6aa456ec0a9f047d7c911133d4e5b4afd12adadba291eede4412b50f6a",
+  "trading/strategy.py": "17e7e01842bd7c12598a9a05d9afd11e202dfccbe4c49354e12e40c696defc6a",
+  "trading/models.py": "f31127327382635743e03e3821766631d1bf5b32872a681c3c82482f32a7d41e",
+  "trading/backtest.py": "4502c56bcd9ec6c315f39ea7539fb069c73aa34b39b66c853cda8c99979a1686",
+  "trading/risk.py": "4689e33a1316dbf2b46807ac7d5a0996a953372b18987077f6f0bf01ddd56ac1",
+  "trading/costs.py": "d5c5af4d2a5b6cf32e35eed90adcff098e2780a63f6866eb2b1d3c9b14519027",
+  "trading/data.py": "2e0357a88e832b5212b0a275c903240aeb288bcbcb495c8b6f2fe09a793e6338",
+  "trading/guard.py": "613c20f8898cc716a0e7443c2c55da04df0d8c5c86a954c8f5ea7f078006949c",
+  "trading/alpaca_data.py": "f3a722086e31f30b296631a3ca053986f3b430cbabd9122ffe8b7a7cd2699aa5",
+  "trading/fetch.py": "d548b959b351a9848b97e175c8b7af36efef42f28129ab61b4c976c931008d63",
+  "trading/confirm.py": "3b9f22c99d4d4f9e50991932981e55078924ce49268f7e95ae2533a00c6801ee",
+  "trading/requirements-ml.txt": "3d95785f8019e454cadc474dd123978af46c5d4737bb26db678f318a52121454",
+  "trading/prereg/nyse-2016-2023.json": "08e3aa224766c00081f7404c4a3519bb697eb5323afd30a14c4692fedf9b4e68",
+  "trading/prereg/nyse-2016-2026.json": "1b0812c1f3c7a54dab114a5a7868ba7f6aaf9cb305a4436c8c7e217b8126db56",
+  "trading/hours.py": "c21d620b4c2505a361eebf3e2df86a39ed8d2ddfdc20a5eee87d7038e4b2be6e",
+  "trading/atomic.py": "c978d2c0e01bf40a3c543f23f27f38db28f1cf8ded0eaae588f684e5f8481b82",
+  "trading/metrics.py": "54fd867c0e055e11e365a71c46d6837448860462e49491367b4c6736fc6b208a",
+  "trading/requirements-ml.lock.txt": "2d84bf5710aba26537653d085842318ebb653f78e9e7e0f626782e4e5c7c87f3",
+  ".github/workflows/confirm-qqq.yml": "7beffe8178409f84064083b53b477d35f0faa7ff80b637b2946b76bbab23767a",
+  "trading/prereg/qqq-2024-2026-r2.json": "328c15f2edae1340b23f66c0fdeb660f77fc987de9695fc0ca5d807e984ee5d8"
+ }
+}

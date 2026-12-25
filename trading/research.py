@@ -5,6 +5,16 @@ next ``test_days`` sessions, rolling forward. The verdict uses only the stitched
 out-of-sample trades, and it reports how many configurations were tried so
 selection bias is visible.
 
+The out-of-sample folds are one run of one account: equity, its peak and the drawdown halt go on
+from fold to fold ("until a human resets it"), as they would live. Each fold's strategy sees the
+``warmup`` sessions before its test without trading. A fold in which no configuration made
+``MIN_TRADES`` trades in training takes none and stays out. No position survives a session, so
+training and test days never share a trade.
+
+Version note: the opening-range studies in trials.json (runs 50823428272 and 50860772487, 2026-12-21)
+were made by `git show f6eefef:trading/research.py` or earlier: a new account and a cold strategy in
+every fold, and a choice even where nothing had traded enough. They are not results of this code.
+
     python -m trading.research --csv-dir data/cache --symbols SPY,QQQ --out report.json
     python -m trading.research --synthetic 260 --out report.json
 """
@@ -24,8 +34,9 @@ from .data import load_csv, synthetic
 from .hours import regular
 from .metrics import summarize
 from .risk import RiskLimits
-from .strategy import OpeningRangeBreakout
+from .strategy import OpeningRangeBreakout, Strategy
 
+MIN_TRADES = 10                  # fewer in training: nothing to choose by
 GRID = {"minutes": [5, 15, 30], "r_target": [1.0, 1.5, 2.0, 3.0]}
 TRIALS = os.path.join(os.path.dirname(__file__), "trials.json")
 
@@ -54,14 +65,46 @@ def configs(grid=GRID):
 
 def score(s: dict) -> float:
     # rank by average R per trade with a floor on activity; ties broken by Sharpe
-    if s["trades"] < 10 or s["avg_r"] is None:
+    if s["trades"] < MIN_TRADES or s["avg_r"] is None:
         return float("-inf")
     return s["avg_r"] + 1e-3 * (s["sharpe"] or 0)
 
 
+class Folds(Strategy):
+    """The chosen strategies one after the other in a single run. ``plan``: (first warm-up day,
+    first test day, last test day, strategy). Each sees its days; only the one under test speaks."""
+    name = "folds"
+
+    def __init__(self, plan):
+        self.plan, self.active, self.live = plan, None, []
+
+    @property
+    def max_signal_age(self):
+        return getattr(self.active, "max_signal_age", None)
+
+    def on_day(self, day) -> None:
+        self.live = [s for a, _, z, s in self.plan if a <= day <= z]
+        self.active = next((s for _, b, z, s in self.plan if b <= day <= z), None)
+        for s in self.live:
+            if hasattr(s, "on_day"):
+                s.on_day(day)
+
+    def on_fill(self, signal, qty) -> None:          # for engines that report fills
+        if hasattr(self.active, "on_fill"):
+            self.active.on_fill(signal, qty)
+
+    def on_bar(self, bar, position):
+        out = []
+        for s in self.live:
+            said = s.on_bar(bar, position if s is self.active else None)
+            if s is self.active:
+                out = said or []
+        return out
+
+
 def walk_forward(bars, train_days=120, test_days=20, limits=None, costs=None, grid=GRID,
                  equity=100_000.0, n_trials: int | None = None,
-                 strategy_factory=OpeningRangeBreakout) -> dict:
+                 strategy_factory=OpeningRangeBreakout, warmup: int = 20) -> dict:
     """Run a fresh strategy instance for every train candidate and OOS fold.
 
     The strategy factory receives the selected configuration as keyword arguments.
@@ -70,8 +113,7 @@ def walk_forward(bars, train_days=120, test_days=20, limits=None, costs=None, gr
     """
     limits, costs = limits or RiskLimits(), costs or CostModel()
     days = by_day(bars)
-    folds, oos = [], Result(equity)
-    eq = equity
+    folds, plan = [], []
     instances = []
 
     def fresh_strategy(cfg):
@@ -82,30 +124,42 @@ def walk_forward(bars, train_days=120, test_days=20, limits=None, costs=None, gr
         return strategy
 
     for start in range(0, len(days) - train_days - test_days + 1, test_days):
-        train = [b for d in days[start:start + train_days] for b in d]
-        test = [b for d in days[start + train_days:start + train_days + test_days] for b in d]
+        first = start + train_days
+        train = [b for d in days[start:first] for b in d]
         ranked = []
         for cfg in configs(grid):
             s = summarize(Backtester(fresh_strategy(cfg), limits, costs, equity).run(train))
             ranked.append((score(s), cfg, s))
         ranked.sort(key=lambda x: x[0], reverse=True)
         best_score, best, ins = ranked[0]
-        r = Backtester(fresh_strategy(best), limits, costs, eq).run(test)
-        oos.trades += r.trades
-        oos.equity_curve += r.equity_curve
-        oos.rejections.update(r.rejections)
-        eq = r.equity_curve[-1][1] if r.equity_curve else eq
-        st = summarize(r)
-        folds.append({"test_from": str(test[0].ts.date()), "test_to": str(test[-1].ts.date()), "params": best,
-                      "in_sample_avg_r": ins["avg_r"], "oos_avg_r": st["avg_r"], "oos_trades": st["trades"],
-                      "oos_return": st["total_return"]})
+        chosen = best_score > float("-inf")
+        a, z = days[first][0].ts.date(), days[first + test_days - 1][0].ts.date()
+        if chosen:
+            plan.append((days[max(0, first - warmup)][0].ts.date(), a, z, fresh_strategy(best)))
+        folds.append({"test_from": str(a), "test_to": str(z), "params": best if chosen else None,
+                      "in_sample_avg_r": ins["avg_r"] if chosen else None})
+    oos = Result(equity)
+    if folds:
+        first = days[train_days][0].ts.date()
+        oos = Backtester(Folds(plan), limits, costs, equity).run(
+            [b for d in days[max(0, train_days - warmup):train_days + len(folds) * test_days] for b in d])
+        oos.equity_curve = [(ts, eq) for ts, eq in oos.equity_curve if ts.date() >= first]      # the first warm-up is not a result
+    eq = equity
+    for f in folds:
+        mine = Result(eq, [(ts, v) for ts, v in oos.equity_curve if f["test_from"] <= str(ts.date()) <= f["test_to"]],
+                      [t for t in oos.trades if f["test_from"] <= str(t.entry_ts.date()) <= f["test_to"]])
+        st = summarize(mine)
+        eq = mine.equity_curve[-1][1]
+        f.update(oos_avg_r=st["avg_r"], oos_trades=st["trades"], oos_return=st["total_return"])
     n_trials = n_trials or len(list(configs(grid)))
-    traded = [f for f in folds if f["in_sample_avg_r"] is not None]      # no trade in training: nothing to compare
+    traded = [f for f in folds if f["in_sample_avg_r"] is not None]      # no choice: nothing to compare
     summary = summarize(oos, n_trials) if folds else None
     return {
         "configs_tried_per_fold": len(list(configs(grid))),
         "n_trials": n_trials,
         "folds": folds,
+        "folds_without_choice": sum(f["params"] is None for f in folds),
+        "halted": oos.halted,
         "out_of_sample": summary,
         "in_sample_minus_oos_avg_r": (mean(f["in_sample_avg_r"] - (f["oos_avg_r"] or 0) for f in traded)
                                       if traded else None),
@@ -175,6 +229,7 @@ def compact(report: dict) -> dict:
     for sym, r in report.items():
         s = r["out_of_sample"] or {}
         out[sym] = {"verdict": r["verdict"], "costs": r.get("costs"), "folds": len(r["folds"]),
+                    "folds_without_choice": r["folds_without_choice"], "halted": r["halted"],
                     "configs_per_fold": r["configs_tried_per_fold"],
                     "in_sample_minus_oos_avg_r": _r(r["in_sample_minus_oos_avg_r"]),
                     **{k: _r(s.get(k)) for k in KEYS},

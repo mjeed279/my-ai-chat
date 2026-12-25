@@ -8,6 +8,12 @@ the free plan withholds for about 15 minutes. This probe measures, on a live ses
 - how long a request takes;
 - whether the first answer was complete, by asking again later and comparing the volume.
 
+What it cannot say. A request every 15 seconds finds the moment only to 15 seconds: each result
+carries ``not_before_s``, the last request that still came back empty, and the truth lies in between
+(null: nobody asked before). It asks over REST, for 21 liquid names (single trades: QQQ only). The
+delay of the live feed that the bot trades on is measured by the bot itself (``bar_delay_s_*`` in
+its log), not here.
+
 At most 4 requests a minute, so the paper runner keeps its quota (200 a minute, same key).
 
     python -m trading.sip_delay --out delay.json
@@ -31,6 +37,7 @@ from .guard import LiveTradingBlocked
 SYMBOLS = ("QQQ", "SPY", "AAPL", "NVDA", "AMD", "TSLA", "META", "PLTR", "COIN", "HOOD", "MARA", "RIOT", "SMCI", "MSTR",
            "SOFI", "RIVN", "SNAP", "CVNA", "AFRM", "GME", "DKNG")
 TRADES_URL = "https://data.alpaca.markets/v2/stocks/trades"
+PAGES = 8                                    # of one answer
 GAP = 15.0                                   # seconds between requests
 
 
@@ -65,18 +72,31 @@ class Probe:
         self.sleep(max(0.0, GAP - (self.clock() - self.last)))
         iso = lambda t: t.strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
         if kind == "sip_trades":
-            q = {"symbols": "QQQ", "start": iso(self.at(4.9)), "end": iso(self.at(5)), "feed": "sip", "limit": 1000}
+            q = {"symbols": "QQQ", "start": iso(self.at(4.9)), "end": iso(self.at(5)), "feed": "sip", "limit": 10000}
             url = TRADES_URL
         else:
             q = {"symbols": ",".join(SYMBOLS), "timeframe": "5Min", "start": iso(self.open), "end": iso(self.open),
-                 "feed": kind[:3], "limit": 1000}
+                 "feed": kind[:3], "limit": 10000}
             url = DATA_URL
         t0, sent = self.clock(), self.now()
         self.last = t0
         status, data = self.http(url + "?" + urllib.parse.urlencode(q), self.h)
-        rows = data.get("trades" if kind == "sip_trades" else "bars") or {}
+        part = "trades" if kind == "sip_trades" else "bars"
+        rows = {s: list(v or []) for s, v in (data.get(part) or {}).items()}
         r = {"kind": kind, "sent": sent.strftime("%H:%M:%S.%f")[:-3], "after_window_s": round((sent - self.at(5)).total_seconds(), 1),
-             "took_s": round(self.clock() - t0, 3), "status": status, "symbols": len(rows)}
+             "took_s": round(self.clock() - t0, 3), "status": status, "symbols": sum(map(bool, rows.values()))}
+        if status == 200:                                  # the first page tells when; the others only how much
+            r["pages"], r["complete"] = 1, not data.get("next_page_token")
+            while not r["complete"] and r["pages"] < PAGES:
+                self.sleep(max(0.0, GAP - (self.clock() - self.last)))
+                self.last = self.clock()
+                q["page_token"] = data["next_page_token"]
+                more, data = self.http(url + "?" + urllib.parse.urlencode(q), self.h)
+                if more != 200 or data.get("next_page_token") == q["page_token"]:
+                    break
+                for s, v in (data.get(part) or {}).items():
+                    rows.setdefault(s, []).extend(v or [])
+                r["pages"], r["complete"] = r["pages"] + 1, not data.get("next_page_token")
         if status != 200:
             r["message"] = data.get("message")
         elif kind != "sip_trades":
@@ -88,10 +108,14 @@ class Probe:
 
     def first(self, kind: str, start: float, stop: float) -> dict | None:
         self.until(self.at(start))
+        empty = None
         while self.now() < self.at(stop):
             r = self.ask(kind)
             if r["status"] == 200 and r["symbols"]:
+                r["not_before_s"] = empty
                 return r
+            if r["status"] in (200, 403):                  # an answer that says "not yet"; an error says nothing
+                empty = r["after_window_s"]
         return None
 
     def run(self) -> dict:
@@ -105,7 +129,7 @@ class Probe:
         trades = self.first("sip_trades", 19.5, 30)
         self.until(self.at(45))
         out["sip_bar"] = self.verdict(bar, self.ask("sip"))
-        out["sip_trades"] = None if trades is None else {k: trades[k] for k in ("after_window_s", "took_s", "trades")}
+        out["sip_trades"] = None if trades is None else {k: trades[k] for k in ("after_window_s", "not_before_s", "took_s", "trades", "pages", "complete")}
         out["requests"] = self.log
         return out
 
@@ -115,7 +139,7 @@ class Probe:
             return None
         a, b = first["volume"], later.get("volume") or {}
         same = [abs(b[s] / a[s] - 1) for s in a if s in b and a[s]]
-        return {"after_window_s": first["after_window_s"], "took_s": first["took_s"], "symbols_first": len(a), "symbols_later": len(b),
+        return {"after_window_s": first["after_window_s"], "not_before_s": first["not_before_s"], "complete": first["complete"] and later.get("complete", False), "took_s": first["took_s"], "symbols_first": len(a), "symbols_later": len(b), "symbols_asked": len(SYMBOLS),
                 "largest_volume_change": round(max(same), 5) if same else None}
 
 
@@ -154,4 +178,5 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    from . import public
+    raise SystemExit(public.guard(main))

@@ -30,10 +30,14 @@ jobs:
       - name: Study
         run: |
           set -o pipefail
-          pip install -q -r trading/requirements-ml.txt
+          pip install -q --require-hashes --only-binary :all: -r trading/requirements-ml.lock.txt
           python -m trading.scanner_data --sessions "$SESSIONS" --out scanner.json | tee scanner.txt
-          { echo '```'; cat scanner.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Summary, also of a run that failed
+        if: always()
+        run: |
+          for f in scanner.txt; do [ ! -s "$f" ] || { echo '```'; tail -c 200000 "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; done
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: scanner-data
           path: scanner.*

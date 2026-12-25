@@ -18,8 +18,8 @@ Rules:
   ``judged-<registration>`` must be of the result's own commit, and that commit must hold the same lock. The study must stand in trading/trials.json: a trial nobody counted lowers every other bar.
 - The equity is the registered one, and results are compared in dollars: a large enough equity would hide
   any difference between returns.
-- The paper log starts on the registered day, after the approval, ends with the last session before its
-  signature, and nothing of it is left out. The other agent signs it on its own: its word about the backtest
+- The paper log starts on the registered day, after the approval, ends on the registered day (whoever may
+  choose the end waits for a good one), and nothing of it is left out. The other agent signs it on its own: its word about the backtest
   says nothing about the paper account. The fees of the paper sessions are not known when the study is
   locked: they stand in ``paper-fees.json``, signed on its own, and until then they are missing.
 - A signature is a comment that is the line and nothing else, one comment for each.
@@ -103,11 +103,11 @@ DEPENDS = (*(f"trading/{x}.py" for x in ("__init__", "alpaca_data", "atomic", "b
 # The judged sessions of each registration, and those its own data rule excluded before the result.
 # ``equity``: of the record and of the paper account. ``paper_from``: the first paper session. It is set here
 # before the lock, so that the approval covers it, and must lie after the approval; until then there is no paper log to accept.
-# ``paper_to``: the last one; without it the log must reach the last session before its signature.
+# ``paper_to``: the last one, set together with it: an end chosen later is chosen by the result.
 # ``max_weight``: the most of the equity one position may cost. ``strategies``: the names its paper signals may carry (the id itself by default). ``tests``: how many the study adds to trials.json.
-PERIODS = {"qqq-2016-2023": {"first": "2016-02-02", "last": "2023-12-29", "excluded": ("2016-02-22",), "equity": 100_000.0, "equity_basis": "compounding", "lock": "qqq-2016-2023.lock.json", "max_weight": .25, "tests": 1, "paper_from": None},
+PERIODS = {"qqq-2016-2023": {"first": "2016-02-02", "last": "2023-12-29", "excluded": ("2016-02-22",), "equity": 100_000.0, "equity_basis": "compounding", "lock": "qqq-2016-2023.lock.json", "max_weight": .25, "one_symbol": True, "tests": 1, "paper_from": None, "paper_to": None},
            **{f"stocks-in-play:{v}": {"first": "2024-01-02", "last": "2026-12-21", "assumption": "halt", "variants": ("quiet",), "equity": 100_000.0, "equity_basis": "constant", "lock": "stocks-in-play.lock.json",
-                                      "registration": "stocks-in-play", "max_weight": .05, "tests": 16, "paper_from": None} for v in "BC"}}
+                                      "registration": "stocks-in-play", "max_weight": .05, "tests": 16, "paper_from": None, "paper_to": None} for v in "BC"}}
 BOOT = {"block": 10, "draws": 10_000, "seed": 20261222}
 
 
@@ -379,10 +379,11 @@ def trade_faults(rec: dict) -> list[str]:
     return bad
 
 
-def borrowed(values: dict, trades: list, equity: float, compounding: bool, most: float | None) -> list[str]:
+def borrowed(values: dict, trades: list, equity: float, compounding: bool, most: float | None, one: bool = False) -> list[str]:
     """Days on which the positions held at one moment cost more than there was, and positions larger than
     the registered share of it. No leverage: a member of a book may not hide what the weights of the book
-    are refused. ``trades``: rows of a record; a carried position still weighs on the next session."""
+    are refused. ``trades``: rows of a record; a carried position still weighs on the next session.
+    ``one``: the study trades a single symbol, so several rows at one moment are one position."""
     eq, moves, bad = equity_on(values, equity, compounding), {}, []
     for t in trades:
         a, b, size = t[0][:10], t[1][:10], t[3] * t[4]
@@ -402,6 +403,9 @@ def borrowed(values: dict, trades: list, equity: float, compounding: bool, most:
             held += size
             if d in eq and held > eq[d] * (1 + 1e-6):
                 bad.append(f"{d}: {held:.0f} dollars held with {eq[d]:.0f}")
+                break
+            if one and most is not None and d in eq and held > most * eq[d] * 1.001:
+                bad.append(f"{d}: rows of one symbol for {held:.0f} dollars with {eq[d]:.0f}, at most {most:.0%}")
                 break
     return bad
 
@@ -516,7 +520,7 @@ def faults(rec: dict, equity: float, table: dict | None) -> tuple[list[float] | 
         wrong = [f"equity_basis {basis!r} is not the registered one", *wrong]
     if equity != PERIODS.get(rec["id"], {}).get("equity", equity):
         wrong = [f"an equity of {equity} is not the registered one", *wrong]
-    return extra, wrong + trade_faults(rec) + borrowed(rec["daily_returns"]["values"], rec["trades"], equity, basis != "constant", PERIODS.get(rec["id"], {}).get("max_weight")) + consistent(rec["daily_returns"]["values"], rec["trades"], equity, compounding=basis != "constant"), late
+    return extra, wrong + trade_faults(rec) + borrowed(rec["daily_returns"]["values"], rec["trades"], equity, basis != "constant", PERIODS.get(rec["id"], {}).get("max_weight"), PERIODS.get(rec["id"], {}).get("one_symbol", False)) + consistent(rec["daily_returns"]["values"], rec["trades"], equity, compounding=basis != "constant"), late
 
 
 def attached(rec: dict, name: str, key: str) -> tuple[float | None, list[str]]:
@@ -613,7 +617,7 @@ def same_file(path: str, want: str) -> bool:
 
 def once(rec: dict, tie: dict) -> dict:
     """Was this result computed under the one permission there is? ``trading/gate.py`` takes the tag."""
-    need = "the tag judged-<registration> in the repository, on the commit of this result, which holds the same lock"
+    need = "the tag judged-<registration> in the repository, on the commit of this result, which holds the same lock and every locked file"
     if tie["result"] == "missing" or rec.get("commit") is None:
         return gate(None, None, need)
     try:
@@ -621,10 +625,23 @@ def once(rec: dict, tie: dict) -> dict:
         if at is None or at != rec["commit"]:
             return gate(at or "no such tag", False, need)
         raw = G.read_file(at, "trading/prereg/" + os.path.basename(PERIODS[rec["id"]]["lock"]))
+        if raw is None or hashlib.sha256(raw).hexdigest() != rec.get("lock_sha256"):
+            return gate(f"{at}: no lock there, or another one", False, need)
+        there = G.read_tree(at)
     except G.Unread as e:
         return gate(str(e), None, need)
-    same = raw is not None and hashlib.sha256(raw).hexdigest() == rec.get("lock_sha256")
-    return gate(at if same else f"{at}: no lock there, or another one", same, need)
+    other = [p for p, h in json.loads(raw)["sha256"].items() if there.get(p) is None or there[p] != blob_of(p, h)]
+    return gate([at, *other[:5]] if other else at, not other, need)
+
+
+def blob_of(path: str, want: str) -> str | None:
+    """git's name for the locked content of ``path``, from the file on this disk; None when that is another one."""
+    try:
+        with open(os.path.join(ROOT, path), "rb") as f:
+            raw = f.read()
+    except OSError:
+        return None
+    return hashlib.sha1(b"blob %d\0" % len(raw) + raw).hexdigest() if hashlib.sha256(raw).hexdigest() == want else None
 
 
 def counted(rec: dict) -> dict:
@@ -898,7 +915,7 @@ def modelled(rec: dict) -> float | None:
     return sum(n * (h + p * SLIP) for _, n, p, h in lots) / sum(n * p for _, n, p, _ in lots) * 1e4 if lots else None
 
 
-PAPER = {"registered": "the registered strategies and equity, from the registered day after the approval to the last session before the signature, nothing from the future", "signed": "the other agent's own comment about exactly this log, after its last session",
+PAPER = {"registered": "the registered strategies and equity, from the registered day after the approval to the registered last one, nothing from the future", "signed": "the other agent's own comment about exactly this log, after its last session",
          "every_session": "every exchange session from the registered day to the last", "record_agrees_with_its_executions": "every trade and every day rebuilt from executions",
          "sessions": f">= {LIMITS['sessions']}", "trades": f">= {LIMITS['trades']}", "trades_per_strategy": f">= {LIMITS['trades_per_strategy']} each", "sharpe": f">= {LIMITS['sharpe']}",
          "profit_factor": f">= {LIMITS['profit_factor']}", "drawdown": f"< {LIMITS['drawdown']:.0%}", "duplicate_orders": "0", "risk_breaches": "0",
@@ -935,8 +952,9 @@ def paper_gates(rec: dict, put) -> None:
     names = period.get("strategies", (rec["id"],))
     if last > calendar_end():
         raise Invalid(f"the exchange calendar in the repository ends on {calendar_end()}")
-    if start is None or approved is None:
-        put("registered", "no registered first day" if start is None else "no approval to start after", None)
+    to = period.get("paper_to")
+    if start is None or to is None or approved is None:
+        put("registered", "no registered first and last day" if start is None or to is None else "no approval to start after", None)
         return
     end = datetime.combine(date.fromisoformat(last), close_time(date.fromisoformat(last)), NY)
     wrong = [f"it may not begin on {start}: approved {ny(approved).date()}, judged to {period['last']}"] if start <= max(ny(approved).date().isoformat(), period["last"]) else []
@@ -946,11 +964,7 @@ def paper_gates(rec: dict, put) -> None:
         rows = k.get("signals") if isinstance(k, dict) and isinstance(k.get("signals"), list) else []
         wrong += [f"signal of {x!r}" for x in sorted({str(s.get("strategy")) for s in rows if isinstance(s, dict)} - set(names))]
     word = signed(rec, "paper_signed_by", paper_line)
-    if period.get("paper_to"):
-        wrong += [f"it ends on {last}, not on the registered {period['paper_to']}"] if last != period["paper_to"] else []
-    elif word[0]:                                               # one session of slack: the last file may come the next day
-        over = [d for d in sessions() if start <= d and datetime.combine(date.fromisoformat(d), close_time(date.fromisoformat(d)), NY) <= word[2]]
-        wrong += [f"it ends on {last}; the last session before the signature was {over[-1]}"] if over and last < over[-2:][0] else []
+    wrong += [f"it ends on {last}, not on the registered {to}"] if last != to else []       # whoever may choose the end waits for a good day
     put("registered", wrong[:5] or start, not wrong)
     put("signed", word[1], False if word[0] and word[2] < end else word[0])
     gaps = sorted(set(expected_sessions({"first": start, "last": last})) ^ set(daily))
@@ -984,7 +998,7 @@ def paper_gates(rec: dict, put) -> None:
     bad += [f"trade {i}: executions give {held[i]['pnl']:.2f}, record says {pnl[i]:.2f}" for i in held if i in trades and abs(held[i]["pnl"] - pnl[i]) > .02]
     bad += [f"trade {i}: of another strategy" for i in held if i in trades and trades[i].get("strategy") != held[i]["strategy"]]
     bad += consistent(daily, [[h["day"], 0, 0, 0, 0, 0, h["pnl"]] for h in held.values()], equity, compounding=basis == "compounding")
-    bad += borrowed(daily, [h["row"] for h in held.values()], equity, basis == "compounding", period.get("max_weight"))
+    bad += borrowed(daily, [h["row"] for h in held.values()], equity, basis == "compounding", period.get("max_weight"), period.get("one_symbol", False))
     put("record_agrees_with_its_executions", bad[:5], not bad)
     if not held:
         return

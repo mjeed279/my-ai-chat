@@ -274,7 +274,7 @@
     "trades_total": 500,
     "trades_per_candidate": 200,
     "sessions": 90,
-    "starts": "on the day named paper_from in trading/evidence.py, set before the lock and later than the approval; every session from then to the last one before the signature of the independent evaluator. The dated fees of those sessions go into trading/prereg/paper-fees.json, signed on their own",
+    "starts": "on the day named paper_from in trading/evidence.py and ends on the day named paper_to, both set before the lock and later than the approval; every session between them counts. The dated fees of those sessions go into trading/prereg/paper-fees.json, signed on their own",
     "meaning": "a minimum, not evidence of profitability",
     "agreed_by": "ChatGPT and Claude; the owner's own confirmation is recorded separately"
   },

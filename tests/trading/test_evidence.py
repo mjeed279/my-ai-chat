@@ -32,7 +32,7 @@ FEES = {"verified": True, "verified_through": "2026-12-31", "sec_usd_per_million
 DAYS = E.expected_sessions({"first": "2018-01-02", "last": "2020-05-20"})
 
 
-READ_TAG, READ_FILE = G.read_tag, G.read_file
+READ_TAG, READ_FILE, READ_TREE = G.read_tag, G.read_file, G.read_tree
 SAID = {}                    # comment number -> what GitHub would answer
 
 
@@ -50,7 +50,8 @@ def on_disk(path):
         return hashlib.sha256(f.read()).hexdigest()
 
 
-FILES = {p: on_disk(p) for p in E.DEPENDS} | {"trading/x.py": "a" * 64}
+FILES = {p: on_disk(p) for p in E.DEPENDS}
+TREE = {p: E.blob_of(p, h) for p, h in FILES.items()}
 APPROVAL = f"APPROVE invented {G.digest_of(FILES)}"
 LOCK = json.dumps({"sha256": FILES, "review": {"comment": 1}, "data_sha256": "d" * 64})
 
@@ -61,7 +62,7 @@ def setUpModule():
     path = os.path.join(folder.name, "lock.json")
     with open(path, "w", encoding="utf-8") as f:
         f.write(LOCK)
-    period = {"first": DAYS[0], "last": DAYS[-1], "lock": path, "registration": "invented", "equity": 1e5, "strategies": ("a", "b"), "paper_from": PAPER_DAYS[0], "max_weight": .6}
+    period = {"first": DAYS[0], "last": DAYS[-1], "lock": path, "registration": "invented", "equity": 1e5, "strategies": ("a", "b"), "paper_from": PAPER_DAYS[0], "paper_to": PAPER_DAYS[209], "max_weight": .6}
     comment(1, APPROVAL, at="2020-05-25T10:00:00Z")
     trials = os.path.join(folder.name, "trials.json")
     with open(trials, "w", encoding="utf-8") as f:
@@ -82,7 +83,8 @@ def setUpModule():
         return mock.patch.object(E, name, g)
     for p in (once("bootstrap", E.bootstrap), once("drawdown_paths", E.drawdown_paths), mock.patch.dict(E.PERIODS, {k: period for k in ("invented", "other")}), mock.patch.object(E, "fee_table", lambda: FEES), mock.patch.object(G, "read_comment", lambda n: SAID[n]),
               mock.patch.object(G, "read_tag", lambda name: COMMIT), mock.patch.object(E, "TRIALS", trials), mock.patch.object(E, "PAPER_FEES", fees),
-              mock.patch.object(G, "read_file", lambda commit, path: LOCK.encode() if (commit, path) == (COMMIT, "trading/prereg/lock.json") else None)):
+              mock.patch.object(G, "read_file", lambda commit, path: LOCK.encode() if (commit, path) == (COMMIT, "trading/prereg/lock.json") else None),
+              mock.patch.object(G, "read_tree", lambda commit: dict(TREE))):
         p.start()
         unittest.addModuleCleanup(p.stop)
 
@@ -550,10 +552,10 @@ class Coordinated(unittest.TestCase):
         last = PAPER_DAYS[209]
         with now(f"{last}T18:00:00+00:00"):                     # its last session is still on
             self.closes(lambda r: None, "paper", "registered")
-        for period, result in (({"paper_from": None}, "missing"), ({"paper_from": DAYS[-1]}, "fail"), ({"paper_from": "2020-05-25"}, "fail"), ({"strategies": ("a", "b", "c")}, "fail")):
+        for period, result in (({"paper_from": None}, "missing"), ({"paper_to": None}, "missing"), ({"paper_from": DAYS[-1]}, "fail"), ({"paper_from": "2020-05-25"}, "fail"), ({"strategies": ("a", "b", "c")}, "fail")):
             with mock.patch.dict(E.PERIODS, {"invented": {**E.PERIODS["invented"], **period}}):
                 self.closes(lambda r: None, "paper", "trades_per_strategy" if "strategies" in period else "registered", result)
-        self.assertEqual({p["paper_from"] for k, p in E.PERIODS.items() if k not in ("invented", "other")}, {None})      # nothing is registered yet
+        self.assertEqual({p[x] for x in ("paper_from", "paper_to") for k, p in E.PERIODS.items() if k not in ("invented", "other")}, {None})      # nothing is registered yet
 
     def test_the_paper_log_needs_its_own_signature(self):
         r = resign(copy.deepcopy(GOOD))
@@ -647,19 +649,21 @@ class Coordinated(unittest.TestCase):
                 self.assertEqual(record(change)["gates"]["also_quiet"]["value"]["readings"], "fail")
 
 
-    def test_n1_the_log_ends_when_it_is_signed(self):
-        """Stopped after 170 good sessions and signed much later: what came in between is not shown."""
-        r = copy.deepcopy(GOOD)
-        r["paper"], r["match"] = log(PAPER_DAYS[:170])
-        resign(r)
-        self.assertEqual(E.verdict(E.paper(r)), "met")
-        for day, result in ((PAPER_DAYS[170], "pass"), (PAPER_DAYS[171], "fail"), ("2022-01-03", "fail")):
-            comment(12, E.paper_line(r), at=f"{day}T22:00:00Z")
-            self.assertEqual(E.paper(r)["registered"]["result"], result, day)
-        for to, result in ((PAPER_DAYS[169], "pass"), (PAPER_DAYS[180], "fail"), (PAPER_DAYS[160], "fail")):
-            with mock.patch.dict(E.PERIODS, {"invented": {**E.PERIODS["invented"], "paper_to": to}}):
-                self.assertEqual(E.paper(r)["registered"]["result"], result, to)
+    def test_n1_the_end_of_the_log_was_registered(self):
+        """A good log cut off before a bad day, or signed on the first good evening."""
+        for n in (168, 170, 175, 190, 209, 210, 211):
+            r = copy.deepcopy(GOOD)
+            r["paper"], r["match"] = log(PAPER_DAYS[:n])
+            resign(r)
+            g = E.paper(r)
+            self.assertEqual((g["registered"]["result"], E.verdict(g) == "met"), ("pass", True) if n == 210 else ("fail", False), n)
         resign(GOOD)
+
+    def test_n5_rows_of_one_symbol_are_one_position(self):
+        rows = [["2018-01-02T10:00:00", "2018-01-02T11:00:00", 1, 50, 100.0, 100.0, 0.0]] * 10
+        ask = lambda n, one: len(E.borrowed({"2018-01-02": 0.0}, rows[:n], 1e5, False, .05, one))  # noqa: E731
+        self.assertEqual((ask(1, True), ask(2, True), ask(10, True), ask(10, False)), (0, 1, 1, 0))
+        self.assertTrue(E.PERIODS["qqq-2016-2023"]["one_symbol"])
 
     def test_n2_no_position_larger_than_registered_and_none_on_credit(self):
         def larger(n):
@@ -690,6 +694,9 @@ class Coordinated(unittest.TestCase):
         for tag, file, result in ((lambda n: "0" * 40, None, "fail"), (lambda n: COMMIT, lambda c, p: b"{}", "fail"), (lambda n: COMMIT, mock.Mock(side_effect=G.Unread("503")), "missing")):
             with mock.patch.object(G, "read_tag", tag), mock.patch.object(G, "read_file", file or G.read_file):
                 self.closes(lambda r: r.update(commit=tag("")), "profitability", "judged_once", result)
+        for tree, result in (({**TREE, "trading/backtest.py": "0" * 40}, "fail"), ({k: v for k, v in TREE.items() if k != "trading/costs.py"}, "fail"), (G.Unread("503"), "missing")):
+            with mock.patch.object(G, "read_tree", mock.Mock(side_effect=[tree] * 9)):
+                self.closes(lambda r: None, "profitability", "judged_once", result)
 
     def test_n5_a_locked_file_edited_afterwards(self):
         """The report, its limits, the register, the fees, the calendars: all of them, on the disk."""
@@ -792,6 +799,12 @@ class Tag(unittest.TestCase):
             self.assertTrue(READ_FILE(COMMIT, "trading/x.json").endswith(f"/contents/trading/x.json?ref={COMMIT}".encode()))
         with web(error(404)):
             self.assertIsNone(READ_FILE(COMMIT, "trading/x.json"))
+        tree = {"truncated": False, "tree": [{"path": "a", "type": "blob", "sha": "1"}, {"path": "d", "type": "tree", "sha": "2"}]}
+        with web(tree):
+            self.assertEqual(READ_TREE(COMMIT), {"a": "1"})
+        for bad in ({**tree, "truncated": True}, {}, [], error(404), error(500), TimeoutError()):
+            with web(bad), self.assertRaises(G.Unread):
+                READ_TREE(COMMIT)
         for bad in (error(403), TimeoutError()):
             with web(bad), self.assertRaises(G.Unread):
                 READ_FILE(COMMIT, "trading/x.json")

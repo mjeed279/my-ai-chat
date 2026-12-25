@@ -130,6 +130,23 @@ def read_file(commit: str, path: str) -> bytes | None:
         raise Unread(f"{path} could not be read at the tag ({type(e).__name__})") from None
 
 
+def read_tree(commit: str) -> dict[str, str]:
+    """{path: git's sha of its content} of the whole repository at ``commit``. Raises ``Unread``."""
+    q = urllib.request.Request(f"https://api.github.com/repos/{REPO}/git/trees/{commit}?recursive=1", headers={"Accept": "application/vnd.github+json"})
+    if os.environ.get("GITHUB_TOKEN"):
+        q.add_header("Authorization", f"Bearer {os.environ['GITHUB_TOKEN']}")
+    try:
+        with urllib.request.urlopen(q, timeout=30) as r:
+            x = json.load(r)
+        if x["truncated"] is not False:
+            raise ValueError("cut")
+        return {e["path"]: e["sha"] for e in x["tree"] if e["type"] == "blob"}
+    except urllib.error.HTTPError as e:
+        raise Unread(f"the files at the tag could not be read ({e.code})") from None
+    except (OSError, ValueError, KeyError, TypeError) as e:
+        raise Unread(f"the files at the tag could not be read ({type(e).__name__})") from None
+
+
 def create_ref(token: str, ref: str, sha: str) -> int:
     q = urllib.request.Request(f"https://api.github.com/repos/{REPO}/git/refs", json.dumps({"ref": ref, "sha": sha}).encode(),
                                {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}, method="POST")

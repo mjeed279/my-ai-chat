@@ -8,6 +8,7 @@ import io
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -31,7 +32,7 @@ FEES = {"verified": True, "verified_through": "2026-12-31", "sec_usd_per_million
 DAYS = E.expected_sessions({"first": "2018-01-02", "last": "2020-05-20"})
 
 
-READ_TAG = G.read_tag
+READ_TAG, READ_FILE = G.read_tag, G.read_file
 SAID = {}                    # comment number -> what GitHub would answer
 
 
@@ -44,7 +45,12 @@ def comment(n, body, app="chatgpt-codex-connector", at="2022-01-03T10:00:00Z"):
     return n
 
 
-FILES = {"trading/x.py": "a" * 64}
+def on_disk(path):
+    with open(os.path.join(E.ROOT, path), "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+FILES = {p: on_disk(p) for p in E.DEPENDS} | {"trading/x.py": "a" * 64}
 APPROVAL = f"APPROVE invented {G.digest_of(FILES)}"
 LOCK = json.dumps({"sha256": FILES, "review": {"comment": 1}, "data_sha256": "d" * 64})
 
@@ -55,11 +61,16 @@ def setUpModule():
     path = os.path.join(folder.name, "lock.json")
     with open(path, "w", encoding="utf-8") as f:
         f.write(LOCK)
-    period = {"first": DAYS[0], "last": DAYS[-1], "lock": path, "registration": "invented", "equity": 1e5, "strategies": ("a", "b"), "paper_from": PAPER_DAYS[0]}
+    period = {"first": DAYS[0], "last": DAYS[-1], "lock": path, "registration": "invented", "equity": 1e5, "strategies": ("a", "b"), "paper_from": PAPER_DAYS[0], "max_weight": .6}
     comment(1, APPROVAL, at="2020-05-25T10:00:00Z")
     trials = os.path.join(folder.name, "trials.json")
     with open(trials, "w", encoding="utf-8") as f:
         json.dump({"trials": [{"id": "invented", "configs": 1, "symbols": ["x"]}]}, f)
+    fees = os.path.join(folder.name, "paper-fees.json")
+    with open(fees, "w", encoding="utf-8") as f:
+        json.dump(FEES, f)
+    with open(fees, "rb") as f:
+        comment(9, f"FEES paper {hashlib.sha256(f.read()).hexdigest()}")
     seen = {}
 
     def once(name, f):                                          # the same days give the same draws: compute them once
@@ -70,7 +81,8 @@ def setUpModule():
             return seen[key]
         return mock.patch.object(E, name, g)
     for p in (once("bootstrap", E.bootstrap), once("drawdown_paths", E.drawdown_paths), mock.patch.dict(E.PERIODS, {k: period for k in ("invented", "other")}), mock.patch.object(E, "fee_table", lambda: FEES), mock.patch.object(G, "read_comment", lambda n: SAID[n]),
-              mock.patch.object(G, "read_tag", lambda name: COMMIT), mock.patch.object(E, "TRIALS", trials)):
+              mock.patch.object(G, "read_tag", lambda name: COMMIT), mock.patch.object(E, "TRIALS", trials), mock.patch.object(E, "PAPER_FEES", fees),
+              mock.patch.object(G, "read_file", lambda commit, path: LOCK.encode() if (commit, path) == (COMMIT, "trading/prereg/lock.json") else None)):
         p.start()
         unittest.addModuleCleanup(p.stop)
 
@@ -84,6 +96,7 @@ def seal(r, n=2):
     r["recomputed_by"] = {"agent": "chatgpt", "comment": n, "numbers": headline(r)}
     if "paper" in r:
         r["paper_signed_by"] = {"agent": "chatgpt", "comment": n + 10}
+        r["paper_fees_signed_by"] = {"agent": "chatgpt", "comment": 9}
     return resign(r)
 
 
@@ -94,10 +107,10 @@ def resign(r):
     by = r.get("paper_signed_by")
     if isinstance(by, dict) and by.get("comment") == 12:
         try:
-            comment(12, E.paper_line(r))
-        except E.Invalid:                                       # a log with NaN has no fingerprint: nothing can be signed
+            comment(12, E.paper_line(r), at=f"{max(r['paper']['daily'])}T22:00:00Z")       # the evening of its last session
+        except (E.Invalid, KeyError, TypeError, AttributeError, ValueError):       # a log with NaN has no fingerprint: nothing can be signed
             SAID.pop(12, None)
-    comment(n, f"I started from the prices.\nRECOMPUTED {r['id']} {E.statement(r)}")
+    comment(n, f"`RECOMPUTED {r['id']} {E.statement(r)}`")
     return r
 
 
@@ -188,7 +201,7 @@ class Gates(unittest.TestCase):
         self.assertEqual((r["real_money"]["verdict"], r["engineering"]["verdict"]), ("not_granted", "not_judged_here"))
 
     def test_missing_evidence_never_passes(self):
-        for part, keys in (("profitability", ("fills", "recomputed_by", "portfolio", "lock_sha256", "code_sha256", "data_sha256", "approval", "commit")), ("paper", ("paper", "match", "paper_signed_by"))):
+        for part, keys in (("profitability", ("fills", "recomputed_by", "portfolio", "lock_sha256", "code_sha256", "data_sha256", "approval", "commit")), ("paper", ("paper", "match", "paper_signed_by", "paper_fees_signed_by"))):
             for k in keys:
                 with self.subTest(k):
                     self.assertEqual(self.result(lambda r: r.pop(k))[part]["verdict"], "incomplete")
@@ -326,7 +339,7 @@ class Gates(unittest.TestCase):
     def test_two_assumptions_must_both_pass(self):
         with mock.patch.dict(E.PERIODS, {"invented": {**E.PERIODS["invented"], "variants": ("b",), "assumption": "a"}}):
             def both(r, v):
-                same = [[f"o{i}", t[0][:10], t[3], 100.0] for i, t in enumerate(r["trades"])]
+                same = [[f"o{i}", t[0][:10], t[3], 100.0, True] for i, t in enumerate(r["trades"])]
                 r.update(assumption="a", orders=same, order_of=list(range(len(same))))
                 return {**v, "assumption": "b", "order_of": list(range(len(same)))}
 
@@ -457,7 +470,7 @@ class Corruption(unittest.TestCase):
                         except Exception:                       # it cannot even be signed
                             continue
                     try:
-                        met = E.verdict(E.paper(rec) if at[0] in ("paper", "match", "paper_signed_by") else E.judged(rec, 1e5, 10, True)[0]) == "met"
+                        met = E.verdict(E.paper(rec) if at[0] in ("paper", "match", "paper_signed_by", "paper_fees_signed_by") else E.judged(rec, 1e5, 10, True)[0]) == "met"
                     except E.Invalid:
                         met = False
                     if met:
@@ -548,7 +561,7 @@ class Coordinated(unittest.TestCase):
         self.assertEqual((E.paper(r)["signed"]["result"], E.judged(r, 1e5, 10, True)[0]["independent_recomputation"]["result"]), ("fail", "pass"))
         r = resign(copy.deepcopy(GOOD))
         for change, result in ((dict(at=f"{PAPER_DAYS[209]}T15:30:00Z"), "fail"), (dict(app="claude"), "fail"), (dict(app=None), "fail")):
-            comment(12, E.paper_line(r), **change)
+            comment(12, E.paper_line(r), **({"at": f"{PAPER_DAYS[209]}T22:00:00Z"} | change))
             self.assertEqual(E.paper(r)["signed"]["result"], result)
         SAID.pop(12)
         self.assertEqual(E.paper(r)["signed"]["result"], "missing")
@@ -604,11 +617,11 @@ class Coordinated(unittest.TestCase):
         period = {**E.PERIODS["invented"], "assumption": "halt", "variants": ("quiet",)}
 
         def record(change=lambda r, v: None):
-            """The second reading fills two of the orders a cent of spread wider."""
+            """The second reading met one order two cents of spread wider, after a silence."""
             r = copy.deepcopy(GOOD)
-            r.update(assumption="halt", order_of=list(range(len(r["trades"]))), orders=[[f"o{i}", t[0][:10], t[3], 100.0] for i, t in enumerate(r["trades"])])
+            r.update(assumption="halt", order_of=list(range(len(r["trades"]))), orders=[[f"o{i}", t[0][:10], t[3], 100.0, True] for i, t in enumerate(r["trades"])])
             v = {k: copy.deepcopy(r[k]) for k in ("trades", "fills", "main", "daily_returns", "equity_basis", "order_of")} | {"assumption": "quiet"}
-            v["fills"][0]["exit"][0][3] = .015
+            v["fills"][0]["exit"][0][3] = .025
             r["variants"] = {"quiet": v}
             change(r, v)
             seal(r)["recomputed_by"]["variants"] = {"quiet": headline(v)}
@@ -617,9 +630,149 @@ class Coordinated(unittest.TestCase):
             self.assertEqual(record()["verdict"], "met")
             copied = record(lambda r, v: v.update(fills=copy.deepcopy(r["fills"])))
             self.assertEqual((copied["verdict"], copied["gates"]["also_quiet"]["value"]), ("incomplete", {"readings": "missing"}))
+            def reworded(change):                               # N3: a copy with something changed that moves no money
+                def f(r, v):
+                    v.update(fills=copy.deepcopy(r["fills"]))
+                    change(v)
+                return f
+
+            def later(v):                                       # a millisecond, stamps and all
+                v["fills"][0]["entry_from"] -= .001
+                v["fills"][0]["exit"][0][0] += .001
+            for change in (lambda v: v["trades"][0].__setitem__(8, "x "), lambda v: v["trades"][0].__setitem__(7, .51), later, lambda v: v["fills"][0]["entry"][0].__setitem__(3, .0051)):
+                self.assertEqual(record(reworded(change))["gates"]["also_quiet"]["value"], {"readings": "missing"})
             for change in (lambda r, v: v.update(assumption="halt"), lambda r, v: r.pop("assumption"), lambda r, v: r.pop("orders"), lambda r, v: v["order_of"].reverse(), lambda r, v: v["order_of"].__setitem__(1, 0),
-                           lambda r, v: v.update(orders=[]), lambda r, v: r["orders"][0].__setitem__(2, 1), lambda r, v: r["orders"][0].__setitem__(3, 90.0), lambda r, v: r["orders"][1].__setitem__(0, "o0")):
+                           lambda r, v: v.update(orders=[]), lambda r, v: r["orders"][0].__setitem__(2, 1), lambda r, v: r["orders"][0].__setitem__(3, 90.0), lambda r, v: r["orders"][1].__setitem__(0, "o0"),
+                           lambda r, v: r["orders"][0].__setitem__(4, False), lambda r, v: r["orders"][0].__setitem__(4, 1), lambda r, v: v.pop("fills")):
                 self.assertEqual(record(change)["gates"]["also_quiet"]["value"]["readings"], "fail")
+
+
+    def test_n1_the_log_ends_when_it_is_signed(self):
+        """Stopped after 170 good sessions and signed much later: what came in between is not shown."""
+        r = copy.deepcopy(GOOD)
+        r["paper"], r["match"] = log(PAPER_DAYS[:170])
+        resign(r)
+        self.assertEqual(E.verdict(E.paper(r)), "met")
+        for day, result in ((PAPER_DAYS[170], "pass"), (PAPER_DAYS[171], "fail"), ("2022-01-03", "fail")):
+            comment(12, E.paper_line(r), at=f"{day}T22:00:00Z")
+            self.assertEqual(E.paper(r)["registered"]["result"], result, day)
+        for to, result in ((PAPER_DAYS[169], "pass"), (PAPER_DAYS[180], "fail"), (PAPER_DAYS[160], "fail")):
+            with mock.patch.dict(E.PERIODS, {"invented": {**E.PERIODS["invented"], "paper_to": to}}):
+                self.assertEqual(E.paper(r)["registered"]["result"], result, to)
+        resign(GOOD)
+
+    def test_n2_no_position_larger_than_registered_and_none_on_credit(self):
+        def larger(n):
+            def f(r):
+                p, k, by = r["paper"], r["match"], defaultdict(float)
+                ex = {x["id"]: x for x in k["executions"]}
+                for t in p["trades"]:
+                    a, b = ex[t["id"] + "-e1"], ex[t["id"] + "-x1"]
+                    a["shares"] = b["shares"] = n
+                    b["price"] = round(100 + (b["price"] - 100) * 100 / n, 4)
+                    b["mid"], d = b["price"] + .01, p["protection"][t["id"]]["end"][:10]
+                    t["pnl"] = n * (b["price"] - 100) - E.sale_fee(FEES, d, [(0, n, b["price"], 0)])
+                    by[d] += t["pnl"]
+                p["daily"] = {d: v / 1e5 for d, v in by.items()}
+            return f
+        for n in (5000, 700):                                   # 500 % of the capital, and 70 % where 60 % is registered
+            self.closes(larger(n), "paper", "record_agrees_with_its_executions")
+        row = lambda a, b, n: [a, b, 1, n, 100.0, 100.0, 0.0]  # noqa: E731
+        ask = lambda *rows, most=.6: E.borrowed({"2018-01-02": 0.0, "2018-01-03": 0.0}, list(rows), 1e5, False, most)  # noqa: E731
+        one, two, night = row("2018-01-02T10:00:00", "2018-01-02T11:00:00", 550), row("2018-01-02T10:30:00", "2018-01-02T12:00:00", 550), row("2018-01-02T15:00:00", "2018-01-03T11:00:00", 550)
+        self.assertEqual((ask(one, night), len(ask(one, two)), len(ask(night, row("2018-01-03T10:00:00", "2018-01-03T12:00:00", 550)))), ([], 1, 1))
+        self.assertEqual((len(ask(one, most=.5)), len(ask(one, most=None))), (1, 1))
+        with mock.patch.dict(E.PERIODS, {"invented": {**E.PERIODS["invented"], "max_weight": .4}}):
+            self.closes(lambda r: None, "profitability", "record_agrees_with_its_trades")
+        self.assertEqual({k: p["max_weight"] for k, p in E.PERIODS.items() if k not in ("invented", "other")}, {"qqq-2016-2023": .25, "stocks-in-play:B": .05, "stocks-in-play:C": .05})
+
+    def test_n4_the_tagged_commit_holds_the_lock(self):
+        for tag, file, result in ((lambda n: "0" * 40, None, "fail"), (lambda n: COMMIT, lambda c, p: b"{}", "fail"), (lambda n: COMMIT, mock.Mock(side_effect=G.Unread("503")), "missing")):
+            with mock.patch.object(G, "read_tag", tag), mock.patch.object(G, "read_file", file or G.read_file):
+                self.closes(lambda r: r.update(commit=tag("")), "profitability", "judged_once", result)
+
+    def test_n5_a_locked_file_edited_afterwards(self):
+        """The report, its limits, the register, the fees, the calendars: all of them, on the disk."""
+        r = resign(copy.deepcopy(GOOD))
+        with tempfile.TemporaryDirectory() as t:
+            for p in E.DEPENDS:
+                os.makedirs(os.path.dirname(os.path.join(t, p)), exist_ok=True)
+                shutil.copy(os.path.join(E.ROOT, p), os.path.join(t, p))
+            with mock.patch.object(E, "ROOT", t):
+                self.assertEqual(E.bound(r)[0]["result"], "pass")
+                for p in E.DEPENDS:
+                    path = os.path.join(t, p)
+                    with open(path, "rb") as f:
+                        was = f.read()
+                    for now in (was + b" ", None):
+                        os.remove(path)
+                        if now is not None:
+                            with open(path, "wb") as f:
+                                f.write(now)
+                            self.assertIn(f"{p} changed after the lock", E.bound(r)[0]["value"])
+                    self.assertEqual(E.bound(r)[0]["result"], "fail")
+                    with open(path, "wb") as f:
+                        f.write(was)
+        short = json.dumps({**json.loads(LOCK), "sha256": {k: v for k, v in FILES.items() if k != "trading/trials.json"}})
+        with tempfile.TemporaryDirectory() as t:                # a lock that forgot one of them
+            path = os.path.join(t, "lock.json")
+            with open(path, "w", encoding="utf-8") as f:
+                f.write(short)
+            with mock.patch.dict(E.PERIODS, {"invented": {**E.PERIODS["invented"], "lock": path}}):
+                self.assertIn("code_sha256", E.bound({**r, "lock_sha256": hashlib.sha256(short.encode()).hexdigest()})[0]["value"])
+
+    def test_every_module_of_the_report_is_among_them(self):
+        import ast
+        todo, seen = ["trading/evidence.py"], set()
+        while todo:
+            path = todo.pop()
+            if path in seen:
+                continue
+            seen.add(path)
+            with open(os.path.join(E.ROOT, path), encoding="utf-8") as f:
+                for n in (n for n in ast.parse(f.read()).body if isinstance(n, ast.ImportFrom) and n.level):
+                    base = os.path.dirname(path) if n.level == 1 else os.path.dirname(os.path.dirname(path))
+                    todo += [f"{base}/{x.replace('.', '/')}.py" for x in ([n.module] if n.module else [a.name for a in n.names])]
+        self.assertEqual(seen - set(E.DEPENDS), set())
+
+    def test_a_refusal_that_quotes_the_line_is_no_signature(self):
+        r = resign(copy.deepcopy(GOOD))
+        for line, n, ask in ((E.paper_line(r), 12, lambda: E.paper(r)["signed"]["result"]), (E.result_line(r), 2, lambda: E.judged(r, 1e5, 10, True)[0]["independent_recomputation"]["result"]),
+                             (APPROVAL, 1, lambda: E.bound(r)[0]["result"])):
+            was = copy.deepcopy(SAID[n])
+            self.assertEqual(ask(), "pass")
+            SAID[n]["body"] = f"I do NOT confirm this. The line I refused:\n`{line}`"
+            self.assertEqual(ask(), "fail")
+            SAID[n] = was
+
+    def test_the_fees_of_the_paper_sessions_are_signed_or_missing(self):
+        r, name = resign(copy.deepcopy(GOOD)), "record_agrees_with_its_executions"
+        self.assertEqual(E.paper(r)[name]["result"], "pass")
+        with mock.patch.object(E, "PAPER_FEES", os.path.join(E.PREREG, "not-written-yet.json")):
+            g = E.paper(r)
+            self.assertEqual((g[name]["result"], E.verdict(g)), ("missing", "incomplete"))
+        self.assertFalse(os.path.exists(os.path.join(E.PREREG, "paper-fees.json")))      # nobody has verified any yet
+        with tempfile.TemporaryDirectory() as t:
+            p = os.path.join(t, "f.json")
+            for change, sign in (({"note": "other bytes"}, False), ({"verified": False}, True), ({"verified_through": PAPER_DAYS[208]}, True), ({"taf_per_share": [["2020-07-01", .0001]]}, True)):
+                G.write_json(p, {**FEES, **change})
+                if sign:
+                    with open(p, "rb") as f:
+                        comment(8, f"FEES paper {hashlib.sha256(f.read()).hexdigest()}")
+                with mock.patch.object(E, "PAPER_FEES", p):
+                    self.assertNotEqual(E.paper({**r, "paper_fees_signed_by": {"agent": "chatgpt", "comment": 8 if sign else 9}})[name]["result"], "pass")
+
+
+class Calendar(unittest.TestCase):
+    def test_2027_and_2028_are_those_of_the_exchange(self):
+        """Three sources that were written apart: the published list, the rules, and the half days of trading/hours.py."""
+        from trading.data import _nyse
+        with open(os.path.join(E.PREREG, "nyse-2027-2028.json"), encoding="utf-8") as f:
+            c = json.load(f)
+        self.assertEqual(c["holidays"], sorted(d.isoformat() for y in (2027, 2028) for d in _nyse(y)))
+        self.assertEqual(c["early_close_13_00"], [d for d in E.sessions() if d >= "2027" and E.close_time(E.day(d)).hour == 13])
+        self.assertEqual((E.calendar_end(), E.after("2026-12-31"), E.after("2028-12-29")), ("2028-12-31", "2027-01-04", ""))
+        self.assertGreater(len(E.expected_sessions({"first": "2026-12-22", "last": E.calendar_end()})), E.LIMITS["sessions"])
 
 
 class Tag(unittest.TestCase):
@@ -635,6 +788,13 @@ class Tag(unittest.TestCase):
             self.assertEqual(READ_TAG("x"), COMMIT)
         with web(error(404)):
             self.assertIsNone(READ_TAG("x"))
+        with mock.patch("urllib.request.urlopen", lambda q, timeout: io.BytesIO(q.full_url.encode())):
+            self.assertTrue(READ_FILE(COMMIT, "trading/x.json").endswith(f"/contents/trading/x.json?ref={COMMIT}".encode()))
+        with web(error(404)):
+            self.assertIsNone(READ_FILE(COMMIT, "trading/x.json"))
+        for bad in (error(403), TimeoutError()):
+            with web(bad), self.assertRaises(G.Unread):
+                READ_FILE(COMMIT, "trading/x.json")
         for bad in (error(403), error(500), TimeoutError(), {}, [], {**good, "ref": "refs/tags/judged-y"}, {**good, "object": {"type": "tag", "sha": COMMIT}}):
             with web(bad), self.assertRaises(G.Unread):
                 READ_TAG("x")
@@ -679,7 +839,7 @@ class CommandLine(unittest.TestCase):
             G.write_json(p, resign(copy.deepcopy(GOOD)))
             with mock.patch("builtins.print") as said:
                 self.assertEqual(E.main(["--record", p, "--equity", "1", "--statement"]), 0)
-                self.assertEqual([c[0][0] for c in said.call_args_list], [G.lines(SAID[2]["body"])[1], SAID[12]["body"]])
+                self.assertEqual([c[0][0] for c in said.call_args_list], [SAID[2]["body"].strip("`"), SAID[12]["body"]])
                 self.assertEqual(E.main(["--record", QQQ, "--equity", "1", "--statement"]), 2)
 
     def test_a_file_that_cannot_be_read_is_refused_and_not_judged(self):

@@ -265,6 +265,16 @@ class Data(unittest.TestCase):
         src.who.factors = factors
         return R.play(src, day, [I.Order("AAA", 305.0, 50.0, 50.2, 2.0, 10, ())], lambda n, p: 0.0)[0]
 
+    def test_each_order_says_whether_its_tape_was_silent(self):
+        r = R.stretch(source()[0], DAYS[16:19], "B", None, FEES, **QUIET)["orders"]["B"]
+        self.assertEqual({type(x["silence"]) for x in r}, {bool})
+        self.assertTrue(all(R.whole_row(x) for x in r))
+        self.assertIs(self.carried({}, 50.0)[3], True)          # its first session ended in silence
+        t = np.arange(0.0, 23400.0)
+        src, _ = source(DAYS[16], DAYS[17])
+        src.tape = lambda *a, **k: I.Tape(t, 0 * t + 49, 0 * t + 1, t, 0 * t + 49, 0 * t + 49.1, 0 * t + 1, 0 * t + 1)
+        self.assertIs(R.play(src, DAYS[16], [I.Order("AAA", 305.0, 50.0, 50.2, 2.0, 10, ())], lambda n, p: 0.0)[0][3], False)
+
     def test_an_overnight_split_is_no_profit(self):
         nxt = DAYS[17]
         for factors, price in (({"AAA": [(nxt, .1)]}, 500.0), ({"AAA": [(nxt, 2.0)]}, 25.0), ({}, 50.0)):
@@ -272,7 +282,7 @@ class Data(unittest.TestCase):
                 self.assertEqual((r.reason, r.qty, sum(x[1] for x in r.exit)), ("forced_overnight", 10, 10))
                 self.assertLess(abs(r.pnl), 2.0)               # the reviewer's case gave +4499
                 self.assertAlmostEqual(r.exit[0][2], 50.0, delta=.2)
-        for factors, price in (({}, 500.0), ({}, 5.0), ({"AAA": [(nxt, .1)]}, 50.0), ({"AAA": [(nxt, math.nan)]}, 50.0)):
+        for factors, price in (({}, 500.0), ({}, 5.0), ({}, 100.0), ({}, 104.0), ({}, 25.0), ({}, 23.0), ({}, 150.0), ({}, 17.0), ({"AAA": [(nxt, .1)]}, 50.0), ({"AAA": [(nxt, math.nan)]}, 50.0)):
             with self.assertRaises(I.MissingData):              # unknown, or known and not there
                 self.carried(factors, price)
 
@@ -314,7 +324,7 @@ class Lock(unittest.TestCase):
         files = {p: R.digest(os.path.join(self.t.name, p)) for p in R.FROZEN}
         self.lock = {"developer": "claude", "review": {"comment": 7}, "sha256": files}
         self.comment = {"user": {"login": "mjeed279"}, "performed_via_github_app": {"slug": "chatgpt-codex-connector"}, "created_at": "2026-12-24T10:00:00Z", "updated_at": "2026-12-24T10:00:00Z",
-                        "body": f"I checked the files.\nAPPROVE stocks-in-play {G.digest_of(files)}\n"}
+                        "body": f"APPROVE stocks-in-play {G.digest_of(files)}\n"}
         p = mock.patch.object(G, "read_comment", lambda n: copy.deepcopy(self.comment))
         p.start()
         self.addCleanup(p.stop)
@@ -353,7 +363,7 @@ class Lock(unittest.TestCase):
         R.locked(self.t.name)
         other = good["body"].replace(" stocks-in-play ", " vwap-reclaim ")
         for change in ({"performed_via_github_app": {"slug": "claude"}}, {"performed_via_github_app": {}}, {"user": {"login": "somebody"}}, {"updated_at": "2026-12-24T10:00:01Z"},
-                       {"body": "APPROVE stocks-in-play " + "0" * 64}, {"body": other}, {"body": "not yet: " + good["body"].split("\n")[1]}, {"body": ""}):
+                       {"body": "APPROVE stocks-in-play " + "0" * 64}, {"body": other}, {"body": "not yet: " + good["body"]}, {"body": "I refuse this:\n" + good["body"]}, {"body": ""}):
             self.comment = {**good, **change}
             with self.subTest(change), self.assertRaises(R.NotLocked):
                 R.locked(self.t.name)
@@ -471,7 +481,7 @@ class Judge(unittest.TestCase):
                     pnl = bps / 1e4 * 5000
                     out = (pnl + 5000 + E.sale_fee(table, day, [(0, 100, 0.0, 0)])) / (100 * (1 - E.sale_fee(table, day, [(0, 1, 1.0, 0)]) + E.sale_fee(table, day, [(0, 1, 0.0, 0)])))
                     stress = 100 * (.02 + (50 + out) * I.SLIP) + E.sale_fee(table, day, [(0, 100, out, 0)])
-                    rows.append({"day": day, "after": later.get(day, ""), "ordered": 100, "trigger": 49.9, "limit": 50.2, "symbol": f"S{i}", "sent": 305.0, "x": list(x), "status": "filled", "qty": 100, "bps": bps, "pnl": pnl, "stress": stress, "entry_from": 399.0, "exit_from": 23199.0, "planned_risk": 20.0,
+                    rows.append({"day": day, "after": later.get(day, ""), "silence": True, "ordered": 100, "trigger": 49.9, "limit": 50.2, "symbol": f"S{i}", "sent": 305.0, "x": list(x), "status": "filled", "qty": 100, "bps": bps, "pnl": pnl, "stress": stress, "entry_from": 399.0, "exit_from": 23199.0, "planned_risk": 20.0,
                                  "reason": "close", "carried": 0.0, "unprotected": 0.0, "entry": [[400, 100, 50.0, .01]], "exit": [[23200, 100, out, .01]]})
             for r in rows:
                 r["quiet"] = {k: r[k] for k in ("status", "qty", "bps", "pnl", "stress", "entry_from", "exit_from", "planned_risk", "reason", "carried", "unprotected", "entry", "exit")}
@@ -568,7 +578,7 @@ class Judge(unittest.TestCase):
         with self.assertRaises(I.MissingData):
             R.join([with_order(lambda p: p["orders"]["B"][0].update(pnl=9e9), sign=False)], cal)
         for change in (lambda p: p["orders"]["B"].clear(), lambda p: p["sessions"]["C"].pop(cal[1]), lambda p: p["sessions"]["B"][cal[1]].update(eligible=0), lambda p: p["orders"]["B"].append(p["orders"]["B"][0]),
-                       lambda p: p["orders"]["B"][0].pop("quiet"), lambda p: p["orders"]["B"][0]["quiet"].update(pnl=None), lambda p: p["orders"]["B"][0].update(qty=99),
+                       lambda p: p["orders"]["B"][0].pop("quiet"), lambda p: p["orders"]["B"][0].pop("silence"), lambda p: (p["orders"]["B"][0].update(silence=False), p["orders"]["B"][0]["quiet"].update(pnl=1.0)), lambda p: p["orders"]["B"][0]["quiet"].update(pnl=None), lambda p: p["orders"]["B"][0].update(qty=99),
                        lambda p: p["orders"]["B"][0]["exit"].clear(), lambda p: p["orders"]["B"][0].update(day="2021-01-04")):
             with self.assertRaises(I.MissingData):
                 R.join([with_order(change)], cal)

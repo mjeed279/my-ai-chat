@@ -1,6 +1,7 @@
 """Two things code can enforce about a registered judgement, and what it cannot.
 
-``reviewed``: a lock needs a public comment with the line ``APPROVE <registration> <digest>``,
+``reviewed``: a lock needs a public comment that is the line ``APPROVE <registration> <digest>`` and nothing
+else (a refusal may quote the line it refuses),
 the digest being that of the exact files. GitHub itself records which application wrote a
 comment, and that cannot be chosen by the writer: what Claude posts is marked ``claude``. Only a comment
 posted by ChatGPT's own connector, or by the owner by hand (no application), is accepted, and
@@ -81,14 +82,15 @@ def written(number, owner: bool = True) -> tuple[str, datetime]:
     return body, at
 
 
-def lines(body: str) -> list[str]:
-    return [x.strip(" `\t") for x in body.splitlines()]
+def says(body: str, line: str) -> bool:
+    """Is the comment this line and nothing else? Whoever refuses may quote what he refuses."""
+    return body.strip(" `\t\r\n") == line
 
 
 def reviewed(lock: dict, registration: str) -> tuple[str, datetime]:
     """The approval's text and moment, once it is known to approve exactly the files of this lock."""
     body, at = written((lock.get("review") or {}).get("comment"))
-    if f"APPROVE {registration} {digest_of(lock.get('sha256', {}))}" not in lines(body):
+    if not says(body, f"APPROVE {registration} {digest_of(lock.get('sha256', {}))}"):
         raise NotLocked("not locked: the approval is not for these files")
     return body, at
 
@@ -110,6 +112,22 @@ def read_tag(registration: str) -> str | None:
         raise Unread(f"the tag could not be read ({e.code})") from None
     except (OSError, ValueError, KeyError, TypeError) as e:
         raise Unread(f"the tag could not be read ({type(e).__name__})") from None
+
+
+def read_file(commit: str, path: str) -> bytes | None:
+    """A file of the repository as it was at ``commit``; None when it was not there. Raises ``Unread``."""
+    q = urllib.request.Request(f"https://api.github.com/repos/{REPO}/contents/{path}?ref={commit}", headers={"Accept": "application/vnd.github.raw+json"})
+    if os.environ.get("GITHUB_TOKEN"):
+        q.add_header("Authorization", f"Bearer {os.environ['GITHUB_TOKEN']}")
+    try:
+        with urllib.request.urlopen(q, timeout=30) as r:
+            return r.read()
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        raise Unread(f"{path} could not be read at the tag ({e.code})") from None
+    except OSError as e:
+        raise Unread(f"{path} could not be read at the tag ({type(e).__name__})") from None
 
 
 def create_ref(token: str, ref: str, sha: str) -> int:

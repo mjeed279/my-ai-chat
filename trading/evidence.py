@@ -13,12 +13,16 @@ Rules:
 - The period, the excluded sessions and the lock come from ``PERIODS`` below, never from the record. Every
   exchange session of the period must be there: a missing day fails, whoever removed it.
 - A result names the sha256 of its lock, code, data and approval. Without them it is ``missing``; when one is
-  not the lock's it fails. The tag ``judged-<registration>`` in the repository must be of the result's own
-  commit, and the study must stand in trading/trials.json: a trial nobody counted lowers every other bar.
+  not the lock's it fails. This report, its limits, its calendar, its fees and the register of trials are
+  locked files too: run it from the locked commit, because a later edit of any of them fails. The tag
+  ``judged-<registration>`` must be of the result's own commit, and that commit must hold the same lock. The study must stand in trading/trials.json: a trial nobody counted lowers every other bar.
 - The equity is the registered one, and results are compared in dollars: a large enough equity would hide
   any difference between returns.
-- The paper log starts on the registered day, after the approval, and nothing of it is left out. The other
-  agent signs it on its own: its word about the backtest says nothing about the paper account.
+- The paper log starts on the registered day, after the approval, ends with the last session before its
+  signature, and nothing of it is left out. The other agent signs it on its own: its word about the backtest
+  says nothing about the paper account. The fees of the paper sessions are not known when the study is
+  locked: they stand in ``paper-fees.json``, signed on its own, and until then they are missing.
+- A signature is a comment that is the line and nothing else, one comment for each.
 - Three verdicts, never derived from one another: profitability, engineering, and real money.
   This report never grants the third.
 - What it cannot prove: that the raw rows themselves are true. ``basis`` says of each gate whether it was
@@ -36,17 +40,19 @@ A record is the result file of a registered run (``daily_returns.values``, ``tra
 plus ``fills``: one entry per trade {entry, exit: [[seconds after 09:30, shares, price, half spread]],
 entry_from, exit_from: the moment each decision was made}, and ``variants`` {name: record} when
 the registration judges the same orders under more than one assumption: then every reading names its
-``assumption`` and ``order_of`` (for each trade its place in the one list ``orders``: [[id, day, shares, limit]]).
+``assumption`` and ``order_of`` (for each trade its place in the one list ``orders``: [[id, day, shares, limit,
+was there a long silence]]).
 A price of zero exists only as
 the exit of a trade whose reason is ``worthless``. Later evidence:
-``recomputed_by`` {agent, comment, numbers, variants: {name: numbers}}; the comment holds the line
+``recomputed_by`` {agent, comment, numbers, variants: {name: numbers}}; the comment is the line
 ``RECOMPUTED <id> <statement>`` (``statement`` below);
 ``portfolio`` {members: [{weight, record}]} (the record itself is "self");
 ``match`` {signals: [{id, strategy, side, time}], refused: {signal: reason}, orders: [{id, signal, role: entry|exit}],
 executions: [{id, order, time, shares, price, mid, half_spread}]};
 ``paper`` {equity, equity_basis, daily: {day: return}, not_counted: [day], trades: [{id: signal, strategy, pnl}],
 protection: {trade: {start, end, no_stop_s}} (trading/exposure.py), risk_breaches: [...]};
-``paper_signed_by`` {agent, comment}, the comment with the line ``PAPER <id> <paper_statement>``.
+``paper_signed_by`` {agent, comment}, the comment ``PAPER <id> <paper_statement>``, and
+``paper_fees_signed_by`` {agent, comment}, the comment ``FEES paper <sha256 of paper-fees.json>``.
 A session or trade that may not count (``not_counted``) still weighs on every ratio.
 """
 
@@ -84,17 +90,24 @@ WIDEST_HALF = .01                 # of the price: a stated half spread excuses n
 DEVELOPERS, REVIEWERS = ("claude", "chatgpt"), ("chatgpt",)
 BASES = ("compounding", "constant")
 WORTHLESS = "worthless"
-LATER = ("timing", "recomputed_by", "portfolio", "paper", "match", "paper_signed_by")       # may be added after the registered result
+LATER = ("timing", "recomputed_by", "portfolio", "paper", "match", "paper_signed_by", "paper_fees_signed_by")       # may be added after the registered result
 CLAIMS = {"sessions": 0, "trades": 0, "mean_daily_bps": 4, "sharpe": 3, "total_return": 5, "max_drawdown": 5, "profit_factor": 3}     # decimals a headline is rounded to
 DAY_S = 86400.0
-PREREG = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prereg")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PREREG = os.path.join(ROOT, "trading", "prereg")
+CALENDARS = ("nyse-2016-2026.json", "nyse-2027-2028.json")
+PAPER_FEES = os.path.join(PREREG, "paper-fees.json")
+# Every file that decides what this report says. A lock must hold them all.
+DEPENDS = (*(f"trading/{x}.py" for x in ("__init__", "alpaca_data", "atomic", "backtest", "confirm", "costs", "data", "evidence", "gate", "guard", "hours", "metrics", "models", "opportunity", "research", "risk", "sizing",
+                                       "strategies/__init__", "strategies/noise", "strategy")), "trading/trials.json", "trading/prereg/fees.json", *(f"trading/prereg/{x}" for x in CALENDARS))
 # The judged sessions of each registration, and those its own data rule excluded before the result.
 # ``equity``: of the record and of the paper account. ``paper_from``: the first paper session. It is set here
 # before the lock, so that the approval covers it, and must lie after the approval; until then there is no paper log to accept.
-# ``strategies``: the names its paper signals may carry (the id itself by default). ``tests``: how many the study adds to trials.json.
-PERIODS = {"qqq-2016-2023": {"first": "2016-02-02", "last": "2023-12-29", "excluded": ("2016-02-22",), "equity": 100_000.0, "equity_basis": "compounding", "lock": "qqq-2016-2023.lock.json", "tests": 1, "paper_from": None},
+# ``paper_to``: the last one; without it the log must reach the last session before its signature.
+# ``max_weight``: the most of the equity one position may cost. ``strategies``: the names its paper signals may carry (the id itself by default). ``tests``: how many the study adds to trials.json.
+PERIODS = {"qqq-2016-2023": {"first": "2016-02-02", "last": "2023-12-29", "excluded": ("2016-02-22",), "equity": 100_000.0, "equity_basis": "compounding", "lock": "qqq-2016-2023.lock.json", "max_weight": .25, "tests": 1, "paper_from": None},
            **{f"stocks-in-play:{v}": {"first": "2024-01-02", "last": "2026-12-21", "assumption": "halt", "variants": ("quiet",), "equity": 100_000.0, "equity_basis": "constant", "lock": "stocks-in-play.lock.json",
-                                      "registration": "stocks-in-play", "tests": 16, "paper_from": None} for v in "BC"}}
+                                      "registration": "stocks-in-play", "max_weight": .05, "tests": 16, "paper_from": None} for v in "BC"}}
 BOOT = {"block": 10, "draws": 10_000, "seed": 20261222}
 
 
@@ -218,10 +231,17 @@ def gate(value, ok: bool | None, need: str, basis: str = "computed") -> dict:
     return {"value": value, "need": need, "result": "missing" if ok is None else "pass" if ok else "fail", "basis": basis}
 
 
+def closed_days() -> set[str]:
+    out = set()
+    for name in CALENDARS:
+        with open(os.path.join(PREREG, name), encoding="utf-8") as f:
+            out |= set(json.load(f)["holidays"])
+    return out
+
+
 def expected_sessions(period: dict) -> list[str]:
-    """Every session of the exchange in the registered period, from the calendar in the repository."""
-    with open(os.path.join(PREREG, "nyse-2016-2026.json"), encoding="utf-8") as f:
-        off = set(json.load(f)["holidays"]) | set(period.get("excluded", ()))
+    """Every session of the exchange in the registered period, from the calendars in the repository."""
+    off = closed_days() | set(period.get("excluded", ()))
     d, last, out = date.fromisoformat(period["first"]), date.fromisoformat(period["last"]), []
     while d <= last:
         if d.weekday() < 5 and d.isoformat() not in off:
@@ -231,9 +251,8 @@ def expected_sessions(period: dict) -> list[str]:
 
 
 def calendar_end() -> str:
-    """The last day the calendar in the repository can speak for."""
-    with open(os.path.join(PREREG, "nyse-2016-2026.json"), encoding="utf-8") as f:
-        return max(json.load(f)["holidays"])[:4] + "-12-31"
+    """The last day the calendars in the repository can speak for."""
+    return max(closed_days())[:4] + "-12-31"
 
 
 @lru_cache(maxsize=1)
@@ -360,19 +379,29 @@ def trade_faults(rec: dict) -> list[str]:
     return bad
 
 
-def borrowed(rec: dict, equity: float, compounding: bool) -> list[str]:
-    """Days on which the positions held at one moment cost more than there was. No leverage: a member of a
-    book may not hide what the weights of the book are refused."""
-    eq, moves, bad = equity_on(rec["daily_returns"]["values"], equity, compounding), {}, []
-    for t in rec["trades"]:
-        d, size = t[0][:10], t[3] * t[4]
-        moves.setdefault(d, []).extend([(t[0], 1, size), (t[1], 0, -size)] if t[1][:10] == d else [(t[0], 1, size)])
+def borrowed(values: dict, trades: list, equity: float, compounding: bool, most: float | None) -> list[str]:
+    """Days on which the positions held at one moment cost more than there was, and positions larger than
+    the registered share of it. No leverage: a member of a book may not hide what the weights of the book
+    are refused. ``trades``: rows of a record; a carried position still weighs on the next session."""
+    eq, moves, bad = equity_on(values, equity, compounding), {}, []
+    for t in trades:
+        a, b, size = t[0][:10], t[1][:10], t[3] * t[4]
+        have = eq.get(a, 0.0)
+        if most is None:
+            bad.append("no registered largest position")
+        elif size > most * have * 1.001:                        # the price moves between the size and the fill
+            bad.append(f"{a}: a position of {size:.0f} dollars with {have:.0f}, at most {most:.0%}")
+        moves.setdefault(a, []).append((t[0], 1, size))
+        if b != a:
+            size = min(size, t[3] * t[5])                       # what is left of it the next morning
+            moves.setdefault(b, []).append((b, 1, size))
+        moves.setdefault(b, []).append((t[1], 0, -size))
     for d, rows in sorted(moves.items()):
         held = 0.0
         for *_, size in sorted(rows):
             held += size
-            if held > eq.get(d, 0.0) * (1 + 1e-6):
-                bad.append(f"{d}: {held:.0f} dollars held with {eq.get(d, 0.0):.0f}")
+            if d in eq and held > eq[d] * (1 + 1e-6):
+                bad.append(f"{d}: {held:.0f} dollars held with {eq[d]:.0f}")
                 break
     return bad
 
@@ -463,6 +492,20 @@ def fee_table() -> dict | None:
         return json.load(f)
 
 
+def paper_fees(rec: dict) -> tuple[dict | None, str]:
+    """(the dated fees of the paper sessions, why there are none). They are published after the lock, so
+    they have a file and a signature of their own; nothing older is used in their place."""
+    if not os.path.isfile(PAPER_FEES):
+        return None, "no paper-fees.json"
+    with open(PAPER_FEES, "rb") as f:
+        raw = f.read()
+    ok, why, _ = signed(rec, "paper_fees_signed_by", lambda rec: f"FEES paper {hashlib.sha256(raw).hexdigest()}")
+    if not ok:
+        return None, f"paper-fees.json: {why}"
+    table = json.loads(raw)
+    return (table, "") if table.get("verified") is True else (None, "paper-fees.json is not verified")
+
+
 def faults(rec: dict, equity: float, table: dict | None) -> tuple[list[float] | None, list[str], bool]:
     """``from_fills``, with every other contradiction inside the raw record."""
     extra, wrong, late = from_fills(rec, table)
@@ -473,7 +516,7 @@ def faults(rec: dict, equity: float, table: dict | None) -> tuple[list[float] | 
         wrong = [f"equity_basis {basis!r} is not the registered one", *wrong]
     if equity != PERIODS.get(rec["id"], {}).get("equity", equity):
         wrong = [f"an equity of {equity} is not the registered one", *wrong]
-    return extra, wrong + trade_faults(rec) + borrowed(rec, equity, basis != "constant") + consistent(rec["daily_returns"]["values"], rec["trades"], equity, compounding=basis != "constant"), late
+    return extra, wrong + trade_faults(rec) + borrowed(rec["daily_returns"]["values"], rec["trades"], equity, basis != "constant", PERIODS.get(rec["id"], {}).get("max_weight")) + consistent(rec["daily_returns"]["values"], rec["trades"], equity, compounding=basis != "constant"), late
 
 
 def attached(rec: dict, name: str, key: str) -> tuple[float | None, list[str]]:
@@ -542,9 +585,12 @@ def bound(rec: dict) -> tuple[dict, datetime | None]:
         raw = f.read()
     lock, said = json.loads(raw), rec["approval"] if isinstance(rec["approval"], dict) else {}
     ours = {"lock_sha256": hashlib.sha256(raw).hexdigest(), "code_sha256": G.digest_of(lock["sha256"]), "data_sha256": lock.get("data_sha256", rec["data_sha256"])}
+    ours["code_sha256"] = ours["code_sha256"] if set(DEPENDS) <= set(lock["sha256"]) else None
+    edited = [p for p in DEPENDS if p in lock["sha256"] and not same_file(p, lock["sha256"][p])]
     wrong = [k for k in names[:3] if rec[k] != ours[k] or not re.fullmatch("[0-9a-f]{64}", str(rec[k]))]
     if type(said.get("comment")) is not int or said["comment"] != (lock.get("review") or {}).get("comment"):
         wrong.append("approval")
+    wrong += [f"{p} changed after the lock" for p in edited]
     if wrong:
         return gate(wrong, False, need), None
     try:
@@ -557,16 +603,28 @@ def bound(rec: dict) -> tuple[dict, datetime | None]:
     return gate("equal" if same else ["approval"], same, need, "computed" if "data_sha256" in lock else "computed; the data: the runner's word"), at if same else None
 
 
+def same_file(path: str, want: str) -> bool:
+    try:
+        with open(os.path.join(ROOT, path), "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest() == want
+    except OSError:
+        return False
+
+
 def once(rec: dict, tie: dict) -> dict:
     """Was this result computed under the one permission there is? ``trading/gate.py`` takes the tag."""
-    need = "the tag judged-<registration> in the repository, on the commit of this result"
+    need = "the tag judged-<registration> in the repository, on the commit of this result, which holds the same lock"
     if tie["result"] == "missing" or rec.get("commit") is None:
         return gate(None, None, need)
     try:
         at = G.read_tag(PERIODS[rec["id"]].get("registration", rec["id"]))
+        if at is None or at != rec["commit"]:
+            return gate(at or "no such tag", False, need)
+        raw = G.read_file(at, "trading/prereg/" + os.path.basename(PERIODS[rec["id"]]["lock"]))
     except G.Unread as e:
         return gate(str(e), None, need)
-    return gate(at or "no such tag", at is not None and at == rec["commit"], need)
+    same = raw is not None and hashlib.sha256(raw).hexdigest() == rec.get("lock_sha256")
+    return gate(at if same else f"{at}: no lock there, or another one", same, need)
 
 
 def counted(rec: dict) -> dict:
@@ -590,7 +648,7 @@ def signed(rec: dict, key: str, line) -> tuple[bool | None, str, datetime | None
         return False, "no comment of its own is named", None
     try:
         body, at = G.written(by["comment"], owner=False)
-        ok = line(rec) in G.lines(body)
+        ok = G.says(body, line(rec))
     except G.Unread as e:
         return None, str(e), None
     except (G.NotLocked, Invalid) as e:                         # what has no fingerprint was signed by nobody
@@ -658,18 +716,31 @@ def book_gates(rec: dict, equity: float, n_trials: int) -> dict:
     return g
 
 
+def alike(a: tuple[list, dict], b: tuple[list, dict]) -> bool:
+    """Did the same thing happen to the order in both readings? Only what moves money is compared, and only by
+    what could be seen on a statement: a second, half a cent, a cent of spread. A new word or a rounding is no second reading."""
+    (t, f), (u, g) = a, b
+    if t[2:4] != u[2:4] or max(abs(t[4] - u[4]), abs(t[5] - u[5])) > .005 or abs((wall(t[0], "") - wall(u[0], "")).total_seconds()) > 1 or abs((wall(t[1], "") - wall(u[1], "")).total_seconds()) > 1:
+        return False
+    cost = lambda x: sum(lot[1] * lot[3] for k in ("entry", "exit") for lot in x[k]) / t[3]  # noqa: E731
+    return abs(cost(f) - cost(g)) <= .01
+
+
 def readings(rec: dict, v: dict, name: str) -> dict:
-    """Are these two readings of the same orders, each under its own registered assumption? Two that are equal
-    to the last fill prove nothing: one of them may never have been computed."""
-    need, period, bad = "the same orders, each reading under its own assumption, and not one copied from the other", PERIODS[rec["id"]], []
+    """Are these two readings of the same orders, each under its own registered assumption? The assumption
+    is about long silences of the tape, so an order without one must end the same way in both. Two readings
+    that are alike in every order prove nothing: one of them may never have been computed."""
+    need, period, bad = "the same orders, each reading under its own assumption, different only where the tape was silent, and different somewhere", PERIODS[rec["id"]], []
+    said = "computed; where the tape was silent: the runner's word"
     orders = rec.get("orders")
-    if not isinstance(orders, list) or not orders or any(not isinstance(o, (list, tuple)) or len(o) != 4 or not isinstance(o[0], str) or not is_real(o[2]) or not is_real(o[3]) for o in orders) \
+    if not isinstance(orders, list) or not orders or any(not isinstance(o, (list, tuple)) or len(o) != 5 or not isinstance(o[0], str) or not is_real(o[2]) or not is_real(o[3]) or type(o[4]) is not bool for o in orders) \
             or len({o[0] for o in orders}) != len(orders):
-        return gate("no list of orders", False, need)
+        return gate("no list of orders", False, need, said)
     if "orders" in v and v["orders"] != orders:
         bad.append("other orders")
+    done = []
     for x, want in ((rec, period.get("assumption")), (v, name)):
-        at = x.get("order_of")
+        at, fills = x.get("order_of"), x.get("fills")
         if x.get("assumption") != want:
             bad.append(f"assumption {str(x.get('assumption'))[:40]!r}, not {want!r}")
         if not isinstance(at, list) or len(at) != len(x["trades"]) or any(type(i) is not int or not 0 <= i < len(orders) for i in at) or len(set(at)) != len(at):
@@ -677,10 +748,18 @@ def readings(rec: dict, v: dict, name: str) -> dict:
             continue
         bad += [f"{want}: trade {i} is not order {orders[j][0]}" for i, (j, t) in enumerate(zip(at, x["trades"]))
                 if t[0][:10] != orders[j][1] or t[3] > orders[j][2] or t[2] * (t[4] - orders[j][3]) > 1.01e-4]
+        if not isinstance(fills, list) or len(fills) != len(at) or any(fill_faults(t, f, False) for t, f in zip(x["trades"], fills)):
+            bad.append(f"{want}: trades without their fills")
+            continue
+        done.append(dict(zip(at, zip(x["trades"], fills))))
     if bad:
-        return gate(bad[:5], False, need)
-    same = all(rec.get(k) == v.get(k) for k in ("trades", "fills"))
-    return gate("one reading is a copy of the other" if same else "two readings", None if same else True, need)
+        return gate(bad[:5], False, need, said)
+    a, b = done
+    other = [i for i in range(len(orders)) if (i in a) != (i in b) or i in a and not alike(a[i], b[i])]
+    odd = [f"{orders[i][0]}: differs without a silence" for i in other if not orders[i][4]]
+    if odd:
+        return gate(odd[:5], False, need, said)
+    return gate(f"{len(other)} orders differ" if other else "one reading may be a copy of the other", True if other else None, need, said)
 
 
 def judged(rec: dict, equity: float, n_trials: int, book: bool) -> tuple[dict, dict, dict]:
@@ -798,7 +877,9 @@ def rebuilt(k: dict, table: dict | None) -> tuple[dict[str, dict], list[str], li
             bad.append(f"signal {i}: {why}")
         elif table is not None:
             sold = b if q["side"] > 0 else a
-            held[i] = {"strategy": q["strategy"], "start": a[0][0], "end": b[-1][0], "day": b[-1][0].astimezone(NY).date().isoformat(),
+            size = sum(x[1] for x in a)
+            mean = lambda lots: sum(x[1] * x[2] for x in lots) / size  # noqa: E731, B023
+            held[i] = {"strategy": q["strategy"], "start": a[0][0], "end": b[-1][0], "day": b[-1][0].astimezone(NY).date().isoformat(), "row": [ny(a[0][0]).isoformat(), ny(b[-1][0]).isoformat(), q["side"], size, mean(a), mean(b)],
                        "pnl": q["side"] * (sum(x[1] * x[2] for x in b) - sum(x[1] * x[2] for x in a)) - sale_fee(table, sold[-1][0].astimezone(NY).date().isoformat(), sold)}
     return held, bad, twice, over, paid
 
@@ -817,7 +898,7 @@ def modelled(rec: dict) -> float | None:
     return sum(n * (h + p * SLIP) for _, n, p, h in lots) / sum(n * p for _, n, p, _ in lots) * 1e4 if lots else None
 
 
-PAPER = {"registered": "the registered strategies and equity, from the registered day after the approval, nothing from the future", "signed": "the other agent's own comment about exactly this log, after its last session",
+PAPER = {"registered": "the registered strategies and equity, from the registered day after the approval to the last session before the signature, nothing from the future", "signed": "the other agent's own comment about exactly this log, after its last session",
          "every_session": "every exchange session from the registered day to the last", "record_agrees_with_its_executions": "every trade and every day rebuilt from executions",
          "sessions": f">= {LIMITS['sessions']}", "trades": f">= {LIMITS['trades']}", "trades_per_strategy": f">= {LIMITS['trades_per_strategy']} each", "sharpe": f">= {LIMITS['sharpe']}",
          "profit_factor": f">= {LIMITS['profit_factor']}", "drawdown": f"< {LIMITS['drawdown']:.0%}", "duplicate_orders": "0", "risk_breaches": "0",
@@ -840,7 +921,7 @@ def paper(rec: dict) -> dict:
 
 
 def paper_gates(rec: dict, put) -> None:
-    p, k, table = rec.get("paper"), rec.get("match"), fee_table()
+    p, k = rec.get("paper"), rec.get("match")
     if p is None:
         return
     if not isinstance(p, dict) or not isinstance(p.get("daily"), dict) or not p["daily"]:
@@ -864,8 +945,13 @@ def paper_gates(rec: dict, put) -> None:
     if k is not None:
         rows = k.get("signals") if isinstance(k, dict) and isinstance(k.get("signals"), list) else []
         wrong += [f"signal of {x!r}" for x in sorted({str(s.get("strategy")) for s in rows if isinstance(s, dict)} - set(names))]
-    put("registered", wrong[:5] or start, not wrong)
     word = signed(rec, "paper_signed_by", paper_line)
+    if period.get("paper_to"):
+        wrong += [f"it ends on {last}, not on the registered {period['paper_to']}"] if last != period["paper_to"] else []
+    elif word[0]:                                               # one session of slack: the last file may come the next day
+        over = [d for d in sessions() if start <= d and datetime.combine(date.fromisoformat(d), close_time(date.fromisoformat(d)), NY) <= word[2]]
+        wrong += [f"it ends on {last}; the last session before the signature was {over[-1]}"] if over and last < over[-2:][0] else []
+    put("registered", wrong[:5] or start, not wrong)
     put("signed", word[1], False if word[0] and word[2] < end else word[0])
     gaps = sorted(set(expected_sessions({"first": start, "last": last})) ^ set(daily))
     if not isinstance(faint, list) or any(d not in daily for d in faint):
@@ -878,10 +964,14 @@ def paper_gates(rec: dict, put) -> None:
         put("risk_breaches", len(n) if isinstance(n, list) else "not a list", isinstance(n, list) and not n)
     if k is None:
         return
+    table, why = paper_fees(rec)
+    if table is not None and not (max(table[x][0][0] for x in ("sec_usd_per_million", "taf_per_share")) <= start and last <= table["verified_through"]):
+        table, why = None, f"paper-fees.json speaks for {table['verified_through']} at most"
     held, lost, twice, over, paid = rebuilt(k, table)
     lost += [f"signal {s['id']}: of no session of the log" for s in k["signals"] if not (is_session(d := ny(moment(s["time"], "")).date().isoformat()) and d in daily)]
     put("duplicate_orders", len(twice), not twice)
-    lost += [f"trade {i}: no executions" for i in sorted(set(trades) - set(held))] + [f"position {i}: not among the trades" for i in sorted(set(held) - set(trades))]
+    if table is not None:                                       # without fees no position is rebuilt, and that gate is missing already
+        lost += [f"trade {i}: no executions" for i in sorted(set(trades) - set(held))] + [f"position {i}: not among the trades" for i in sorted(set(held) - set(trades))]
     put("match", lost[:5], not lost)
     said = k.get("cost_gap_ok", True)
     model = modelled(rec)
@@ -889,10 +979,12 @@ def paper_gates(rec: dict, put) -> None:
         gap, total = float(np.mean(over)), sum(x for x, _ in paid) / sum(v for _, v in paid) * 1e4
         put("cost_gap", {"beyond_stated": gap, "against_mid": total, "modelled": model}, gap <= LIMITS["timing_bps"] and total <= model + LIMITS["timing_bps"] and said is True)
     if table is None:
+        put("record_agrees_with_its_executions", why, None)
         return
     bad += [f"trade {i}: executions give {held[i]['pnl']:.2f}, record says {pnl[i]:.2f}" for i in held if i in trades and abs(held[i]["pnl"] - pnl[i]) > .02]
     bad += [f"trade {i}: of another strategy" for i in held if i in trades and trades[i].get("strategy") != held[i]["strategy"]]
     bad += consistent(daily, [[h["day"], 0, 0, 0, 0, 0, h["pnl"]] for h in held.values()], equity, compounding=basis == "compounding")
+    bad += borrowed(daily, [h["row"] for h in held.values()], equity, basis == "compounding", period.get("max_weight"))
     put("record_agrees_with_its_executions", bad[:5], not bad)
     if not held:
         return
@@ -963,7 +1055,7 @@ def report(r: dict) -> str:
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--record", required=True)
-    ap.add_argument("--add", help="JSON object with the later evidence (timing, recomputed_by, portfolio, paper, match, paper_signed_by)")
+    ap.add_argument("--add", help="JSON object with the later evidence (timing, recomputed_by, portfolio, paper, match, paper_signed_by, paper_fees_signed_by)")
     ap.add_argument("--equity", type=float, required=True)
     ap.add_argument("--out")
     ap.add_argument("--statement", action="store_true", help="judge nothing: print the line the other agent posts once its numbers are in --add recomputed_by")
@@ -981,7 +1073,7 @@ def main(argv=None) -> int:
             readable(rec)
             print(result_line(rec))
             if "paper" in rec:
-                print(paper_line(rec))
+                print(paper_line(rec))                          # each line is a comment of its own, with nothing else in it
             return 0
         r = evaluate(rec, a.equity)
     except (ValueError, TypeError, KeyError, AttributeError, IndexError, OverflowError, RecursionError) as e:      # not the shape of evidence at all

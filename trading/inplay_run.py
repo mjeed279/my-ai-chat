@@ -52,7 +52,7 @@ FROZEN = ("trading/inplay.py", "trading/inplay_data.py", "trading/inplay_run.py"
           "trading/prereg/unnamed.json", "trading/prereg/halts.json", "trading/halts.py", "trading/gate.py", "trading/evidence.py", "trading/confirm.py", "trading/metrics.py", "trading/research.py",
           "trading/sizing.py", "trading/prereg/nyse-2016-2026.json", "trading/__init__.py", "trading/strategies/__init__.py", "trading/strategies/noise.py", "trading/backtest.py", "trading/costs.py", "trading/data.py",
           "trading/fills.py", "trading/models.py", "trading/paper.py", "trading/risk.py", "trading/strategy.py", "trading/prereg/stocks-in-play.env.json", ".github/workflows/batch2.yml",
-          "trading/atomic.py", "trading/exposure.py", "trading/hours.py", "trading/live_guard.py", "trading/public.py", "trading/pulse.py", "trading/run_journal.py", "trading/sealed.py", "trading/trials.json")
+          "trading/atomic.py", "trading/exposure.py", "trading/hours.py", "trading/live_guard.py", "trading/public.py", "trading/pulse.py", "trading/run_journal.py", "trading/sealed.py", "trading/trials.json", "trading/prereg/nyse-2027-2028.json")
 EQUITY = 100_000.0
 SENT_B = I.WINDOW + 5.0            # IEX bars of 21 stocks had arrived 3.0 s after the window on 2026-12-22
 BAR_B = 3.0
@@ -61,7 +61,8 @@ JUDGE = ("2024-01-02", "2026-12-21")
 MIN_DELAY_SESSIONS = 5
 ATR_RANGES = 14                    # a true range needs the close before it: 14 of them need 15 daily bars
 BACK = ATR_RANGES + 1
-MAX_JUMP = 3.0                     # overnight, after known splits: beyond it nobody can tell a split from a price
+MAX_JUMP = 2.7                     # overnight, after known splits: beyond it nobody can tell a split from a price
+SPLITS, NEAR = (.5, 2.0), .1       # nor within a tenth of these, the most common splits
 TESTS = 16                         # what this study adds to trading/trials.json, whatever its result
 MAX_UNKNOWN = 0.02                 # of a session's eligible stocks (missing_data_policy of the registration)
 WORKERS = 8
@@ -340,15 +341,17 @@ def both(o: I.Order, k: I.Tape, fee, close: float, nxt=None, halts=(), next_clos
     return tuple(I.simulate(o, k, fee, halts, close=close, next_day=nxt, infer=halt, next_close=next_close) for halt in (True, False))
 
 
-def play(src: Source, day: str, os_: list[I.Order], fee) -> list[tuple[I.Result, I.Result, str]]:
-    """The two results of each order, and the session after it."""
+def play(src: Source, day: str, os_: list[I.Order], fee) -> list[tuple[I.Result, I.Result, str, bool]]:
+    """The two results of each order, the session after it, and whether the tapes it was simulated on hold a
+    long silence: only then can the two results differ."""
     permitted()
     after = next((d for d in src.days if d > day), "")
 
     def one(o):
         k, close = src.tape(day, o.symbol, 0, src.close[day]), src.close[day]
+        silent = bool(I.infer_halts(k.t, end=close))
         try:
-            return *both(o, k, fee, close, halts=official(day, o.symbol)), after
+            return *both(o, k, fee, close, halts=official(day, o.symbol)), after, silent
         except I.MissingData as e:
             if "next session is unknown" not in str(e):
                 raise
@@ -356,10 +359,10 @@ def play(src: Source, day: str, os_: list[I.Order], fee) -> list[tuple[I.Result,
         if nxt is None:
             raise I.MissingData(f"{day} {o.symbol}: held overnight and no trade the next session: decide by hand whether it was worthless, and register it")
         jump = float(nxt[0].p[0] / k.p[-1])
-        if not 1 / MAX_JUMP < jump < MAX_JUMP:                   # a split the source did not report would be a profit out of nothing
+        if not 1 / MAX_JUMP < jump < MAX_JUMP or any(abs(jump / x - 1) <= NEAR for x in SPLITS):                   # a split the source did not report would be a profit out of nothing
             raise I.MissingData(f"{day} {o.symbol}: held overnight and the next price is {jump:.2f} times the last: decide by hand whether it was a split, and register it")
         tape, then, name = nxt                                  # its own session: name, halts and closing time of that day
-        return *both(o, k, fee, close, tradable(tape, official(then, name)), official(day, o.symbol), src.close[then]), then
+        return *both(o, k, fee, close, tradable(tape, official(then, name)), official(day, o.symbol), src.close[then]), then, silent or bool(I.infer_halts(tape.t, end=src.close[then]))
     return src.fan(os_, one)
 
 
@@ -370,9 +373,9 @@ def outcome(r: I.Result) -> dict:
             "unprotected": r.unprotected, "reason": r.reason, "carried": r.carried, "entry": f(r.entry), "exit": f(r.exit)}
 
 
-def row(day: str, o: I.Order, r: tuple[I.Result, I.Result, str]) -> dict:
+def row(day: str, o: I.Order, r: tuple[I.Result, I.Result, str, bool]) -> dict:
     """``quiet``: the same order when a silence is not a halt. ``after``: the next session."""
-    return {"day": day, "after": r[2], "symbol": o.symbol, "sent": o.sent, "trigger": o.trigger, "limit": o.limit, "atr": round(o.atr, 6), "ordered": o.qty, "x": [None if math.isnan(v) else v for v in o.x],
+    return {"day": day, "after": r[2], "silence": r[3], "symbol": o.symbol, "sent": o.sent, "trigger": o.trigger, "limit": o.limit, "atr": round(o.atr, 6), "ordered": o.qty, "x": [None if math.isnan(v) else v for v in o.x],
             **outcome(r[0]), "quiet": outcome(r[1])}
 
 
@@ -425,6 +428,8 @@ def whole_row(r: dict) -> bool:
         if x["qty"] and not (all(is_real(x[k]) for k in ("pnl", "stress", "bps", "planned_risk", "unprotected", "carried", "entry_from", "exit_from")) and x["planned_risk"] > 0 and x["reason"]
                              and all(sum(f[1] for f in x[k]) == x["qty"] and all(len(f) == 4 and all(map(is_real, f)) for f in x[k]) for k in ("entry", "exit"))):
             return False
+    if type(r["silence"]) is not bool or not r["silence"] and any(r[k] != v for k, v in r["quiet"].items()):
+        return False                                            # nothing to read in two ways, and yet two results
     return len(r["x"]) == len(I.FEATURES) and all(v is None or is_real(v) for v in r["x"])
 
 
@@ -541,7 +546,7 @@ def judge(data: dict, calendar: list[str], sources: dict[str, str] | None = None
                "fills": [{k: r[k] for k in ("entry", "exit", "entry_from", "exit_from")} for r in te],
                "stressed_costs_x2": {"mean_daily_bps": float(doubled.mean() * 1e4)}}
         if name is None:
-            records[v] = {**rec, "orders": [[f"{r['day']} {r['symbol']}", r["day"], r["ordered"], r["limit"]] for r in sent[v]]}
+            records[v] = {**rec, "orders": [[f"{r['day']} {r['symbol']}", r["day"], r["ordered"], r["limit"], r["silence"]] for r in sent[v]]}
         else:
             records[v]["variants"] = {name: rec}
     return {"tests": I.holm(p), "info": info, "records": records, "sources": sources}

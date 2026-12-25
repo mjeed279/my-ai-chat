@@ -6,6 +6,7 @@ import json
 import math
 import os
 import random
+import subprocess
 import tempfile
 import unittest
 from datetime import date, datetime, time, timedelta
@@ -342,6 +343,37 @@ class Fetch(unittest.TestCase):
         self.assertEqual(os.listdir(self.dir.name), [])
         self.assertEqual(self.go(holes, "--allow-gaps"), 0)
         self.assertEqual(data.record(self.path)["gaps"]["missing"], ["2026-01-07"])
+
+    def test_exactly_the_known_gaps_may_be_missing(self):
+        holes = [b for b in self.week if b.ts.day != 7]
+        self.assertEqual(self.go(holes, "--known-gaps", "2026-01-07", feed="iex"), 0)
+        r = data.record(self.path)
+        self.assertEqual((r["known_gaps"], r["gaps"]["missing"]), (["2026-01-07"], ["2026-01-07"]))
+        before = data.fingerprint(self.path)
+        for bs, days in ((self.week, "2026-01-07"),                                       # it is there after all
+                         (holes, "2026-01-07,2026-01-08"), (holes, "2026-01-07,2025-03-10"),  # one is there; one is outside the period
+                         ([b for b in holes if b.ts.day != 8], "2026-01-07"), (holes, "2026-01-08")):   # another one is missing
+            self.assertEqual(self.go(bs, "--known-gaps", days, feed="iex"), 1, days)
+        self.assertEqual(data.fingerprint(self.path), before)
+        for bad in (["--known-gaps", "soon"], ["--known-gaps", "2026-01-07", "--allow-gaps"]):
+            with self.assertRaises(SystemExit):
+                self.go(holes, *bad)
+
+    def test_the_workflows_name_the_gap_of_iex_and_nothing_else(self):
+        """Their own shell lines, run with a stand-in for python."""
+        root = os.path.dirname(os.path.dirname(os.path.abspath(data.__file__)))
+        for name in ("trading-research", "strategy-eval", "research-study"):
+            with open(os.path.join(root, ".github", "workflows", name + ".yml"), encoding="utf-8") as f:
+                text = f.read()
+            self.assertNotIn("--allow-gaps", text)
+            lines = [x.strip() for x in text.splitlines()]
+            for i, x in enumerate(lines):
+                if "-m trading.fetch" not in x:
+                    continue
+                for feed, start, want in (("iex", "2024-01-01", True), ("iex", "2025-03-10", True), ("iex", "2025-03-11", False), ("sip", "2024-01-01", "--feed iex" in x)):
+                    said = subprocess.run(["bash", "-euc", 'python() { echo "$@"; }; ' + lines[i - 1] + "\n" + x], capture_output=True, text=True, check=True,
+                                          env={**os.environ, "FEED": feed, "START": start, "SYMBOLS": "SPY"}).stdout
+                    self.assertEqual("--known-gaps 2025-03-10" in said, want, (name, feed, start))
 
     def test_missing_minutes_are_reported_and_half_a_session_is_refused(self):
         self.assertEqual(self.go([b for b in self.week if not (b.ts.day == 7 and b.ts.hour == 12)]), 0)

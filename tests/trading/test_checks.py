@@ -120,6 +120,15 @@ class Mutation(unittest.TestCase):
             self.assertEqual(loader.errors, [])
 
 
+class Queue(unittest.TestCase):
+    def test_no_waiting_run_of_the_bot_is_thrown_out(self):
+        """60: GitHub kept one waiting run per group and cancelled it for the next. Tried on 2026-12-25: three waited together."""
+        for name in ("paper-trading", "paper-closer"):
+            block = read(".github", "workflows", name + ".yml").split("\nconcurrency:\n")[1].split("\njobs:")[0]
+            self.assertRegex(block, r"(?m)^  queue: max\b")
+            self.assertRegex(block, r"(?m)^  cancel-in-progress: false$")
+
+
 class Locks(unittest.TestCase):
     """279: only the direct packages were pinned, and without hashes."""
 

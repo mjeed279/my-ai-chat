@@ -22,7 +22,7 @@ jobs:
         run: |
           pip install -q --require-hashes --only-binary :all: -r trading/requirements-ml.lock.txt
       - name: Unit tests (synthetic data only, no network; every skipped test must be on the list in ci.py)
-        run: python -m tests.trading.ci
+        run: python -m tests.trading.parts rest
       - name: Paper watchdog Worker (decision logic, no network)
         run: node --test tests/trading/watchdog.test.mjs
       - name: Forecast study tests (MLForecast and tsfresh; own environment, pandas < 3)
@@ -35,3 +35,82 @@ jobs:
         run: |
           python -m trading.research --synthetic 200 --out noise.json
           python -c "import json,sys; v=json.load(open('noise.json'))['SPY']['verdict']; print(v); sys.exit(v=='candidate_for_paper_trading')"
+  storm:
+    # Every stress session that was once over the limit (tests/trading/check_storm_seeds.py), in parts because it takes long.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ['0/6', '1/6', '2/6', '3/6', '4/6', '5/6']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m tests.trading.check_storm_seeds --part ${{ matrix.part }}
+  slow:
+    # The rest of the same tests: every request of runner and closer fails or kills once.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m tests.trading.parts ${{ matrix.part }}
+  all-storms:
+    # All 2020 sessions on exactly the commit that was pushed (a pull request would test a merge that nobody has).
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ['0/10', '1/10', '2/10', '3/10', '4/10', '5/10', '6/10', '7/10', '8/10', '9/10']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: mkdir out && python -m tests.trading.storm_full --part ${{ matrix.part }} --out out
+      - run: echo "NAME=$(echo '${{ matrix.part }}' | tr / -)" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: storm-part-${{ env.NAME }}
+          path: out
+          retention-days: 90
+  storms-together:
+    needs: all-storms
+    if: github.event_name != 'pull_request' && !cancelled()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: storm-part-*
+          path: parts
+      - run: |
+          set -o pipefail
+          echo "commit $(git rev-parse HEAD)"
+          python -m tests.trading.storm_full --sum parts | tee sum.txt
+      - name: Summary, also of a run that failed
+        if: always()
+        run: head -c 200000 sum.txt >> "$GITHUB_STEP_SUMMARY"

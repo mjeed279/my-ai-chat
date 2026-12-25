@@ -71,6 +71,37 @@ class Storm(unittest.TestCase):
             with self.subTest(exit=seed):
                 self.assertEqual((self.longest(seed, "exit", near=True), self.longest(seed, "other", near=True)), (0.0, 0.0))
 
+    def test_a_broker_that_answers_wrongly_all_the_time(self):
+        """Seed 11, 40 % of all answers useless: 12 to 15 s until 2026-12-25, because such an answer was neither asked for
+        again nor counted against an entry. Every setting that trades stays under five seconds."""
+        for kw in ({"mode": "stop", "hard": True}, {"mode": "stop", "near": True}, {"mode": "stop"}, {"mode": "cancel"}, {"mode": "cancel", "bold": True}):
+            with self.subTest(**kw):
+                out, _, b, status = flaws(11, closer=True, **kw)
+                self.assertEqual((out, status), ([], "ok"))
+                self.assertGreater(b.facts["entries"], 0)
+                self.assertLess(max(b.facts[k] for k in ("entry", "exit", "other")), 5)
+
+    def test_the_runner_dies_between_the_cancel_and_the_sale(self):
+        """Seed 266, a slow broker: 6.9 s, because the closer began to count when it looked. The broker knows when the stop went."""
+        out, runs, b, status = flaws(266, closer=True, mode="cancel", speed=1, bold=True)
+        self.assertEqual((out, status), ([], "ok"))
+        self.assertIn("exit_finished_by_closer", [e["kind"] for e in runs[-1].events])
+        self.assertLess(b.facts["exit"], 5)
+
+    def test_the_runner_dies_beside_a_nearly_perfect_broker(self):
+        """Seeds never used before 2026-12-25: with the closer of #148 the entry was bare for 55.4 and 54.0 s."""
+        for seed in (340, 581):
+            with self.subTest(seed=seed):
+                out, _, b, _ = flaws(seed, closer=True, mode="cancel")
+                self.assertEqual(out, [])
+                self.assertGreater(b.facts["entries"], 0)
+                self.assertLess(b.facts["entry"], 5)
+
+    def test_a_broker_that_loses_too_many_answers_gets_no_entry(self):
+        """Seed 509, 15 % of all requests fail: 9.6 s. Prevented, not repaired: entered by force it is still 6.7 s."""
+        out, _, b, status = flaws(509, closer=True, mode="cancel")
+        self.assertEqual((out, b.facts["entries"], status), ([], 0, "ok"))
+
     def test_a_failed_look_after_an_entry_is_repeated_in_seconds(self):
         looks, sent = [], []
 

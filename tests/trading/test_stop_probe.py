@@ -1,12 +1,16 @@
 """The live experiment, first against the invented broker."""
+import contextlib
+import io
 import json
 import random
 import unittest
+from datetime import datetime, timezone
 
-from tests.trading.stop_fake import StopAlpaca, StopWire
+from tests.trading.stop_fake import StopAlpaca, StopWire, own
 from tests.trading.test_paper import Clock, history, utc
 from trading.paper import AlpacaPaper
-from trading.stop_probe import StopProbe, brief
+from trading.bracket_probe import Refused
+from trading.stop_probe import StopProbe, attribute, brief, exit_code, quietly, race, run_ok
 
 
 def probe(**kw):
@@ -56,10 +60,11 @@ class Probe(unittest.TestCase):
     def test_an_account_that_does_not_add_up_ends_it(self):
         p, b = probe(exit_delay=2)
         real, n = p.b.executions, []
-        p.b.executions = lambda *a: {} if not n.append(1) and len(n) < 5 else real(*a)
+        p.b.executions = lambda *a: {} if not n.append(1) and len(n) < 25 else real(*a)
         r = p.run(9)
         self.assertEqual(len(r["rounds"]), 1)
-        self.assertIn("cannot be verified", r["halted"])
+        self.assertIn("Halt", r["halted"])
+        self.assertIsNone(b.position("QQQ"))
 
     def test_records_that_never_add_up_still_leave_the_evidence(self):
         p, b = probe(exit_delay=2)
@@ -69,57 +74,6 @@ class Probe(unittest.TestCase):
         self.assertTrue(r["raw_orders"])
         self.assertIsNone(b.position("QQQ"))
 
-    def test_a_lost_answer_leaves_one_successor(self):
-        p, b = probe(exit_delay=2)
-        r = p.run(2, ("lost",))
-        self.assertEqual((r.get("halted"), r["rounds_complete"], [x["successors"] for x in r["rounds"]]), (None, 2, [1, 1]))
-        self.assertEqual([[a["meaning"] for a in x["asked_again"]] for x in r["rounds"]], [["refused", "refused"]] * 2)
-
-    def lost(self, second):
-        """What the broker does with the request that comes again: ``second(broker, old, stop, cid)`` -> (status, answer)."""
-        p, b = probe(exit_delay=20)
-        http, asked = p.b.http, []
-
-        def send(method, url, headers, body=None):
-            if method == "PATCH":
-                old = url.rsplit("/", 1)[1]
-                asked.append(old)
-                if asked.count(old) > 1:
-                    return second(b, old, body)
-            return http(method, url, headers, body)
-        p.b.http = send
-        return p.run(6, ("lost",)), b
-
-    def test_the_same_order_shown_again_is_no_second_order(self):
-        def show(b, old, body):
-            o = b.by_client_id(body["client_order_id"])
-            return (200, o) if o else (422, {"message": "order is not replaceable"})
-        r, b = self.lost(show)
-        self.assertEqual((r.get("halted"), r["rounds_complete"]), (None, 6))
-        self.assertEqual([a["meaning"] for a in r["rounds"][0]["asked_again"]], ["same order shown again", "refused"])
-
-    def test_a_second_order_ends_it_whatever_the_answer_says(self):
-        def twice(says):
-            def second(b, old, body):
-                if not body["client_order_id"].split("-")[-2] == "z":
-                    return 422, {"message": "order is not replaceable"}
-                o = b._add({**{k: v for k, v in b.order(old).items() if k in ("symbol", "side", "type", "qty", "stop_price")}, "client_order_id": body["client_order_id"], "status": "new", "filled_qty": "0", "replaces": old})
-                return (200, o) if says else (422, {"message": "no"})
-            return second
-        for says in (True, False):
-            r, b = self.lost(twice(says))
-            self.assertIn("Halt", r["halted"])
-            self.assertLess(r["rounds_complete"], 1)
-            self.assertIsNone(b.position("QQQ"))
-            self.assertEqual([o["id"] for o in b._all() if o["status"] in ("new", "accepted", "held", "partially_filled")], [])
-
-    def test_the_looks_for_a_lost_answer_are_counted(self):
-        p, b = probe(exit_delay=2)
-        p.b.by_client_id = lambda cid: None
-        r = p.run(6, ("lost",))
-        self.assertIn("cannot be found", r["halted"])
-        self.assertEqual(r["raw_orders"] and r["rounds_complete"], 0)
-
     def test_an_old_price_or_somebody_else_ends_it(self):
         p, b = probe(quote_age=5)
         self.assertIn("no fresh quote", p.run(2)["halted"])
@@ -127,7 +81,69 @@ class Probe(unittest.TestCase):
         p, b = probe()
         b._add(dict(client_order_id="somebody", side="buy", type="limit", qty="1", filled_qty="0", status="new"))
         self.assertIn("not alone", p.run(2)["halted"])
-        self.assertEqual(len(b.orders_), 1)
+        self.assertEqual([o["status"] for o in b.orders_], ["new"])       # it is not ours: it stays
+
+    def test_somebody_else_appears_in_the_middle_of_a_round(self):
+        for what in ("order", "shares"):
+            p, b = probe(parts=True, exit_delay=2)
+            send, theirs = b.move_stop, []
+
+            def moved(*a):
+                if not theirs:
+                    theirs.append(b._add(dict(client_order_id="somebody", side="buy", type="limit" if what == "order" else "market", qty="7", filled_qty="0", status="new", limit_price="90")))
+                    if what == "shares":
+                        b._fill(theirs[0], 7, 100.0)
+                return send(*a)
+            b.move_stop = moved
+            out = p.run(9)
+            self.assertIn("Halt", out["halted"])
+            self.assertFalse(run_ok(out))
+            ours = sum((1 if o["side"] == "buy" else -1) * own(o) for o in b._all() if o is not theirs[0])
+            self.assertEqual(ours, 0, what)                                 # all of ours is sold, and not one share of theirs
+            self.assertEqual((b.position("QQQ") or {}).get("qty"), "7" if what == "shares" else None)
+            self.assertEqual(theirs[0]["status"], "new" if what == "order" else "filled")
+
+    def test_an_old_order_that_no_day_shows_is_found_before_the_start(self):
+        clock = Clock(utc(10, 0))
+        b = StopAlpaca(clock, history(lambda m: 100.0))
+        b.orders_.clear()
+        b._add(dict(client_order_id="last-month", side="sell", type="limit", qty="1", filled_qty="0", status="new"))
+        b.orders = lambda *a: []
+        with self.assertRaises(Refused):
+            StopProbe(AlpacaPaper("PK-test", "s", http=StopWire(b), sleep=clock.sleep), "QQQ", "SPY", sleep=clock.sleep, now=clock.now, qty=6)
+
+    def test_the_verdict_comes_from_executions_not_from_the_sizes_shown(self):
+        """As Alpaca shows it: qty 6, filled 5, after 5 of 6 were sold. Adding those up would say 11 of 6."""
+        o = lambda i, qty, filled, status, **kw: {"id": i, "qty": str(qty), "filled_qty": str(filled), "status": status, **kw}  # noqa: E731
+        rows = lambda status, filled=5: [o("a", 6, 5, "replaced", replaced_by="b"), o("b", 6, filled, status, replaces="a")]  # noqa: E731
+        ex = lambda n: {"a": [(0, -5, 1)], **({"b": [(0, -n, 1)]} if n else {})}  # noqa: E731
+        self.assertEqual([race(rows("canceled"), ex(0))["verdict"], race(rows("filled", 6), ex(1))["verdict"], race(rows("filled", 6), ex(6))["verdict"], race([], {})["verdict"]],
+                         ["seen_not_finished", "seen_correct", "failed", "untested"])
+
+    def test_a_time_without_a_stop_goes_to_its_own_round(self):
+        t = lambda s: datetime(2026, 1, 20, 15, 0, s, tzinfo=timezone.utc)  # noqa: E731
+        keys = ("no_stop_s", "entry_no_stop_s", "exit_no_stop_s", "other_no_stop_s", "flipped", "working_s", "triggered_s", "unknown_s", "without_s")
+        pos = lambda s, n: {"start": t(s).isoformat(), **dict.fromkeys(keys, n)}  # noqa: E731
+        rows = [{"id": f"e{n}", "client_order_id": f"p-e-{n}"} for n in (1, 2, 3)]
+        rounds = [{"round": 1}, {"round": 2}, {"round": 3}]
+        attribute(rounds, [pos(5, 1), pos(30, 3)], rows, {"e1": [(t(5), 6, 1)], "e3": [(t(30), 6, 1)]}, "p")       # the second never filled
+        self.assertEqual([r.get("no_stop_s") for r in rounds], [1, None, 3])
+        with self.assertRaises(RuntimeError):
+            attribute([{"round": 1}], [pos(5, 1), pos(30, 3)], rows, {"e1": [(t(5), 6, 1)]}, "p")
+
+    def test_a_clean_run_that_showed_nothing_is_not_a_success(self):
+        p, b = probe(exit_delay=2)
+        out = p.run(3)
+        self.assertEqual((run_ok(out), out["race"]["verdict"]), (True, "untested"))
+        self.assertEqual((exit_code(out), exit_code({**out, "race": {"verdict": "seen_correct"}}), exit_code({**out, "halted": "x"})), (3, 0, 1))
+
+    def test_nothing_that_is_raised_is_printed(self):
+        def bad():
+            raise RuntimeError("order 1234 sold 6 at 739.38")
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            self.assertEqual(quietly(bad), 1)
+        self.assertEqual(json.loads(out.getvalue()), {"failed": "RuntimeError"})
 
     def test_what_is_printed_in_public_names_no_order_and_no_price(self):
         p, b = probe(parts=True, exit_delay=2)

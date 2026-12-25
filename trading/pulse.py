@@ -5,7 +5,7 @@ that. So the runner and the closer write one commit status every three minutes, 
 run: free to read, and the watchdog (cloudflare/paper-watchdog/worker.mjs) needs no broker key.
 
     context      pulse/<workflow file without .yml>/<run id>
-    description  <alive|stuck> <UTC time at which the loop last turned>
+    description  <alive|stuck|blind> <UTC time at which the loop last turned>
 
 Nothing else: the repository is public. The thread that sends proves only that the process lives,
 so it reports what the loop shows: ``stuck`` when the loop has not turned for ``STUCK`` seconds.
@@ -50,7 +50,7 @@ def _post(url: str, headers: dict, body: bytes) -> int:
 
 
 class Pulse:
-    def __init__(self, workflow: str, env=None, post=_post, clock=_time.time, sleep_fn=_time.sleep):
+    def __init__(self, workflow: str, env=None, post=_post, clock=_time.time, sleep_fn=_time.sleep, every: float | None = None):
         env = os.environ if env is None else env
         self.post, self.clock, self.sleep_fn = post, clock, sleep_fn
         repo, sha, run, self.token = (env.get(k) or "" for k in ("GITHUB_REPOSITORY", "GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_TOKEN"))
@@ -59,7 +59,14 @@ class Pulse:
         self.context = f"pulse/{workflow}/{run}"
         self.turned = clock()
         self.failing = False
-        self._end = threading.Event()
+        self.every, self.sees = every, True
+        self._end, self._now = threading.Event(), threading.Event()
+
+    def fit(self, sees: bool) -> None:
+        """Whether the process can do its work (the closer: can it read the broker?). A change is sent at once."""
+        if sees != self.sees:
+            self.sees = sees
+            self._now.set()
 
     def touch(self) -> None:
         self.turned = self.clock()
@@ -76,7 +83,7 @@ class Pulse:
 
     def status(self) -> dict:
         turned = self.turned
-        word = "stuck" if self.clock() - turned > STUCK else "alive"
+        word = "stuck" if self.clock() - turned > STUCK else "alive" if self.sees else "blind"
         # Always "success": the state would colour the commit on main, and it says nothing about the code.
         return {"state": "success", "context": self.context,
                 "description": f"{word} {datetime.fromtimestamp(turned, timezone.utc):%Y-%m-%dT%H:%M:%SZ}"}
@@ -101,8 +108,9 @@ class Pulse:
 
     def _loop(self) -> None:
         while not self._end.is_set():
+            self._now.clear()
             self.beat()
-            self._end.wait(EVERY)
+            self._now.wait(self.every or EVERY)
 
     def start(self) -> "Pulse":
         if self.url:
@@ -115,3 +123,4 @@ class Pulse:
     def stop(self) -> None:
         """Returns at once: a request on its way ends with the process."""
         self._end.set()
+        self._now.set()

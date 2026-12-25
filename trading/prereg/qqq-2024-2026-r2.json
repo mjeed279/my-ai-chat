@@ -1,0 +1,97 @@
+{
+ "id": "qqq-2024-2026-r2",
+ "hypothesis": "The same fixed rules on the years after 2023, computed with the repaired engine.",
+ "strategy": {
+  "name": "noise_momentum",
+  "allow_short": true,
+  "lookback": 14,
+  "every": 30,
+  "min_history": 10,
+  "last_check": "15:30"
+ },
+ "data": {
+  "symbol": "QQQ",
+  "feed": "sip",
+  "timeframe": "1Min",
+  "adjustment": "all",
+  "start": "2024-01-02",
+  "end": "2026-12-23",
+  "warmup_sessions": 20,
+  "session": "09:30 to the official close; bars after an early close are dropped",
+  "min_bar_share": 0.9,
+  "max_first_bar_delay_min": 5,
+  "calendar": "nyse-2016-2026.json"
+ },
+ "engine": {
+  "equity": 100000,
+  "risk_limits": "RiskLimits defaults with allow_short; the 5% drawdown halt is off in the main result and reported separately",
+  "timing": "a signal uses bars up to its own close and fills at the open of the next bar; cost inputs come from the last completed bar"
+ },
+ "costs": {
+  "half_spread": "max(NBBO model, half a cent per share)",
+  "min_half_spread_usd": 0.005,
+  "slippage_bps": 0.25,
+  "sec_fee_usd_per_million": [
+   [
+    "2023-02-27",
+    8.0
+   ],
+   [
+    "2024-05-22",
+    27.8
+   ],
+   [
+    "2025-05-14",
+    0.0
+   ],
+   [
+    "2026-04-04",
+    20.6
+   ]
+  ],
+  "taf_per_share": 0.000195,
+  "stress_multiplier": 2.0,
+  "borrow_annual_rates": [
+   0.0,
+   0.005,
+   0.03
+  ],
+  "borrow_note": "main result 0; sensitivity charges one full day (rate / 360) on every short trade",
+  "taf_max": 9.79
+ },
+ "test": {
+  "statistic": "mean daily return; a session without a trade is 0; a session with missing data is excluded and listed",
+  "bootstrap": "stationary block bootstrap",
+  "mean_block_days": 10,
+  "sensitivity_blocks": [
+   5,
+   20
+  ],
+  "draws": 10000,
+  "seed": 20261222,
+  "alpha_one_sided": 0.05,
+  "economic_minimum_sharpe": 0.5
+ },
+ "verdict": {
+  "proven_in_test": "one-sided p < 0.05 AND mean daily return still positive with spread and slippage doubled",
+  "not_viable": "the 95% one-sided upper bound of the annualised Sharpe is below 0.5",
+  "inconclusive": "anything else"
+ },
+ "reported_not_deciding": [
+  "each year",
+  "long and short separately",
+  "profit factor",
+  "without the best 1% and 5% of trades",
+  "signals delayed by 1 and 2 minutes",
+  "with the 5% drawdown halt",
+  "zero costs",
+  "borrow rates",
+  "blocks of 5 and 20 days",
+  "excluded sessions counted as zero",
+  "volatility around excluded sessions"
+ ],
+ "runs_allowed": 1,
+ "caveat": "This period was seen by earlier trials of this project (trials.json), so it is no untouched sample. It shows whether the result of 2016-2023 continued. TAF: the dearer rate of 2026 for all years.",
+ "kind": "recalculation",
+ "replaces": null
+}

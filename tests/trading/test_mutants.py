@@ -68,13 +68,13 @@ class Filter(unittest.TestCase):
 class Closer(unittest.TestCase):
     """The independent closer: the moment at which it acts, and what counts as watching."""
 
-    def reason(self, late, bare=None, alone=None, qty=5, leaving=False, fine=None, new=False, side=1, gone=None):
+    def reason(self, late, bare=None, alone=None, qty=5, leaving=False, fine=None, new=False, side=1, gone=None, orders=()):
         close, now = T + timedelta(hours=5), T
-        r = SimpleNamespace(now=lambda: now, covered=lambda b: bare is None, log=lambda *a, **k: None, cancelled_elsewhere=lambda b: gone and now - gone)
+        r = SimpleNamespace(now=lambda: now, covered=lambda b: bare is None, log=lambda *a, **k: None, cancelled_elsewhere=lambda b: gone and now - gone, prefix="t", orders_seen=list(orders))
         c = closer.Closer(r, lambda: alone is None)
         c.bare_since, c.alone_since = None if new else bare and now - bare, alone and now - alone
         c.fine_at = fine and now - fine
-        why = c.reason(SimpleNamespace(qty=qty, pending_exit=leaving, entry_side=side), now + late if late else close)
+        why = c.reason(SimpleNamespace(qty=qty, pending_exit=leaving, entry_side=side, key="k"), now + late if late else close)
         self.since = c.bare_since and now - c.bare_since
         return why
 
@@ -98,6 +98,11 @@ class Closer(unittest.TestCase):
         for gone, since in ((0, 0), (1.5, 1.5), (30, 2)):
             self.reason(None, bare=us, new=True, fine=us, gone=timedelta(seconds=gone))
             self.assertEqual(self.since, timedelta(seconds=since))
+        # An entry filled in part: its shares are bare since the broker's own time of that, and half a second for the rest to fill.
+        part = lambda ago, **k: {"client_order_id": "t-e-k", "status": "partially_filled", "updated_at": (T - timedelta(seconds=ago)).isoformat(), **k}  # noqa: E731
+        for order, gone, since in ((part(1.5), None, 1), (part(30), None, 2), (part(1.5), 1.2, 1.2), (part(1.5), .4, 1), (part(1.5, status="filled"), None, 0), (part(1.5, client_order_id="t-e-old"), None, 0), (part(1.5, updated_at=None), None, 0)):
+            self.reason(None, bare=us, new=True, fine=us, gone=gone and timedelta(seconds=gone), orders=[order])
+            self.assertEqual(self.since, timedelta(seconds=since), order)
         self.assertEqual((self.reason(None, alone=closer.ALONE), self.reason(None, alone=closer.ALONE - us)), ("alone", None))
         self.assertIsNone(self.reason(closer.LEAD, qty=0))
 
@@ -112,9 +117,9 @@ class Closer(unittest.TestCase):
             if isinstance(x, Exception):
                 raise x
             return x
-        r = SimpleNamespace(now=lambda: T, covered=lambda b: True, log=lambda kind, **k: said.append(kind), cancelled_elsewhere=lambda b: None)
+        r = SimpleNamespace(now=lambda: T, covered=lambda b: True, log=lambda kind, **k: said.append(kind), cancelled_elsewhere=lambda b: None, prefix="t", orders_seen=[])
         c = closer.Closer(r, alive)
-        n = [c.reason(SimpleNamespace(qty=5, pending_exit=False, entry_side=1), T + timedelta(hours=1)) or len(said) for _ in range(4)]
+        n = [c.reason(SimpleNamespace(qty=5, pending_exit=False, entry_side=1, key="k"), T + timedelta(hours=1)) or len(said) for _ in range(4)]
         self.assertEqual(n, [1, 1, 1, 2])
 
     def test_what_counts_as_watching(self):

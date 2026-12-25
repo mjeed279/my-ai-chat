@@ -41,6 +41,7 @@ from types import SimpleNamespace
 from . import public, pulse
 from .paper import EPS, FINAL, SETTLE_S, STOPPING, AlpacaPaper, Runner, _http, at_work, iex_quote, is_duplicate
 
+PART = timedelta(seconds=0.5)        # so long after a part has filled the rest mostly has too
 GRACE = timedelta(seconds=2)        # a living runner is mostly faster; when it is not, the broker takes only one of the two
 WAITS = timedelta(seconds=45)       # an exit of ours that works already is left alone for so long
 ALONE = timedelta(minutes=5)        # longer than the hand-over from one job to the next
@@ -133,6 +134,9 @@ class Closer:
         elif self.bare_since is None:                # looks that failed since the last good one count as well, up to ``GRACE``
             since = now if self.fine_at is None else min(now, self.fine_at + LOOK_S * timedelta(seconds=1))
             gone = self.r.cancelled_elsewhere(b)      # an exit was begun: the broker says since when the stop is gone
+            for o in self.r.orders_seen or []:        # an entry filled in part: the broker says since when its shares are bare
+                if b.key and str(o.get("client_order_id", "")) == f"{self.r.prefix}-e-{b.key}" and o.get("status") == "partially_filled" and o.get("updated_at"):
+                    gone = min(gone or now, datetime.fromisoformat(o["updated_at"].replace("Z", "+00:00")) + PART)
             self.bare_since = max(min(since, gone or now), now - GRACE)
         absent = False
         try:

@@ -120,6 +120,19 @@ class Dead(unittest.TestCase):
                         if lag <= LAG:
                             self.assertNotIn("closer_acting", kinds(x["cr"]))
 
+    def test_the_runner_dies_at_a_part_filled_entry_at_the_live_speed(self):
+        """Whenever the closer happens to look: counted from its first look, 3 of 150 deaths left more than five seconds (seeds
+        115, 118, 132; third review). It now counts from the moment that the broker names."""
+        worst = 0
+        for seed in (115, 118, 132, *range(30)):
+            rng = random.Random(seed)
+            off = [rng.uniform(0, 2.4)]
+            lag = lambda rng=rng: .0636 * rng.uniform(.4, 1.8)  # noqa: E731
+            x = both(lambda i, m, p, at: (boom(Killed), "after") if m == "POST" else None, lags=(lag, lambda off=off, lag=lag: off.pop() if off else lag()), path=hold, minutes=4, partial=20)
+            self.sound(x)
+            worst = max(worst, x["rep"]["positions"][0]["entry_no_stop_s"])
+        self.assertLess(worst, 4.2)
+
     def test_two_living_processes_and_requests_of_every_length(self):
         """Fixed times never let the closer read the book between two requests of the runner's repair. The seeds are
         those where two stops worked for the same shares (review of #149): forced where the broker takes both."""

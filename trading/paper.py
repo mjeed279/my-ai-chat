@@ -1767,6 +1767,10 @@ class Runner:
         if slow or not self.closer_ready():
             self.log("reject", reason="broker_slow" if slow else "closer_not_proven", signal=sig.reason, **({"note": slow} if slow else {}))
             return
+        late = self._local(self.now()) - closed_at      # the questions since the first look took time as well
+        if late > self.max_lateness:
+            self.log("reject", reason="stale_live", late_s=late.total_seconds(), signal=sig.reason)
+            return
         t0 = self.now()
         self.stop_hint, self.safe_at = sig.stop, t0
         cid = f"{self.prefix}-e-{bar.ts:%Y%m%d%H%M}{'L' if sig.side > 0 else 'S'}"

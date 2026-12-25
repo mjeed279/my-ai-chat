@@ -9,14 +9,17 @@ A session counts only when all of this is true:
   - every trade of the day has its own exposure record, and all are within the limit.
 Anything unknown does not count. Nothing here trades, blocks an entry or touches an order.
 
-The verdict and the raw logs are written to the branch ``paper-sessions``, one file a day, because
-GitHub deletes the logs after 90 days. An existing day is never replaced.
+The verdict is written to the branch ``paper-sessions``, one file a day, with the logs' kinds and times:
+GitHub deletes the logs after 90 days. The branch is public, so no amount, price or order id goes there
+(``public.py``). An existing day is never replaced.
 """
 
 from __future__ import annotations
 
 import argparse
+import ast
 import base64
+import hashlib
 import io
 import json
 import os
@@ -25,7 +28,7 @@ import urllib.request
 import zipfile
 from datetime import date, datetime, timedelta, timezone
 
-from . import closer, run_journal
+from . import closer, public, run_journal, sealed
 from .paper import NY, AlpacaPaper
 
 GAP = timedelta(seconds=60)
@@ -58,7 +61,7 @@ def exposure_gaps(day: str, every: list[dict], runner: list[dict]) -> list[str]:
             if e["status"] == "ok":
                 proven.add(e["start"])
                 continue
-        why.append(f"exposure {e.get('status')}: {e.get('no_stop_s', e.get('error'))}")
+        why.append(f"exposure breach: {e['no_stop_s']}" if e.get("status") == "breach" and "no_stop_s" in e else "exposure unknown")      # never its error text: it names orders
     ends = [e.get("trades_today") for e in runner if e.get("kind") == "session_end"]
     if not ends or any(type(n) is not int for n in ends):
         why.append("the number of trades is not known")
@@ -76,6 +79,12 @@ def judge(day: str, hours: tuple[datetime, datetime] | None, runs: list[dict]) -
         return {**out, "eligible": False, "no_session": True, "reasons": ["the exchange was closed"]}
     opened, close = hours
     why, mine, his = [], [r for r in runs if r["workflow"] == RUNNER], [r for r in runs if r["workflow"] == CLOSER]
+    # A run that waited until the session was over changed nothing: only those that marked their log inside it
+    # count. ``code``: the bot's own files (``code_of``); a change of the website is not another version.
+    active = [r for r in runs if any(e.get("kind") in ("alive", "closer_seen") and opened <= at(e["t"]) < close - FLAT for e in r["events"] or [])]
+    out["traded"], versions = sorted({r["commit"] for r in active}), {r.get("code") or r["commit"] for r in active}
+    if len(versions) > 1:
+        why.append(f"{len(versions)} versions of the code ran in one session")
     for r in runs:
         name = f"{r['workflow']} {r['id']}"
         if r.get("problem"):
@@ -134,10 +143,10 @@ def collect(repo: str, token: str, day: str, span: tuple[datetime, datetime], ge
             if len(found) == 1:
                 try:
                     with zipfile.ZipFile(io.BytesIO(get(f"{base}/artifacts/{found[0]['id']}/zip", token))) as z:
-                        x["events"] = run_journal.events("".join(z.read(n).decode() for n in z.namelist() if n.endswith(".jsonl")))
+                        x["events"] = run_journal.events(sealed.read({n: z.read(n) for n in z.namelist()}))
                     x["problem"] = None if x["events"] else "an empty log"
-                except (ValueError, zipfile.BadZipFile) as e:
-                    x["problem"] = f"a damaged log: {e}"[:120]
+                except (ValueError, zipfile.BadZipFile):
+                    x["problem"] = "a damaged log"
                 continue
             jobs = json.loads(get(f"{base}/runs/{r['id']}/jobs", token))["jobs"]
             if not found and r["conclusion"] == "cancelled" and not any(j.get("steps") or j.get("runner_id") for j in jobs):
@@ -145,6 +154,39 @@ def collect(repo: str, token: str, day: str, span: tuple[datetime, datetime], ge
                 continue
             x["problem"] = f"worked and left {len(found) or 'no'} log{'s' if found else ''}"
     return out
+
+
+def bot_files() -> set[str]:
+    """What the runner and the closer load, with their configuration and workflows. Research beside them is not the bot."""
+    seen, todo = set(), ["paper", "closer"]
+    here = os.path.dirname(os.path.abspath(__file__))
+    while todo:
+        name = todo.pop()
+        path = os.path.join(here, *name.split(".")) + ".py"
+        if name in seen or not os.path.exists(path):
+            continue
+        seen.add(name)
+        with open(path, encoding="utf-8") as f:
+            tree = ast.parse(f.read())
+        for n in ast.walk(tree):
+            if isinstance(n, ast.ImportFrom) and n.level:
+                base = name.split(".")[:-n.level] if n.level <= name.count(".") + 1 else []
+                mod = ".".join([*base, *([n.module] if n.module else [])])
+                todo += [mod] if n.module else []
+                todo += [".".join(x for x in (mod, a.name) if x) for a in n.names]
+    return {f"trading/{n.replace('.', '/')}.py" for n in seen} | {"trading/paper.json", f".github/workflows/{RUNNER}", f".github/workflows/{CLOSER}"}
+
+
+def code_of(repo: str, token: str, commit: str, get=run_journal._get) -> str:
+    """One fingerprint of everything that trades in a commit."""
+    bot = bot_files()
+    tree = json.loads(get(f"{run_journal.API}/repos/{repo}/git/trees/{commit}?recursive=1", token))
+    if tree.get("truncated"):
+        raise RuntimeError("the list of files is cut")
+    rows = sorted((x["path"], x["sha"]) for x in tree["tree"] if x["type"] == "blob" and x["path"] in bot)
+    if not rows:
+        raise RuntimeError("no bot in that commit")
+    return hashlib.sha256(json.dumps(rows).encode()).hexdigest()
 
 
 def hours(broker: AlpacaPaper, day: str) -> tuple[datetime, datetime] | None:
@@ -174,7 +216,9 @@ def kept(repo: str, token: str, folder: str, get=run_journal._get) -> dict[str, 
 
 
 def keep(repo: str, token: str, day: str, data: dict, folder: str = "sessions") -> str:
-    """Creates the day's file. GitHub refuses to replace one when its hash is not given."""
+    """Creates the day's file. GitHub refuses to replace one when its hash is not given. Anybody can
+    read the branch: anything that is not on the list of ``public.py`` raises before it is sent."""
+    public.check(folder, data)
     q = urllib.request.Request(f"{run_journal.API}/repos/{repo}/contents/{folder}/{day}.json", method="PUT", headers={
         "Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"},
         data=json.dumps({"message": f"{folder}: {day}", "branch": BRANCH, "content": base64.b64encode(json.dumps(data, indent=1).encode()).decode()}).encode())
@@ -211,18 +255,20 @@ def main(argv=None) -> int:
             if h and now < h[1] + timedelta(minutes=5):
                 raise RuntimeError("the session is not over")
             runs = collect(repo, token, day, h) if h else []
+            code_at = {c: code_of(repo, token, c) for c in {r["commit"] for r in runs}} if len({r["commit"] for r in runs}) > 1 else {}
+            v = public.verdict(judge(day, h, [{**r, "code": code_at.get(r["commit"])} for r in runs]))
+            data = public.check("sessions", {"verdict": v, "logs": {f"{r['workflow']}:{r['id']}": public.lines(r["events"] or []) for r in runs},
+                                             "logs_hmac": public.seal({"logs": [r["events"] for r in runs]})})
+            print(json.dumps(v, indent=1))
+            if a.keep and not v["no_session"]:
+                said = keep(repo, token, day, data)
+                print(said)
+                code |= said not in ("kept", "already kept, not replaced")
         except Exception as e:                       # one day that cannot be judged now does not hold up the others
-            print(f"{day}: not judged: {type(e).__name__}: {e}")
+            print(f"{day}: not judged: {type(e).__name__}" + ("" if public.on_github() else f": {e}"))
             code = 1
-            continue
-        v = judge(day, h, runs)
-        print(json.dumps(v, indent=1))
-        if a.keep and not v["no_session"]:
-            said = keep(repo, token, day, {"verdict": v, "logs": {f"{r['workflow']}:{r['id']}": r["events"] for r in runs}})
-            print(said)
-            code |= said not in ("kept", "already kept, not replaced")
     return code
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(public.guard(main))

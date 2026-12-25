@@ -21,6 +21,7 @@ from statistics import mean
 from .backtest import Backtester, Result
 from .costs import DYNAMIC, CostModel
 from .data import load_csv, synthetic
+from .hours import regular
 from .metrics import summarize
 from .risk import RiskLimits
 from .strategy import OpeningRangeBreakout
@@ -99,14 +100,15 @@ def walk_forward(bars, train_days=120, test_days=20, limits=None, costs=None, gr
                       "in_sample_avg_r": ins["avg_r"], "oos_avg_r": st["avg_r"], "oos_trades": st["trades"],
                       "oos_return": st["total_return"]})
     n_trials = n_trials or len(list(configs(grid)))
+    traded = [f for f in folds if f["in_sample_avg_r"] is not None]      # no trade in training: nothing to compare
     summary = summarize(oos, n_trials) if folds else None
     return {
         "configs_tried_per_fold": len(list(configs(grid))),
         "n_trials": n_trials,
         "folds": folds,
         "out_of_sample": summary,
-        "in_sample_minus_oos_avg_r": (mean(f["in_sample_avg_r"] - (f["oos_avg_r"] or 0) for f in folds)
-                                      if folds else None),
+        "in_sample_minus_oos_avg_r": (mean(f["in_sample_avg_r"] - (f["oos_avg_r"] or 0) for f in traded)
+                                      if traded else None),
         # Fixed costs remain a comparison only; promotion requires the calibrated
         # dynamic model used by the paper-research workflow.
         "verdict": verdict(summary, costs == DYNAMIC),
@@ -145,7 +147,7 @@ def main(argv=None) -> dict:
     n_trials = effective_trials(a.trials, trials_total() if a.csv_dir else None)
     report = {}
     for sym in a.symbols.split(","):
-        bars = (load_csv(os.path.join(a.csv_dir, f"{sym}.csv"), sym) if a.csv_dir
+        bars = (regular(load_csv(os.path.join(a.csv_dir, f"{sym}.csv"), sym)) if a.csv_dir
                 else synthetic(a.synthetic, symbol=sym))
         report[sym] = walk_forward(bars, a.train_days, a.test_days, RiskLimits(allow_short=a.allow_short),
                                    costs=DYNAMIC if a.costs == "dynamic" else CostModel(), n_trials=n_trials)

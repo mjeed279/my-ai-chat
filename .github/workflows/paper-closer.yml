@@ -9,6 +9,7 @@ on:
 permissions:
   contents: read
   actions: read     # is a paper session running?
+  statuses: write   # the heartbeat of trading/pulse.py, and nothing else
 concurrency:
   group: paper-closer
   cancel-in-progress: false
@@ -29,10 +30,13 @@ jobs:
           python-version: '3.12'
       - name: Watch, and close only what is left of the bot's own position
         run: python -m trading.closer --config trading/paper.json --max-minutes 345 --log closer-log.jsonl
+      - name: Seal the log (this repository is public, and so are its artifacts)
+        if: always()
+        run: python -m trading.sealed closer-log.jsonl
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: closer-log-${{ github.run_id }}
-          path: closer-log.jsonl
+          path: closer-log.jsonl.sealed
           if-no-files-found: ignore
           retention-days: 90

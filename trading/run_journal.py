@@ -19,6 +19,8 @@ import urllib.request
 import zipfile
 from datetime import date
 
+from . import sealed
+
 API = "https://api.github.com"
 WORKFLOW = "paper-trading.yml"
 READ = "journal_read"
@@ -117,9 +119,9 @@ def unresolved(repo: str, token: str, run_id: str, day: date, get=_get) -> Unkno
                     broken = broken or f"run {r['id']} worked and left no log"
                 continue                            # cancelled while it waited: it never sent anything
             with zipfile.ZipFile(io.BytesIO(get(f"{base}/artifacts/{found[0]['id']}/zip", token))) as z:
-                text = "".join(z.read(n).decode("utf-8", "replace") for n in z.namelist() if n.endswith(".jsonl"))
+                members = {n: z.read(n) for n in z.namelist()}
             try:
-                rows = events(text)
+                rows = events(sealed.read(members))
                 if not rows:
                     raise ValueError("no events in it")
             except ValueError as e:

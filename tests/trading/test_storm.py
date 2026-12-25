@@ -1,4 +1,6 @@
 """A fixed part of the storm (tests/trading/storm.py) on every push."""
+import json
+import os
 import unittest
 
 from tests.trading.storm import flaws
@@ -15,15 +17,44 @@ class Storm(unittest.TestCase):
                 self.assertEqual(flaws(seed)[0], [])
 
     def test_the_runner_and_the_closer_in_the_same_storm(self):
+        entries = 0
         for seed in range(24):
             with self.subTest(seed):
-                self.assertEqual(flaws(seed, closer=True)[0], [])
+                out, _, b, _ = flaws(seed, closer=True)
+                self.assertEqual(out, [])
+                entries += b.facts["entries"]
+        self.assertGreaterEqual(entries, 24)                    # without a trade it proves nothing
 
     def test_the_exit_that_moves_the_stop_in_the_same_storm(self):
         """Isolated mode. 3 is the session that showed an hour of protection as an hour without."""
+        entries = 0
         for seed in range(16):
             with self.subTest(seed):
-                self.assertEqual(flaws(seed, closer=True, mode="stop")[0], [])
+                out, _, b, _ = flaws(seed, closer=True, mode="stop")
+                self.assertEqual(out, [])
+                entries += b.facts["entries"]
+        self.assertGreaterEqual(entries, 16)
+
+    def test_every_seed_that_once_left_a_part_bare(self):
+        """The 25 seeds of ``storm_entry_seeds.json``. With their faults: no reversal, nothing left, and what took
+        longer is red. Without the faults: no entry is bare for more than five seconds, at the live speed
+        and at the slow one at which they were found. A fault at that very moment can still make it longer:
+        no client can place a stop with a broker that does not answer."""
+        with open(os.path.join(os.path.dirname(__file__), "storm_entry_seeds.json"), encoding="utf-8") as f:
+            seeds = [r["seed"] for r in json.load(f)["rows"]]
+        self.assertEqual(len(seeds), 25)
+        entries = 0
+        for seed in seeds:
+            for speed, calm in ((1.0, False), (0.35, False), (1.0, True), (0.35, True)):
+                with self.subTest(seed=seed, speed=speed, calm=calm):
+                    out, _, b, _ = flaws(seed, closer=True, speed=speed, calm_=calm)
+                    self.assertEqual(out, [])
+                    entries += b.facts["entries"] if calm and speed < 1 else 0
+        self.assertGreaterEqual(entries, 25)                    # the days do contain trades
+
+    def test_the_storms_contain_trades(self):
+        """A session without an entry proves nothing."""
+        self.assertGreaterEqual(sum(flaws(seed)[2].facts["entries"] for seed in range(12)), 12)
 
     def longest(self, seed, part, **kw):
         out, _, b, _ = flaws(seed, closer=True, mode="stop", **kw)
@@ -33,12 +64,28 @@ class Storm(unittest.TestCase):
     def test_sessions_that_were_over_the_limit_stay_under_it(self):
         """One seed for each cause that could be removed (coordination/results/entry-exit-causes.md). Those whose
         cause is the broken connection itself are listed there and are still over."""
-        for seed in (11, 13, 14, 18, 26, 290, 322):
+        for seed in (13, 14, 18, 26, 290, 322):
             with self.subTest(entry=seed):
                 self.assertLess(self.longest(seed, "entry", hard=True), 5)
         for seed in (0, 20, 165, 266):
             with self.subTest(exit=seed):
                 self.assertEqual((self.longest(seed, "exit", near=True), self.longest(seed, "other", near=True)), (0.0, 0.0))
+
+    def test_a_broker_that_answers_wrongly_all_the_time_is_a_breach_and_said_so(self):
+        """Seed 11 was in the list above with the old closer: 40 % of all answers are useless, and which ones changes
+        with every request more. It is over again (12 to 15 s). No excuse: a breach, a red job, and the reason named."""
+        out, runs, b, status = flaws(11, closer=True, mode="stop", hard=True)
+        self.assertEqual((out, status, any(r.failed for r in runs)), ([], "breach", True))
+        self.assertEqual([(x["part"], x["why"], x["failed_requests"] >= 20) for x in b.facts["over"]], [("entry", "requests failed", True)])
+
+    def test_the_runner_dies_beside_a_nearly_perfect_broker(self):
+        """Seeds never used before 2026-12-25: with the closer of #148 the entry was bare for 55.4, 9.6 and 54.0 s."""
+        for seed in (340, 509, 581):
+            with self.subTest(seed=seed):
+                out, _, b, _ = flaws(seed, closer=True, mode="cancel")
+                self.assertEqual(out, [])
+                self.assertGreater(b.facts["entries"], 0)
+                self.assertLess(b.facts["entry"], 5)
 
     def test_a_failed_look_after_an_entry_is_repeated_in_seconds(self):
         looks, sent = [], []

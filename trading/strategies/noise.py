@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, time, timedelta
 from math import isfinite
 
+from ..hours import close_time
 from ..models import Bar, Position, Signal
 from ..strategy import Strategy
 
@@ -46,6 +47,12 @@ class _Day:
     pv: float = 0.0
     vol: float = 0.0
     close: float = 0.0
+    last: datetime | None = None                # its newest bar
+
+    def whole(self) -> bool:
+        """Did we see its close? The last price before a hole in the data is not the previous close."""
+        end = datetime.combine(self.date, close_time(self.date))
+        return self.valid and self.last is not None and end - self.last <= timedelta(minutes=10)
 
 
 class NoiseBoundaryMomentum(Strategy):
@@ -74,7 +81,8 @@ class NoiseBoundaryMomentum(Strategy):
         if d is not None:
             if d.valid:
                 self.history.setdefault(sym, deque(maxlen=self.lookback)).append(d.moves)
-            prev_close = d.close or None
+            # Four days: the longest weekend. Further back, a session is missing and its close is unknown.
+            prev_close = d.close if d.close and d.whole() and (bar.ts.date() - d.date).days <= 4 else None
         opened = datetime.combine(bar.ts.date(), self.session_open)
         valid = (bar.ts - opened) <= timedelta(minutes=self.max_open_delay) and bar.open > 0
         d = _Day(bar.ts.date(), bar.open, prev_close, valid)
@@ -94,7 +102,7 @@ class NoiseBoundaryMomentum(Strategy):
         if bar.volume > 0 and isfinite(bar.volume):
             d.pv += (bar.high + bar.low + bar.close) / 3 * bar.volume
             d.vol += bar.volume
-        d.close = bar.close
+        d.close, d.last = bar.close, bar.ts
         opened = datetime.combine(bar.ts.date(), self.session_open)
         closes_at = bar.ts + timedelta(minutes=1)
         check = int((closes_at - opened).total_seconds() // 60) // self.every
@@ -103,9 +111,12 @@ class NoiseBoundaryMomentum(Strategy):
         d.last_check = check
         d.moves[check] = abs(bar.close / d.open - 1)
         sig = self.sigma(bar.symbol, check)
-        if sig is None or d.prev_close is None:
+        if (sig is None or d.prev_close is None) and position is None:
             return []
-        hi_ref, lo_ref = max(d.open, d.prev_close), min(d.open, d.prev_close)
+        # A position is never left without its exit because history is missing: the area then has no width,
+        # and the reference is the open alone.
+        sig, before = sig or 0.0, d.open if d.prev_close is None else d.prev_close
+        hi_ref, lo_ref = max(d.open, before), min(d.open, before)
         upper, lower = hi_ref * (1 + sig), lo_ref * (1 - sig)
         vwap = d.pv / d.vol if d.vol > 0 else bar.close
         sym, c = bar.symbol, bar.close

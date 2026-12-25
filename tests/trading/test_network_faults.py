@@ -22,7 +22,7 @@ from bisect import bisect_left, bisect_right
 from datetime import timedelta
 
 from tests.trading.test_paper import CFG, ET, FakeAlpaca, Clock, calls, history, hold, kinds, utc
-from trading.paper import AlpacaPaper, BrokerError, Runner
+from trading.paper import CALL_S, CANCEL_S, AlpacaPaper, BrokerError, Runner
 
 BASE = "https://paper-api.alpaca.markets"
 
@@ -35,16 +35,18 @@ def status(code):
     return lambda: (code, {"message": f"simulated {code}"})
 
 
-def boom(make_exc):
+def boom(make_exc, cost=0.0):
+    """``cost``: seconds that pass before the caller learns of it. A timeout is not an instant error."""
     def f():
         raise make_exc()
+    f.cost = cost
     return f
 
 
 FAULTS = {
-    "timeout": boom(lambda: TimeoutError("timed out")),
-    "dns": boom(lambda: urllib.error.URLError(socket.gaierror(-3, "Temporary failure in name resolution"))),
-    "tls": boom(lambda: urllib.error.URLError(ssl.SSLError("handshake failure"))),
+    "timeout": boom(lambda: TimeoutError("timed out"), CALL_S),
+    "dns": boom(lambda: urllib.error.URLError(socket.gaierror(-3, "Temporary failure in name resolution")), 0.5),
+    "tls": boom(lambda: urllib.error.URLError(ssl.SSLError("handshake failure")), 0.3),
     "reset": boom(lambda: ConnectionResetError(104, "Connection reset by peer")),
     "closed": boom(lambda: http.client.RemoteDisconnected("closed without response")),
     "partial": boom(lambda: http.client.IncompleteRead(b'{"id": "x', 100)),
@@ -55,11 +57,17 @@ FAULTS = {
 }
 
 
+def cost(fault, method):
+    """Seconds until the caller learns of it."""
+    s = getattr(fault, "cost", 0.0)
+    return min(s, CANCEL_S) if method == "DELETE" else s
+
+
 class Wire:
     """HTTP in, FakeAlpaca out. ``plan(n, method, path, at)`` -> None or (fault, "before"|"after")."""
 
     def __init__(self, fake, plan=None):
-        self.b, self.plan, self.n, self.seen, self.signs = fake, plan, 0, [], []
+        self.b, self.plan, self.n, self.seen, self.signs, self.hits = fake, plan, 0, [], [], []
 
     def answer(self, method, path, body):
         u = urllib.parse.urlparse(path)
@@ -78,6 +86,8 @@ class Wire:
             if u.path == "/v2/account/activities/FILL":
                 return 200, [{"id": f"{k}-{i}", "order_id": k, "symbol": getattr(self.b, "symbol", "QQQ"), "side": "buy" if n > 0 else "sell", "qty": str(abs(n)), "price": str(px),
                               "transaction_time": t.replace(tzinfo=ET).isoformat()} for k, rows in self.b.executions("QQQ", q["after"]).items() for i, (t, n, px) in enumerate(rows)]
+            if u.path == "/v2/orders" and method == "GET" and q["status"] == "open":
+                return 200, [o for o in self.b._all() if o["status"] in ("new", "accepted", "held", "partially_filled", "pending_cancel", "pending_new")]
             if u.path == "/v2/orders" and method == "GET":
                 return 200, self.b.orders("QQQ", q["after"])
             if u.path == "/v2/orders":
@@ -98,13 +108,19 @@ class Wire:
         path = url[len(BASE):]
         self.seen.append((self.n, method, path.split("?")[0], self.b.c.t))
         hit = self.plan(self.n, method, path, self.b.c.t) if self.plan else None
+        if hit:
+            self.hits.append(self.b.c.t)
         if hit and hit[1] == "before":
+            self.b.c.sleep(cost(hit[0], method))
             return hit[0]()
         out = self.answer(method, path, body)
         out = (out[0], json.loads(json.dumps(out[1], default=str)))         # what really crosses a wire
         q = (self.b.position("QQQ") or {}).get("qty", "0")
         self.signs.append((self.b.c.t, float(q)))
-        return hit[0]() if hit else out
+        if hit:
+            self.b.c.sleep(cost(hit[0], method))
+            return hit[0]()
+        return out
 
 
 TAPES = {}

@@ -1,6 +1,6 @@
 """Operational failure scenarios for the paper runner (round 11, point 10), on the simulated
 Alpaca of test_paper. Each scenario names what fails and what must still hold. The full
-matrix, including the scenarios covered in test_paper, is in trading/watchdog/SCENARIOS.md."""
+matrix, including the scenarios covered in test_paper, is in cloudflare/paper-watchdog/SCENARIOS.md."""
 import unittest
 
 from tests.trading.test_paper import calls, first, history, hold, kinds, make, utc

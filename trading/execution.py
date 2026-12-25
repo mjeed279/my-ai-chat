@@ -32,6 +32,7 @@ import json
 import os
 
 from .data import load_csv
+from .hours import regular
 from .horizon import NBBO_SLIPPAGE_BPS, sessions
 from .models import Bar
 
@@ -125,7 +126,7 @@ def main(argv=None) -> int:
     res = {}
     for sym in a.symbols.split(","):
         hs = cal[sym]["half_spread_bps"]["p50"]
-        rows = study(load_csv(os.path.join(a.csv_dir, f"{sym}.csv"), sym), hs)
+        rows = study(regular(load_csv(os.path.join(a.csv_dir, f"{sym}.csv"), sym)), hs)
         res[sym] = {"half_spread_bps_p50": hs, "rows": rows}
         print(f"\n## {sym}: national half-spread p50 {hs} bps (+{NBBO_SLIPPAGE_BPS} bps slippage on market fills)")
         print("order        h  window  fill_rate  net/fill  net/decision  missed(market)")

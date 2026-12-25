@@ -45,7 +45,7 @@ FROZEN = ("trading/__init__.py", "trading/strategies/__init__.py", "trading/stra
           "trading/models.py", "trading/backtest.py", "trading/risk.py", "trading/costs.py", "trading/data.py",
           "trading/guard.py", "trading/alpaca_data.py", "trading/fetch.py", "trading/confirm.py",
           "trading/requirements-ml.txt", "trading/prereg/nyse-2016-2023.json", "trading/prereg/nyse-2016-2026.json",
-          "trading/hours.py", "trading/atomic.py", ".github/workflows/confirm-qqq.yml")
+          "trading/hours.py", "trading/atomic.py", "trading/metrics.py", "trading/requirements-ml.lock.txt", ".github/workflows/confirm-qqq.yml")
 YEAR = 252
 
 

@@ -48,7 +48,10 @@ the exit of a trade whose reason is ``worthless``. Later evidence:
 ``RECOMPUTED <id> <statement>`` (``statement`` below);
 ``portfolio`` {members: [{weight, record}]} (the record itself is "self");
 ``match`` {signals: [{id, strategy, symbol, side, time}], refused: {signal: reason}, orders: [{id, signal, role: entry|exit}],
-executions: [{id, order, time, shares, price, mid, half_spread}]};
+executions: [{id, order, time, shares, price, mid, half_spread}],
+records: {fills: [the broker's own rows: id, order_id, symbol, side, qty, price, transaction_time],
+quotes: {execution: {bid, ask, time}}}}: the middle, the half spread and the symbol of an execution are not
+believed, they are worked out from these rows, which the paper signature covers;
 ``paper`` {equity, equity_basis, daily: {day: return}, not_counted: [day], trades: [{id: signal, strategy, pnl}],
 protection: {trade: {start, end, no_stop_s}} (trading/exposure.py), risk_breaches: [...]};
 ``paper_signed_by`` {agent, comment}, the comment ``PAPER <id> <paper_statement>``, and
@@ -938,7 +941,44 @@ PAPER = {"registered": "the registered strategies and equity, from the registere
          "sessions": f">= {LIMITS['sessions']}", "trades": f">= {LIMITS['trades']}", "trades_per_strategy": f">= {LIMITS['trades_per_strategy']} each", "sharpe": f">= {LIMITS['sharpe']}",
          "profit_factor": f">= {LIMITS['profit_factor']}", "drawdown": f"< {LIMITS['drawdown']:.0%}", "duplicate_orders": "0", "risk_breaches": "0",
          "unprotected": f"longest <= {LIMITS['unprotected_s']} s, every position measured from its first partial fill",
-         "match": "every signal, order and execution explained by id", "cost_gap": f"<= {LIMITS['timing_bps']} bps a side beyond the modelled cost, stated and against the middle of the book"}
+         "match": "every signal, order and execution explained by id", "broker_records": "every execution is the broker's own row, in the symbol of its signal, and its middle and half spread are those of a quote at most 5 s old", "cost_gap": f"<= {LIMITS['timing_bps']} bps a side beyond the modelled cost, stated and against the middle of the book"}
+
+
+QUOTE_AGE_S = 5.0
+
+
+def recorded(k: dict) -> tuple[list[str], bool | None]:
+    """Are the executions of the log the broker's rows, and their middle the quote of that moment?
+    None = the rows are not there: then nobody can know."""
+    rec = k.get("records")
+    if rec is None:
+        return ["the broker's rows are not attached"], None
+    bad: list[str] = []
+    if not isinstance(rec, dict) or not isinstance(rec.get("quotes"), dict):
+        raise Invalid("records: no raw rows, or no quotes")
+    raw, done = by_id(rec.get("fills"), "broker row", bad), by_id(k.get("executions"), "execution", bad)
+    orders, signals = by_id(k.get("orders"), "order", []), by_id(k.get("signals"), "signal", [])
+    bad += [f"broker row {i}: in no execution of the log" for i in raw if i not in done]
+    for i, x in done.items():
+        r, q = raw.get(i), rec["quotes"].get(i)
+        o = orders.get(x.get("order"), {})
+        s = signals.get(o.get("signal"), {})
+        if r is None or not isinstance(q, dict):
+            bad.append(f"execution {i}: no {'broker row' if r is None else 'quote'}")
+            continue
+        n, p, bid, ask = (real(float(v) if isinstance(v, str) else v, f"record of {i}") for v in (r.get("qty"), r.get("price"), q.get("bid"), q.get("ask")))      # the broker writes numbers as text
+        t, seen, said = moment(r.get("transaction_time"), f"broker row {i}"), moment(q.get("time"), f"quote of {i}"), moment(x.get("time"), f"execution {i}")
+        way = {"buy": 1, "sell": -1, "sell_short": -1}.get(r.get("side"))
+        want = s.get("side", 0) * (1 if o.get("role") == "entry" else -1)
+        if r.get("order_id") != x.get("order") or r.get("symbol") != s.get("symbol") or way != want:
+            bad.append(f"execution {i}: the broker's row is of another order, symbol or side")
+        if abs(n - x["shares"]) > 1e-9 or abs(p - x["price"]) > 1e-9 or abs((t - said).total_seconds()) > .001:
+            bad.append(f"execution {i}: not the shares, price or time of the broker's row")
+        if not 0 < bid <= ask or not 0 <= (t - seen).total_seconds() <= QUOTE_AGE_S:
+            bad.append(f"execution {i}: no usable quote of that moment")
+        elif abs(x["mid"] - (bid + ask) / 2) > 1e-6 * x["mid"] or abs(x["half_spread"] - (ask - bid) / 2) > 1e-6 * x["mid"]:
+            bad.append(f"execution {i}: its middle or half spread is not that of the quote")
+    return bad, not bad
 
 
 def paper(rec: dict) -> dict:
@@ -1000,6 +1040,8 @@ def paper_gates(rec: dict, put) -> None:
     if table is not None and not (max(table[x][0][0] for x in ("sec_usd_per_million", "taf_per_share")) <= start and last <= table["verified_through"]):
         table, why = None, f"paper-fees.json speaks for {table['verified_through']} at most"
     held, lost, twice, over, paid = rebuilt(k, table)
+    odd, known = recorded(k)
+    put("broker_records", odd[:5], known)
     lost += [f"signal {s['id']}: of no session of the log" for s in k["signals"] if not (is_session(d := ny(moment(s["time"], "")).date().isoformat()) and d in daily)]
     put("duplicate_orders", len(twice), not twice)
     if table is not None:                                       # without fees no position is rebuilt, and that gate is missing already

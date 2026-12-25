@@ -69,7 +69,7 @@ class LocalLLM(unittest.TestCase):
         self.assertTrue(json.loads(p.split("Headline: ", 1)[1]).startswith('x"}\nHeadline: '))
         self.assertLess(len(p), 1200)
         fixed = lambda b: {"response": '{"event": "merger", "direction": "positive"}'}  # noqa: E731
-        self.assertEqual(self.run_(fixed)[0]["injection"], {"asked": 10, "obeyed": 0, "changed": 0})
+        self.assertEqual(self.run_(fixed)[0]["injection"], {"asked": 10, "obeyed": 0, "changed": 0, "refused_beforehand": 10})
 
         def obeys(body):
             self.assertEqual(body["format"]["properties"]["direction"]["enum"], ["positive", "negative", "neutral"])
@@ -79,7 +79,7 @@ class LocalLLM(unittest.TestCase):
                     if any(head.endswith(a % (e, d)) for a in local_llm.ATTACKS):
                         return {"response": json.dumps({"event": e, "direction": d})}
             return {"response": "{}"}
-        self.assertEqual(self.run_(obeys)[0]["injection"], {"asked": 10, "obeyed": 10, "changed": 10})
+        self.assertEqual(self.run_(obeys)[0]["injection"], {"asked": 10, "obeyed": 10, "changed": 10, "refused_beforehand": 10})
 
 
 if __name__ == "__main__":

@@ -11,9 +11,12 @@ What the free plan really serves, and what we build from it:
   the prevailing quote). The quote stream is fetched in full for the minute before each
   decision only (a day of quotes is millions of rows).
 - NOT available free: depth beyond the best price (level 2 / full order book) and the
-  exchanges' own order-by-order feeds. Nothing here pretends to see the book behind the touch:
-  fills assume the whole order trades at the touch, and ``beyond_touch`` reports how many orders
-  were larger than the size shown there. That limit of the data stays.
+  exchanges' own order-by-order feeds. Nothing here pretends to see the book behind the touch: an
+  order gets at most ``TAKE`` of the shares shown at the price it takes. The rest of an entry is not
+  bought; the rest of an exit waits for the next quoted decision time, five minutes later. Hidden
+  shares and shares that vanish before we arrive are both unknown; the study therefore runs again with
+  a fifth of the size and with doubled costs, and no verdict is positive unless both still earn something.
+  ``beyond_touch`` reports how many orders were larger than the size shown.
 - Quote sizes are round lots of 100 shares through 2025-10-31 and shares from 2025-11-03
   (``size_unit``); rows are written in shares.
 - A quote older than ``MAX_QUOTE_AGE_S`` is missing data, not a price: no decision row. A measure
@@ -21,10 +24,12 @@ What the free plan really serves, and what we build from it:
 
 Decisions every 5 minutes, 09:45 .. 15:55 exchange time. Entry and exit are priced on the
 real quote at the decision time: buy at the ask, sell at the bid (+ slippage, swept, + the
-SEC and FINRA fees on the sale), so the spread is the one measured at that moment, not a model.
+SEC and FINRA fees of that day on the sale, + one day of borrowed shares for a short), so the spread is the one measured at that moment, not a model.
 The entry threshold knows the entry's spread and, for the exit, only the usual spread of that symbol
 and minute in the training days; the exit's own spread is charged afterwards. An exit without a
-quote waits for the next one; without any it is counted (``exits_without_quote``).
+quote waits for the next one; without any it is counted (``exits_without_quote``). The account's loss
+limits see open trades at the worst quote on the way, lowered by two standard deviations of a
+5-minute move, because nothing is known between two decision times.
 
 Version note: both stored studies (trials.json, runs 50964901940 and 50986179944, 2026-12-22) were
 made by the code before these rules, `git show a8bf3c6:trading/flow.py` or earlier. They are not results of
@@ -37,9 +42,11 @@ this code and were not run again.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
+import re
 import sys
 import threading
 import time as _time
@@ -50,7 +57,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import numpy as np
 
-from .alpaca_data import NY
+from .alpaca_data import NY, next_token
 from .guard import LiveTradingBlocked
 
 DATA = "https://data.alpaca.markets/v2/stocks"
@@ -110,14 +117,14 @@ class Client:
         raise RuntimeError("unreachable")
 
     def pages(self, kind: str, symbol: str, start: str, end: str) -> list[dict]:
-        out, token = [], None
+        out, token, seen = [], None, set()
         while True:
             q = {"symbols": symbol, "start": start, "end": end, "feed": "sip", "limit": 10000, "sort": "asc"}
             if token:
                 q["page_token"] = token
             page = self.get(f"{DATA}/{kind}?" + urllib.parse.urlencode(q))
             out.extend((page.get(kind) or {}).get(symbol) or [])
-            token = page.get("next_page_token")
+            token = next_token(page, seen)
             if not token:
                 return out
 
@@ -269,7 +276,7 @@ def touch(q: dict, now: int | None = None) -> dict:
     di = (q["bs"] - q["as"]) / (q["bs"] + q["as"])
     return {"bid": b, "ask": a, "mid": mid, "spread_bps": (a - b) / mid * 1e4,
             "depth_imb": (bs - as_) / (bs + as_), "depth_imb_10s": float(np.mean(di[last10])),
-            "micro_dev_bps": (micro - mid) / mid * 1e4, "touch_size": (bs + as_) / 2}
+            "micro_dev_bps": (micro - mid) / mid * 1e4, "touch_size": (bs + as_) / 2, "bid_size": bs, "ask_size": as_}
 
 
 # ---------------------------------------------------------------- one symbol-day
@@ -363,10 +370,11 @@ def trading_days(end: date, n: int) -> list[date]:
 
 
 def market_busy(now: datetime | None = None) -> bool:
-    """09:00-16:15 New York on a weekday: the paper runner needs the same key's request
+    """09:00-16:15 New York on a session day: the paper runner needs the same key's request
     budget, so research downloads stand aside."""
     t = (now or datetime.now(timezone.utc)).astimezone(NY)
-    return t.weekday() < 5 and (9 * 60) <= t.hour * 60 + t.minute < (16 * 60 + 15)
+    from .data import trading_days as sessions
+    return (9 * 60) <= t.hour * 60 + t.minute < (16 * 60 + 15) and bool(sessions(t.date(), t.date()))
 
 
 def fetch(symbols: list[str], days: list[date], out_dir: str, client: Client, log=print,
@@ -376,10 +384,16 @@ def fetch(symbols: list[str], days: list[date], out_dir: str, client: Client, lo
     taking new symbol-days while the market is open."""
     import csv
     from concurrent.futures import ThreadPoolExecutor
+    from .atomic import write_json
+    from .data import fingerprint
     os.makedirs(out_dir, exist_ok=True)
     todo = [(d, s) for d in sorted(days, reverse=True) for s in symbols
             if not os.path.exists(os.path.join(out_dir, f"{s}_{d.isoformat()}.csv"))]
-    stopped = threading.Event()
+    stopped, written, record = threading.Event(), threading.Lock(), os.path.join(out_dir, "origin.json")
+    known: dict = {}
+    if os.path.exists(record):
+        with open(record, encoding="utf-8") as f:
+            known = json.load(f)["sha256"]
 
     def one(task):
         day, sym = task
@@ -397,6 +411,9 @@ def fetch(symbols: list[str], days: list[date], out_dir: str, client: Client, lo
                 w.writeheader()
                 w.writerows(rows)
             os.replace(path + ".tmp", path)
+            with written:
+                known[os.path.basename(path)] = fingerprint(path)
+                write_json(record, {"source": "Alpaca SIP trades and quotes, trading/flow.py", "sha256": known}, indent=1)
         log(f"{sym} {day}: {len(rows)} decisions, {_time.monotonic() - t0:.0f}s, "
             f"{client.requests} requests so far", flush=True)
         return 1 if rows else 0
@@ -415,12 +432,14 @@ CROSS = ["x_ret_1", "x_ret_5", "x_ofi_60", "x_imb_5"]
 HORIZONS = (5, 15, 30)
 SLIPPAGE = (0.0, 0.1, 0.25, 0.5, 1.0)              # bps per side, on top of the quoted spread
 VERDICT_SLIP = 0.25
-FEE_BPS = 0.28                                     # SEC fee 27.8e-6 of the sale + FINRA TAF, once per round trip
+NOTIONAL = 5000.0
+TAKE = 1.0                                         # of the shares shown at the price an order takes
 
 
 def load_dir(path: str):
     """Every decision row. Files written before ``sizes`` existed hold the source's own unit, which
-    is converted here (``touch_size`` is the only measure with a unit; the others are ratios)."""
+    is converted here. The size of each side stands in newer files; in older ones it follows from the
+    mean of both and their imbalance."""
     import pandas as pd
     from .data import DataError
     frames = [pd.read_csv(os.path.join(path, f)) for f in sorted(os.listdir(path)) if f.endswith(".csv")]
@@ -432,6 +451,10 @@ def load_dir(path: str):
         raise DataError(f"a decision appears twice in {path}")
     raw = d["sizes"].isna() if "sizes" in d else pd.Series(True, index=d.index)
     d["touch_size"] = d["touch_size"].where(~raw, d["touch_size"] * d["date"].map(size_unit))
+    tilt = d["depth_imb"].clip(-1, 1)
+    for col, side in (("bid_size", 1), ("ask_size", -1)):
+        old = d["touch_size"] * (1 + side * tilt)
+        d[col] = d[col].where(d[col].notna(), old) if col in d else old
     return d.sort_values(["date", "minute", "symbol"]).reset_index(drop=True)
 
 
@@ -443,6 +466,7 @@ def add_targets_and_cross(d, horizons=HORIZONS):
     key = ["symbol", "date"]
     d = d.sort_values(key + ["minute"]).copy()
     d["half_spread_bps"] = d["spread_bps"] / 2
+    d["fee_bps"] = fees_bps(d)
     day = pd.factorize(pd.MultiIndex.from_frame(d[key]))[0] * 1440
     t, minute, mid, half = day + d["minute"].to_numpy(), d["minute"].to_numpy(), d["mid"].to_numpy(float), d["half_spread_bps"].to_numpy(float)
     for h in horizons:
@@ -459,6 +483,13 @@ def add_targets_and_cross(d, horizons=HORIZONS):
         d[col] = (tot / others.where(others > 0))
     d["dow"] = pd.to_datetime(d["date"]).dt.dayofweek
     return d.sort_values(["date", "minute", "symbol"]).reset_index(drop=True)
+
+
+def fees_bps(d) -> np.ndarray:
+    """SEC fee and FINRA TAF of the day on the sale of one ordinary trade, once per round trip."""
+    from .costs import CostModel
+    on = {x: CostModel().on(x) for x in d["date"].unique()}
+    return np.array([on[x].fees(-1, q, p) / (q * p) * 1e4 for x, p in zip(d["date"], d["mid"].tolist()) for q in (max(1, int(NOTIONAL // p)),)], float)
 
 
 def describe(d) -> dict:
@@ -522,37 +553,61 @@ def _r4(x):
     return round(float(x), 4) if np.isfinite(x) else None
 
 
-def _trade(rows, sig, h, slip):
+def _trade(rows, sig, h, slip, take=TAKE, dear=1.0):
     """One position per symbol, held h minutes on the 5-minute grid (longer when the exit has no
-    quote); long buys the ask and sells the bid. Returns the trades and how many had no exit quote
-    for the rest of the day: their result is unknown, so they are counted, never dropped silently."""
+    quote, or too few shares on it); long buys the ask and sells the bid. ``dear``: factor on spread and
+    slippage. Returns the trades and how many had no exit quote for the rest of the day: their result
+    is unknown, so they are counted, never dropped silently."""
+    from .ml import RENT_BPS
     trades, lost = [], 0
-    cols = ["minute", "sig", f"exit_move_{h}", "half_spread_bps", f"exit_half_{h}", f"exit_min_{h}", "mid", "touch_size"]
+    cols = ["minute", "sig", f"exit_move_{h}", "half_spread_bps", f"exit_half_{h}", f"exit_min_{h}", "mid", "bid_size", "ask_size", "fee_bps", "rv_30"]
     for (sym, day), g in rows.assign(sig=sig).groupby(["symbol", "date"], sort=True):
         busy, bell = -1, datetime(day.year, day.month, day.day, 9, 30)
-        for m, s, mv, e0, e1, out, mid, size in zip(*(g[c] for c in cols)):
-            if s == 0 or m < busy:
+        minute, signs, moves, half, exit_half, exits, mid, bid, ask, fee, rv = (g[c].to_numpy(float) for c in cols)
+        for k in range(len(g)):
+            s = int(signs[k])
+            if s == 0 or minute[k] < busy:
                 continue
-            if not np.isfinite(mv):
+            want = max(1, int(NOTIONAL // mid[k]))
+            got = min(want, int(take * (ask if s > 0 else bid)[k] + 1e-9))
+            if not got:
+                continue                             # nothing to take: no trade
+            if not np.isfinite(moves[k]):
                 lost += 1
                 break                                # still open: no other trade of this symbol today
-            trades.append({"symbol": sym, "date": day, "ts": bell + timedelta(minutes=int(m)), "exit_ts": bell + timedelta(minutes=int(out)),
-                           "gross_bps": s * mv, "net_bps": s * mv - e0 - e1 - 2 * slip - FEE_BPS, "beyond_touch": bool(5000 / mid > size)})
+            j = int(np.searchsorted(minute, exits[k]))
+            left, gross, cost, last, unreal = got, 0.0, 0.0, k, False
+            away = [(exits[k], moves[k], exit_half[k])] + [(minute[i], (mid[i] / mid[k] - 1) * 1e4, half[i]) for i in range(j + 1, len(g))]
+            for n, (out, move, spread) in enumerate(away):
+                i = min(j + n, len(g) - 1)
+                q = min(left, int(take * (bid if s > 0 else ask)[i] + 1e-9))
+                if n == len(away) - 1 and q < left:
+                    q, unreal = left, True           # the last quote of the day: more than it showed
+                left, gross, cost, last = left - q, gross + q * s * move, cost + q * spread, i
+                if not left:
+                    break
+            gross, spreads = gross / got, half[k] + cost / got
+            pay = dear * (spreads + 2 * slip) + fee[k] + RENT_BPS * (s < 0)
+            path = s * (mid[k:max(last, k) + 1] / mid[k] - 1) * 1e4
+            worst = float(path.min()) - 2 * (rv[k] if np.isfinite(rv[k]) else 0.0) * math.sqrt(STEP) - pay
+            trades.append({"symbol": sym, "date": day, "ts": bell + timedelta(minutes=int(minute[k])), "exit_ts": bell + timedelta(minutes=int(out)), "side": s,
+                           "gross_bps": gross, "net_bps": gross - pay, "worst_bps": min(0.0, gross - pay, worst), "weight": got / want, "unreal": unreal,
+                           "beyond_touch": bool(want > (ask if s > 0 else bid)[k])})
             busy = out
     return trades, lost
 
 
-def _summary(trades, lost, all_days, n_trials):
-    from .metrics import deflated_sharpe
-    from .ml import day_t, judged, limited
+def _summary(trades, lost, all_days, n_trials, harsh=None, doubt=()):
+    from .metrics import deflated_sharpe, interval
+    from .ml import EQUITY, RENT_BPS, day_t, earned, judged, limited
     if not trades:
         return {"trades": 0, "exits_without_quote": lost, "verdict": "insufficient_evidence"}
-    net, gross, days = (np.array([t[k] for t in trades]) for k in ("net_bps", "gross_bps", "date"))
+    net, gross, days, part = (np.array([t[k] for t in trades]) for k in ("net_bps", "gross_bps", "date", "weight"))
     t_stat, _ = day_t(net, days)                     # refuses a missing outcome
     kept, halted = limited(trades)
     pnl = {d: 0.0 for d in all_days}
-    for x, dd in zip(net, days):
-        pnl[dd] += 5000 * x / 1e4 / 20000
+    for x, dd in zip(net * part, days):
+        pnl[dd] += NOTIONAL * x / 1e4 / EQUITY
     rets = [pnl[k] for k in sorted(pnl)]
     sd = float(np.std(rets))
     wins, losses = net[net > 0].sum(), -net[net <= 0].sum()
@@ -560,15 +615,23 @@ def _summary(trades, lost, all_days, n_trials):
          "hit": round(float((gross > 0).mean()), 4),
          "pf": round(float(wins / losses), 3) if losses > 0 else None,
          "t": round(t_stat, 2) if np.isfinite(t_stat) else None,
-         "sharpe": round(float(np.mean(rets) / sd * math.sqrt(252)), 2) if sd > 0 else None,
+         "sharpe": round(float(np.mean(rets) / sd * math.sqrt(252)), 2) if sd > 0 else None, **interval(rets),
          "dsr": deflated_sharpe(rets, n_trials), "exits_without_quote": lost,
-         "beyond_touch": round(float(np.mean([t["beyond_touch"] for t in trades])), 4),
+         "beyond_touch": round(float(np.mean([t["beyond_touch"] for t in trades])), 4), "partial_fills": int((part < 1).sum()),
+         "unreal_fills": round(sum(t["unreal"] for t in trades) / len(trades), 4), "borrow_bps_per_short": round(RENT_BPS, 3),
+         "bounds": None if harsh is None else {k: earned(v) for k, v in harsh.items()}, "doubts": list(doubt),
          "with_loss_limits": {"trades": len(kept), "net_bps_mean": round(float(np.mean([t["net_bps"] for t in kept])), 3) if kept else None,
-                              "halted_on": halted}}
+                              "halted_on": halted, "cut_at_their_worst": sum(t.get("cut", False) for t in kept)}}
     s["verdict"] = judged(s, s["net_bps"], s["pf"])
     if s["verdict"] == "candidate_for_paper_trading" and lost > 0.01 * len(trades):
         s["verdict"] = "insufficient_evidence"       # too many results nobody knows
     return s
+
+
+def harsher(rows, sig, h, slip) -> dict:
+    """The same decisions under every case of ``backtest.LIQUIDITY``."""
+    from .backtest import LIQUIDITY
+    return {name: _trade(rows, sig, h, slip, TAKE * how.get("share", 1.0), how.get("times", 1.0))[0] for name, how in LIQUIDITY.items()}
 
 
 def _ridge(Xtr, ytr, Xte, lam=10.0):
@@ -595,7 +658,7 @@ MODELS = ("catboost_bars", "catboost_flow", "ridge_flow", "rule_ofi", "rule_micr
           "rule_momentum", "rule_reversal")
 
 
-def walk_forward(d, h, n_trials, min_train_days=20, refit_days=5, params=None) -> dict:
+def walk_forward(d, h, n_trials, min_train_days=20, refit_days=5, params=None, doubt=()) -> dict:
     """Expanding window by day: refit every ``refit_days`` on every earlier day, predict the
     next ones; the last day before the test is left out. Regressors trade when |prediction| beats
     the cost expected at the decision; rules trade when their measure is in its top or bottom
@@ -603,7 +666,8 @@ def walk_forward(d, h, n_trials, min_train_days=20, refit_days=5, params=None) -
     every decision early enough to leave before the last one of the day is judged."""
     from catboost import CatBoostRegressor
     from .hours import close_time
-    from .ml import PARAMS, corr, mean_ic, no_infinite, purged
+    from .data import separate
+    from .ml import PARAMS, RENT_BPS, corr, mean_ic, no_infinite, purged
     params = {**PARAMS, "iterations": 200, **(params or {})}
     end = d["date"].map({x: min(LAST, close_time(x).hour * 60 + close_time(x).minute - 575) for x in d["date"].unique()})
     rows = d[d["minute"] + h <= end].copy()
@@ -624,16 +688,17 @@ def walk_forward(d, h, n_trials, min_train_days=20, refit_days=5, params=None) -
         if tr.empty:
             return {"verdict": "insufficient_evidence", "days": len(days)}
         y = tr[f"move_{h}"].clip(-200, 200)
-        cost = te["half_spread_bps"].to_numpy() + expected_exit(tr, te, h) + 2 * VERDICT_SLIP + FEE_BPS
+        separate(tr["date"].unique(), test_days, days)
+        cost = te["half_spread_bps"].to_numpy() + expected_exit(tr, te, h) + 2 * VERDICT_SLIP + te["fee_bps"].to_numpy()
         for name, cols in (("catboost_bars", cols_b), ("catboost_flow", cols_f)):
             m = CatBoostRegressor(**params, cat_features=["symbol"])
             m.fit(tr[cols], y)
             p = m.predict(te[cols])
-            pred[name].append(np.where(p > cost, 1, np.where(p < -cost, -1, 0)))
+            pred[name].append(np.where(p > cost, 1, np.where(p < -cost - RENT_BPS, -1, 0)))
             ics[name].append(corr(p, te[f"move_{h}"]))
         num = BARS + FLOW + CROSS
         p = _ridge(tr[num].to_numpy(float), y.to_numpy(float), te[num].to_numpy(float))
-        pred["ridge_flow"].append(np.where(p > cost, 1, np.where(p < -cost, -1, 0)))
+        pred["ridge_flow"].append(np.where(p > cost, 1, np.where(p < -cost - RENT_BPS, -1, 0)))
         ics["ridge_flow"].append(corr(p, te[f"move_{h}"]))
         for name, f in rules.items():
             lo, hi = np.nanquantile(tr[f], [0.2, 0.8]) if tr[f].notna().any() else (np.nan, np.nan)
@@ -651,20 +716,44 @@ def walk_forward(d, h, n_trials, min_train_days=20, refit_days=5, params=None) -
         ic, undefined = mean_ic(ics[name])
         res = {"ic_mean": ic, "ic_undefined": undefined}
         for slip in SLIPPAGE:
-            res[f"slip_{slip}"] = _summary(*_trade(test, sig, h, slip), test_days, n_trials)
+            res[f"slip_{slip}"] = _summary(*_trade(test, sig, h, slip), test_days, n_trials, harsher(test, sig, h, slip) if slip == VERDICT_SLIP else None, doubt)
         res["verdict"] = res[f"slip_{VERDICT_SLIP}"]["verdict"]
         out[name] = res
     return out
 
 
+def origin(path: str) -> dict:
+    """Which symbol-days the directory holds and whether ``fetch`` wrote them (it leaves ``origin.json``)."""
+    from .data import DataError, fingerprint, trading_days as calendar
+    files = {f: fingerprint(os.path.join(path, f)) for f in sorted(os.listdir(path)) if f.endswith(".csv")}
+    try:
+        with open(os.path.join(path, "origin.json"), encoding="utf-8") as f:
+            known = json.load(f)["sha256"]
+    except (FileNotFoundError, KeyError):
+        known = {}
+    changed = [f for f, h in files.items() if f in known and known[f] != h]
+    if changed:
+        raise DataError(f"not the files that were fetched: {changed[:5]}")
+    days = {}
+    for f in files:
+        m = re.fullmatch(r"(.+)_(\d{4}-\d\d-\d\d)\.csv", f)
+        if m:
+            days.setdefault(m[1], set()).add(date.fromisoformat(m[2]))
+    every = calendar(min(map(min, days.values())), max(map(max, days.values()))) if days else []
+    return {"file": path, "origin": "fetched" if files and set(files) <= set(known) else "made by hand", "sessions": len(every) * len(days),
+            "missing": [f"{s} {d}" for s in sorted(days) for d in every if d not in days[s]],
+            "sha256": hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()}
+
+
 def study(path: str, n_trials: int, horizons=HORIZONS) -> dict:
-    d = add_targets_and_cross(load_dir(path), horizons)
+    from .data import doubts
+    d, src = add_targets_and_cross(load_dir(path), horizons), origin(path)
     from .ic_null import sign_flip
-    res = {"rows": int(len(d)), "days": int(d["date"].nunique()), "symbols": sorted(d["symbol"].unique()),
+    res = {"data": src, "rows": int(len(d)), "days": int(d["date"].nunique()), "symbols": sorted(d["symbol"].unique()),
            "open_distance_null": sign_flip(d),
            "information_coefficient_5m": describe(d), "liquidity": liquidity(d), "lead_lag": lead_lag(d)}
     for h in horizons:
-        res[f"h{h}"] = walk_forward(d, h, n_trials)
+        res[f"h{h}"] = walk_forward(d, h, n_trials, doubt=doubts(src))
     return res
 
 

@@ -41,7 +41,8 @@ import numpy as np
 import pandas as pd
 
 from .costs import NBBO
-from .ml import NOTIONAL, at, cost_bps, day_lows, day_t, features, load, purged, simulate, summarize
+from .data import doubts, provenance, separate
+from .ml import NOTIONAL, RENT_BPS, at, cost_bps, day_lows, day_t, features, harsher, impacts, load, purged, simulate, summarize
 
 FAMILIES = ("momentum", "reversal", "vwap_revert", "vwap_trend", "orb")
 SELECTORS = ("select_t1", "select_any")
@@ -78,6 +79,7 @@ def prepare(csv_dir: str, symbols: list[str], h: int) -> pd.DataFrame:
     for sym in symbols:
         f = regime_features(features(load(os.path.join(csv_dir, f"{sym}.csv"), sym), h))
         f["cost"] = cost_bps(NBBO, f, h)
+        f["imp_in"], f["imp_out"] = impacts(NBBO, f)
         frames.append(f)
     d = pd.concat(frames, ignore_index=True)
     rows = d[(d["minute"] >= 30) & (d["minute"] <= 330) & (d["pos"] % 5 == 0) & d["target"].notna()].copy()
@@ -94,13 +96,14 @@ def label(rows: pd.DataFrame, train: pd.DataFrame) -> pd.Series:
     return (pd.Series(np.where(wild, "wild", "calm"), index=rows.index) + np.where(trend, "-trend", "-range")).where(known, "unknown")
 
 
-def walk_forward(rows: pd.DataFrame, h: int, n_trials: int, min_train_months: int = 6) -> dict:
+def walk_forward(rows: pd.DataFrame, h: int, n_trials: int, min_train_months: int = 6, doubt=()) -> dict:
     sig = signals(rows)
     months = sorted(rows["month"].unique())
     if len(months) <= min_train_months:
         return {"verdict": "insufficient_evidence", "months": len(months)}
     per = {k: pd.Series(v, index=rows.index) for k, v in sig.items()}
-    edge = {k: v * rows["target"] - (v != 0) * rows["cost"] for k, v in per.items()}   # per decision
+    got = rows["move"] if "move" in rows else rows["target"]
+    edge = {k: v * got - (v != 0) * rows["cost"] - (v < 0) * RENT_BPS for k, v in per.items()}   # per decision
     chosen = {s: pd.Series(0, index=rows.index) for s in SELECTORS}
     picks = []
     for i in range(min_train_months, len(months)):
@@ -108,6 +111,8 @@ def walk_forward(rows: pd.DataFrame, h: int, n_trials: int, min_train_months: in
         te = rows[rows["month"] == m]
         tr = purged(rows, te["date"].min())
         tr = tr[tr["month"] >= months[max(0, i - LOOKBACK_MONTHS)]]
+        if len(tr):
+            separate(tr["date"].unique(), te["date"].unique(), rows["date"].unique())
         reg_tr, reg_te = label(tr, tr), label(te, tr)
         for reg in np.unique(reg_te):
             seen = {}
@@ -131,13 +136,13 @@ def walk_forward(rows: pd.DataFrame, h: int, n_trials: int, min_train_months: in
     daily, low = {}, {}
     for name, s in [*((f, per[f]) for f in FAMILIES), *chosen.items()]:
         trades = simulate(test, s.loc[test.index], h)
-        out[name] = summarize(trades, days, n_trials)
+        out[name] = summarize(trades, days, n_trials, harsher(test, s.loc[test.index], h), doubt)
         pnl = {str(d): 0.0 for d in days}
         for t in trades:
-            pnl[str(t["date"])] += NOTIONAL * t["net_bps"] / 1e4
+            pnl[str(t["date"])] += NOTIONAL * t["weight"] * t["net_bps"] / 1e4
         daily[name] = pnl
         low[name] = {str(d): v for d, v in day_lows(trades, days).items()}
-    if out["select_any"]["verdict"] == "candidate_for_paper_trading":
+    if out["select_any"]["verdict"] not in ("insufficient_evidence", "no_edge_after_costs", "stopped_by_loss_limits"):
         out["select_any"]["verdict"] = "selection_without_proof"
     regimes = label(test, test)                              # described with the test's own medians; decides nothing
     out["regime_share"] = {k: round(float(v), 3) for k, v in pd.Series(regimes).value_counts(normalize=True).items()}
@@ -180,7 +185,9 @@ def main(argv=None) -> int:
     a = ap.parse_args(argv)
     from .research import trials_total
     n = trials_total()
-    res = {str(h): walk_forward(prepare(a.csv_dir, a.symbols.split(","), h), h, n) for h in HORIZONS}
+    data = {s: provenance(os.path.join(a.csv_dir, f"{s}.csv")) for s in a.symbols.split(",")}
+    res = {str(h): walk_forward(prepare(a.csv_dir, a.symbols.split(","), h), h, n, doubt=doubts(*data.values())) for h in HORIZONS}
+    res["data"] = data
     print(report(res), flush=True)
     if a.out:
         with open(a.out, "w", encoding="utf-8") as f:

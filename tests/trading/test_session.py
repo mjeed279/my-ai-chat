@@ -317,6 +317,7 @@ class Late(unittest.TestCase):
         days = sorted(runs)
         with mock.patch.object(S, "datetime", Now), mock.patch.object(S, "kept", lambda r, t, f, *a: dict(branch.get(f, {}))), mock.patch.object(S, "collect", lambda r, t, d, h: copy.deepcopy(runs[d])), \
                 mock.patch.object(S, "waiting", lambda b, n, old: [d for d in days if d not in old]), mock.patch("urllib.request.urlopen", urlopen), contextlib.redirect_stdout(out), \
+                mock.patch.object(S, "replayed", lambda *a: ([], 0)), \
                 mock.patch.object(S, "hours", lambda b, d: (OPEN + timedelta(days=int(d[-2:]) - 28), CLOSE + timedelta(days=int(d[-2:]) - 28))), \
                 mock.patch.dict("os.environ", {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "ALPACA_PAPER_KEY_ID": "PK-test", "ALPACA_PAPER_SECRET": "s", "MYAI_LOG_KEY": "a-key-for-tests-only-0123456789abcdef"}):
             return S.main(["--keep"]), out.getvalue()

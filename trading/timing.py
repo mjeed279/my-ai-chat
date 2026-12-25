@@ -29,9 +29,10 @@ import math
 import os
 from datetime import date, time
 
-from .backtest import Backtester
+from .backtest import PARTICIPATION, Backtester
 from .confirm import PREREG, Dated, DatedCosts, load_prereg, sessions, stats
-from .data import load_csv
+from .costs import BORROW_ANNUAL
+from .data import doubts, load_csv, provenance
 from .risk import RiskLimits
 from .strategies.noise import NoiseBoundaryMomentum
 
@@ -80,7 +81,8 @@ class TimedBacktester(Backtester):
             self.costs.broker_fill = False
 
 
-def simulate(good: dict, cfg: dict, timing_bps: float, delay: int = 0):
+def simulate(good: dict, cfg: dict, timing_bps: float, delay: int = 0, borrow_rate: float = 0.0):
+    """As ``confirm.simulate``, which leaves borrowed shares to a table of rates; ``sweep`` charges them."""
     s = cfg["strategy"]
     days = sorted(good)
     trade_from = days[cfg["data"]["warmup_sessions"]]
@@ -89,7 +91,8 @@ def simulate(good: dict, cfg: dict, timing_bps: float, delay: int = 0):
                                   trade_from=trade_from)
     costs = TimedCosts(DatedCosts(cfg["costs"]), timing_bps)
     limits = RiskLimits(allow_short=s["allow_short"], max_drawdown_frac=1.0)
-    res = TimedBacktester(Dated(inner, costs, delay), limits, costs, cfg["engine"]["equity"]).run(
+    res = TimedBacktester(Dated(inner, costs, delay), limits, costs, cfg["engine"]["equity"], borrow_rate=borrow_rate,
+                          max_participation=cfg["engine"].get("max_participation", PARTICIPATION)).run(
         [b for d in days for b in good[d]])
     closes = {ts.date(): eq for ts, eq in res.equity_curve}
     prev, rets = cfg["engine"]["equity"], {}
@@ -124,7 +127,7 @@ def sweep(good: dict, cfg: dict, levels=LEVELS, delays=DELAYS) -> dict:
     grid = {}
     for delay in delays:
         for lv in levels:
-            res, rets = simulate(good, cfg, lv, delay)
+            res, rets = simulate(good, cfg, lv, delay, BORROW_ANNUAL)
             grid[f"{delay}min/{lv:g}bps"] = by_period(res, rets)
     be = {}
     for delay in delays:
@@ -132,7 +135,7 @@ def sweep(good: dict, cfg: dict, levels=LEVELS, delays=DELAYS) -> dict:
             pts = [(lv, grid[f"{delay}min/{lv:g}bps"].get(p, {}).get("avg_net_bps")) for lv in levels]
             pts = [(x, y) for x, y in pts if y is not None]
             be[f"{delay}min/{p}"] = break_even(pts)
-    return {"assumed_bps_per_side": ASSUMED_BPS, "levels_bps_per_side": list(levels), "delays_min": list(delays),
+    return {"borrow_annual_rate": BORROW_ANNUAL, "assumed_bps_per_side": ASSUMED_BPS, "levels_bps_per_side": list(levels), "delays_min": list(delays),
             "grid": grid, "break_even_bps_per_side": be}
 
 
@@ -161,7 +164,8 @@ def main(argv=None) -> int:
         cal = json.load(f)
     _, good, bad = sessions(load_csv(a.csv, data["symbol"]), cal, data)
     cfg = dict(cfg, data=data)
-    r = {"sessions": len(good), "excluded": len(bad), **sweep(good, cfg)}
+    src = provenance(a.csv)
+    r = {"data": src, "doubts": doubts(src), "sessions": len(good), "excluded": len(bad), **sweep(good, cfg)}
     print(f"{len(good)} sessions ({len(bad)} excluded), {min(good)} .. {max(good)}")
     print(report(r))
     if a.out:

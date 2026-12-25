@@ -32,7 +32,7 @@ import { snapshot } from './prices.mjs';
 const OWNER = 'mjeed279', REPO = `${OWNER}/my-ai-chat`, API = `https://api.github.com/repos/${REPO}`;
 const MIN = 6e4, OPEN = 570, START = 540;     // minutes after midnight, New York
 // limit: --max-minutes of the workflow; until: minutes before the close from which a start is no use
-export const RUNNER = { name: 'runner', file: 'paper-trading.yml', job: 'paper', limit: 340, until: 10, inputs: { action: 'run' }, titles: ['run', 'scheduled'] };
+export const RUNNER = { name: 'runner', file: 'paper-trading.yml', job: 'paper', limit: 338, until: 10, inputs: { action: 'run' }, titles: ['run', 'scheduled'] };
 export const CLOSER = { name: 'closer', file: 'paper-closer.yml', job: 'closer', limit: 345, until: 5 };
 // from: UTC minute, 20 minutes or more after the workflow's own first schedule
 export const AFTER = [{ name: 'verdict', file: 'paper-session.yml', from: 1320 }, { name: 'fills', file: 'paper-fills.yml', from: 1330, dated: true },

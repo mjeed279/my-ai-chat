@@ -28,8 +28,8 @@ from datetime import datetime, time, timedelta
 from statistics import median
 from zoneinfo import ZoneInfo
 
-from .alpaca_data import _get
-from .data import load_csv
+from .alpaca_data import _get, next_token
+from .data import load_csv, provenance
 from .hours import regular
 from .guard import LiveTradingBlocked
 
@@ -71,7 +71,7 @@ def fetch_quotes(symbol, start_local: datetime, minutes: int, key, secret, gette
          "end": (start + (timedelta(seconds=seconds) if seconds else timedelta(minutes=minutes))).strftime("%Y-%m-%dT%H:%M:%SZ"),
          "feed": feed, "limit": 10000}
     headers = {"APCA-API-KEY-ID": key, "APCA-API-SECRET-KEY": secret}
-    rows, token = [], None
+    rows, seen = [], set()
     for _ in range(max_pages):
         if getter is _get:
             _time.sleep(pause)   # stay under the free data plan's request rate
@@ -79,11 +79,13 @@ def fetch_quotes(symbol, start_local: datetime, minutes: int, key, secret, gette
         if not isinstance(page, dict) or "quotes" not in page:
             raise Incomplete("an answer without quotes")
         rows += (page["quotes"] or {}).get(symbol) or []
-        if not page.get("next_page_token"):
+        try:
+            token = next_token(page, seen)
+        except RuntimeError as e:
+            raise Incomplete(str(e)) from None
+        if not token:
             return rows
-        if page["next_page_token"] == token:
-            raise Incomplete("no progress between pages")
-        q["page_token"] = token = page["next_page_token"]
+        q["page_token"] = token
     raise Incomplete(f"more than {max_pages} pages")
 
 
@@ -139,7 +141,7 @@ def main(argv=None) -> dict:
     ap.add_argument("--out")
     a = ap.parse_args(argv)
     key, secret = os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", "")
-    out = {s: calibrate(regular(load_csv(os.path.join(a.csv_dir, f"{s}.csv"), s)), s, key, secret, a.days, feed=a.feed)
+    out = {s: {**calibrate(regular(load_csv(os.path.join(a.csv_dir, f"{s}.csv"), s)), s, key, secret, a.days, feed=a.feed), "data": provenance(os.path.join(a.csv_dir, f"{s}.csv"))}
            for s in a.symbols.split(",")}
     ap_out = getattr(a, "out", None)
     if ap_out:

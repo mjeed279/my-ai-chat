@@ -160,8 +160,10 @@ SLOW_S, HUNG_S = 0.3, 1.5                 # a broker slower than this in the med
 RESTORE_S = 20.0                          # a position bare for longer is closed, not protected again: the closer acts from 45 s on, and
 #                                           a stop placed while somebody else sells would turn the position round
 DOUBT = 0.03                              # the broker's price of the position this far from a fresh bar: one of them is wrong
+SETTLE_S = 2.0                            # a stop cancelled by the other process so lately may be on its way to being replaced
 PULSE_S = 480.0                           # a heartbeat comes every three minutes; two may be lost
 CLOSER_PULSE_S = 75.0                     # the closer's comes every 30 s; no entry once two are missing
+LATE_BARS = timedelta(minutes=10)          # so far back the feed is asked again every minute for corrections
 JUMP_WAIT = timedelta(minutes=5)           # after a confirmed jump of the price: exits only
 RISK_SLACK = 1.1                          # what the real fill may risk, as a multiple of what the size was computed for
 PART_WAIT_S = 1.5                         # a part of an order is without a stop until the rest has filled: an exit's (Alpaca cancels
@@ -246,6 +248,7 @@ class AlpacaPaper:
         self.mono = _time.monotonic            # the runner puts its own clock here
         self.took: deque = deque(maxlen=20)    # seconds of the last requests
         self.lame: deque = deque(maxlen=20)    # which of them had no usable answer
+        self.told_off: float | None = None     # when it last said "too many requests"
         self.replaced: dict[str, dict] = {}    # orders that a move took the place of: they do not change any more
 
     def _once(self, method, path, body=None):
@@ -255,6 +258,8 @@ class AlpacaPaper:
         try:
             got = self.http(method, self.base + path, self.h, body)
             lame = not usable(method, path, *got)
+            if got[0] == 429:
+                self.told_off = self.mono()
             return got
         except PermissionError:              # a read-only wrapper refusing a write
             raise
@@ -815,7 +820,9 @@ class Runner:
         self.start_date = date.fromisoformat(cfg.get("start_date", "2026-12-22"))
         self.max_mark_age = timedelta(seconds=cfg.get("max_mark_age_s", 180))
         self.limits = RiskLimits(allow_short=bool(cfg.get("allow_short")))
-        self.strategy = STRATEGIES[cfg["strategy"]](allow_short=bool(cfg.get("allow_short")))
+        self.new_strategy = lambda: STRATEGIES[cfg["strategy"]](allow_short=bool(cfg.get("allow_short")))
+        self.strategy = self.new_strategy()
+        self.came: dict[datetime, Bar] = {}    # every completed bar as the feed gave it last, the refused ones too
         self.exit_mode = cfg.get("exit_mode", "cancel")
         if self.exit_mode not in ("cancel", "replace", "stop"):
             raise ValueError(f"exit_mode {self.exit_mode!r}")
@@ -1186,6 +1193,9 @@ class Runner:
         if not b.qty:
             self.safe_at = self.now()
             return True
+        if b.entry_side and b.qty * b.entry_side < 0:
+            self.exposed = self.failed = True        # turned: to be closed, never protected
+            return False
         need = abs(b.qty)
         side = -1 if b.qty > 0 else 1
         stops = [o for o in b.stops() if _side(o) == side]
@@ -1241,12 +1251,13 @@ class Runner:
                 self.log("stop_cancel_pending", note="replacement waits; checked again in seconds")
                 return False
             nb = self.safe_book()
-            if nb is None or nb.pending_exit or nb.qty * b.qty <= 0:
-                return False                 # changed meanwhile: the next check decides
+            if nb is None or nb.pending_exit or nb.qty * b.qty <= 0 or nb.n_stops != b.n_stops or self.covered(nb):
+                return False                 # changed meanwhile, or the other process has placed its stop: the next number would be a second one
             b, need = nb, abs(nb.qty)
-        cid = f"{self.prefix}-s-{b.key or 'none'}-{b.n_stops}"
+        cid, taken = f"{self.prefix}-s-{b.key or 'none'}-{b.n_stops}", False
         try:
             o = self.broker.submit_stop(self.sym, need, side, price, cid)
+            taken = True
             self.confirmed[cid] = self.reads
             self.log("order_confirmed", order=cid)
             got = self._wait(o["id"], done=(*STOPPING, *FINAL, "pending_cancel"), seconds=3)
@@ -1263,6 +1274,10 @@ class Runner:
         except RuntimeError as e:
             if is_duplicate(e):              # another process restored it with the same id: looked at in seconds
                 return False
+            nb = None if taken or self._flattening or isinstance(e, BrokerError) else self.safe_book()      # refused, not unanswered or wrong: "insufficient quantity" may mean that a stop of the other process holds the shares
+            if nb is not None and (self.covered(nb) or abs(nb.qty - b.qty) > EPS):
+                self.log("protected_by_the_other", qty=nb.qty, error=str(e)[:100])
+                return False                 # looked at again within a second
             self.failed = True
             self.log("protection_failed", error=str(e)[:160], qty=need)
             self.block("protection_failed")
@@ -1287,16 +1302,20 @@ class Runner:
         return None
 
     def cancelled_elsewhere(self, b: Book) -> datetime | None:
-        """When somebody else cancelled a stop of this position: an exit was begun. None: nobody did."""
+        """When somebody else last cancelled a stop of this position: an exit was begun, or a better stop is on its way
+        (``SETTLE_S``). None: nobody did. Only our own cancel of that very order counts as ours: a cancel of its parent that
+        came too late took nothing along."""
+        last = None
         for o in self.orders_seen or [] if b.key else []:
             for x in (o, *(o.get("legs") or [])):
                 mine = str(o.get("client_order_id", "")) == f"{self.prefix}-e-{b.key}" or str(x.get("client_order_id", "")).startswith(f"{self.prefix}-s-{b.key}-")
                 if x is not o and o.get("status") != "filled":
                     continue                     # the sleeping stop of an entry that ended in part: ended with it, not by a seller
-                if mine and x.get("type") == "stop" and x.get("status") in ("canceled", "pending_cancel") and not {x["id"], o["id"]} & self.cancelled:      # (a parent that we cancelled takes its stop along)
+                if mine and x.get("type") == "stop" and x.get("status") in ("canceled", "pending_cancel") and x["id"] not in self.cancelled:
                     at = x.get("canceled_at") or x.get("updated_at")
-                    return datetime.fromisoformat(at.replace("Z", "+00:00")) if at else self.now()
-        return None
+                    at = datetime.fromisoformat(at.replace("Z", "+00:00")) if at else self.now() - timedelta(seconds=SETTLE_S)
+                    last = at if last is None else max(last, at)
+        return last
 
     def not_ours_to_protect(self, b: Book, covered: bool = False) -> str | None:
         """Why a bare position must be closed instead of getting a stop, or None. Nobody can look and place
@@ -1308,7 +1327,10 @@ class Runner:
         now = self._local(self.now())
         if not time(9, 30) <= now.time() < close_time(now.date()):
             return None                              # nobody sells while the market is shut
-        why = "stop_cancelled_elsewhere" if self.cancelled_elsewhere(b) else None
+        gone = self.cancelled_elsewhere(b)
+        if gone is not None and -5 < (self.now() - gone).total_seconds() < SETTLE_S:
+            return "unknown"                         # the other process may be putting a better one in its place this moment
+        why = "stop_cancelled_elsewhere" if gone else None
         if why is None:
             if covered:
                 self.safe_at = self.now()
@@ -1392,14 +1414,16 @@ class Runner:
             self.exit_due = self.exit_due or why   # retried every minute, or every second while exposed
         return ok
 
-    def close_out(self, why: str, until: datetime) -> bool:
-        """Flatten, and keep trying until it is done or time is up."""
+    def close_out(self, why: str, until: datetime, pause: float = 5.0) -> bool:
+        """Flatten, and keep trying until it is done or time is up. ``pause`` between two rounds of attempts: the closer
+        takes a longer one, because the runner may be asking at the same time and the account has 200 requests a minute."""
         self.until = until
         try:
             while self.now() < until:
                 if self.flatten(why):
                     return True
-                self.sleep(5)
+                told = getattr(self.broker, "told_off", None)
+                self.sleep(max(pause, 15.0) if told is not None and self.mono() - told < 60 else pause)
             return False
         finally:
             self.until = None
@@ -1494,7 +1518,6 @@ class Runner:
                     # Alpaca paper, 2026-12-24), and the size is checked right after the move.
                     self.log("exit_near_stop", reason=why, note="moved all the same: the size is checked right after")
             if self.exit_mode == "stop" and self.movable(b) and not self.last_resort(why, moved):
-                keep = True
                 if moved >= EXIT_TRIES:
                     break                          # the stop works: leave it at the price and try again later
                 got = self.exit_by_stop(b, quote, STOP_PADS[min(refused, len(STOP_PADS) - 1)], why)
@@ -1744,6 +1767,10 @@ class Runner:
         if slow or not self.closer_ready():
             self.log("reject", reason="broker_slow" if slow else "closer_not_proven", signal=sig.reason, **({"note": slow} if slow else {}))
             return
+        late = self._local(self.now()) - closed_at      # the questions since the first look took time as well
+        if late > self.max_lateness:
+            self.log("reject", reason="stale_live", late_s=late.total_seconds(), signal=sig.reason)
+            return
         t0 = self.now()
         self.stop_hint, self.safe_at = sig.stop, t0
         cid = f"{self.prefix}-e-{bar.ts:%Y%m%d%H%M}{'L' if sig.side > 0 else 'S'}"
@@ -1921,9 +1948,10 @@ class Runner:
         first = datetime.combine(self.start_date, datetime.min.time()).replace(tzinfo=NY).astimezone(timezone.utc)
         bars = self.bars_fn(self.sym, min(back, first), now_utc)
         cut = self._local(now_utc)
-        self.filter = BarFilter()
+        self.filter, self.strategy = BarFilter(), self.new_strategy()
         done = []
-        for b in sorted((b for b in bars if b.ts + timedelta(minutes=1) <= cut), key=lambda b: b.ts):
+        self.came = {b.ts: b for b in bars if b.ts + timedelta(minutes=1) <= cut}
+        for b in sorted(self.came.values(), key=lambda b: b.ts):
             done += self.filter.take(b, cut)
         self.load_raw(done, now_utc)             # before the strategy sees a bar: a failure repeats all of this
         if self.filter.dropped:
@@ -1937,6 +1965,30 @@ class Runner:
         self.last_ts = done[-1].ts if done else None
         self.log("warm_up", bars=len(done), sessions=len({b.ts.date() for b in done}),
                  last=str(self.last_ts) if self.last_ts else None)
+
+    def corrected(self, new: list[Bar], cut: datetime) -> bool:
+        """The feed changed a minute that we had already used (a late trade), or sent one that was missing. The state of
+        the strategy is computed again from all the bars. What was decided then was decided with what was known then:
+        nothing is sent for it now, and the next check sees the right day. What the strategy has not seen yet (a minute that
+        was held or refused) is not replayed: it is judged live, or its signal would be used up unseen."""
+        late = [b for b in new if self.last_ts is not None and b.ts <= self.last_ts and b != self.came.get(b.ts)]
+        if not late:
+            return False
+        self.log("bar_corrected", count=len(late), bars=[str(b.ts) for b in late[:5]], new=sum(b.ts not in self.came for b in late))
+        came, used = {**self.came, **{b.ts: b for b in late}}, self.hist[-1].ts if self.hist else self.last_ts
+        flt, strategy, done = BarFilter(), self.new_strategy(), []
+        for b in sorted((b for b in came.values() if b.ts <= used), key=lambda b: b.ts):
+            good = flt.take(b, cut)
+            done += good
+            for x in good:
+                strategy.on_bar(x, None)
+        if not done or done[-1].ts != used:
+            self.came = came                     # as corrected, the last minute used is impossible: its check would come twice
+            self.log("bar_correction_refused", last_used=str(used))
+            return False
+        self.came = {t: b for t, b in came.items() if t <= used}
+        self.filter, self.strategy, self.hist, self._replay, self.last_ts = flt, strategy, done, None, used
+        return True
 
     def persist(self, fn, what: str, until: datetime, protect: bool = True):
         """Retry a start-up read, keeping the position protected meanwhile. None when time is up."""
@@ -1975,7 +2027,15 @@ class Runner:
             self.sleep(min(left, 5.0))
             self.beat()
 
-    def run(self, max_minutes: float = 340) -> list[dict]:
+    @staticmethod
+    def between_checks(at: datetime) -> datetime:
+        """The first moment from ``at`` on when the next run may take over: the strategy decides at every full and half
+        hour, and a run that starts in between would only read that bar as history (an exit at 11:00 came at 11:30)."""
+        past = (at.minute % 30) * 60 + at.second + at.microsecond / 1e6
+        late, early = 90, 26 * 60                    # the bar of the check has come and been acted on; time for the next run to start
+        return at if late <= past < early else at + timedelta(seconds=(late - past) if past < late else 1800 + late - past)
+
+    def run(self, max_minutes: float = 340, whole: bool = False) -> list[dict]:
         if self.cfg.get("enabled") is not True:
             self.log("disabled")
             b = self.guarded(self.reconcile)       # switched off, but never leaves a position bare
@@ -1990,6 +2050,8 @@ class Runner:
             return self.events
         start = self.now()
         deadline = start + timedelta(minutes=max_minutes)
+        if whole:                                  # a real session: up to 5.5 minutes longer, inside the job's own limit
+            deadline = self.between_checks(deadline)
         b = self.guarded(self.reconcile)           # protection first: needs no market data
         a = self.persist(self.broker.account, "account", deadline)
         if a is None:
@@ -2068,24 +2130,29 @@ class Runner:
             got_any = False
             while True:
                 now = self.now()
-                since = max(today_open, self.last_ts + timedelta(minutes=1) if self.last_ts else today_open)
+                since = max(today_open, self.last_ts - LATE_BARS if self.last_ts else today_open)       # the last minutes again: they may have been corrected
                 try:
                     new = self.bars_fn(self.sym, (since.replace(tzinfo=NY)).astimezone(timezone.utc), now)
                 except Exception as e:   # a failed read is retried; the stop order still protects
                     new = []
                     self.log("data_error", error=str(e)[:200])
                 cut = self._local(now)
+                if any((self.last_ts is None or x.ts > self.last_ts) and x.ts + timedelta(minutes=1) <= cut for x in new):
+                    self.guarded(self.corrected, new, cut)         # before the new bar is judged; when it fails, the old state stays
                 fresh = [x for x in sorted(new, key=lambda x: x.ts)
                          if (self.last_ts is None or x.ts > self.last_ts) and x.ts + timedelta(minutes=1) <= cut]
                 if fresh:
                     got_any = True
-                    good, seen = [], len(self.filter.dropped)
+                    good, seen, cuts = [], len(self.filter.dropped), len(self.filter.cut)
                     for x in fresh:
+                        self.came[x.ts] = x
                         self.bar_delays.append(round((cut - (x.ts + timedelta(minutes=1))).total_seconds(), 1))
                         self.last_ts = x.ts
                         good += self.filter.take(x, cut)
                     for ts, why in self.filter.dropped[seen:]:
                         self.log("bar_dropped", bar=str(ts), reason=why)
+                    for ts, side, was, used in self.filter.cut[cuts:]:
+                        self.log("wick_cut", bar=str(ts), side=side, was=was, used=round(used, 4))
                     if self.filter.held is not None:
                         self.log("bar_held", bar=str(self.filter.held.ts), close=self.filter.held.close,
                                  note="extreme move: used only if the next bar confirms it")
@@ -2118,8 +2185,10 @@ def at_work(repo: str, token: str, workflow: str, sure: bool, http=_http, now=No
         status, rows = http("GET", f"https://api.github.com/repos/{repo}/commits/{r['head_sha']}/statuses?per_page=100", h, None)
         if status != 200 or not isinstance(rows, list):
             raise RuntimeError(f"heartbeat of {workflow} -> {status}")
-        words = [x["description"].split(" ", 1) for x in rows if x.get("context") == f"pulse/{workflow.removesuffix('.yml')}/{r['id']}"]
-        beats = sorted((datetime.fromisoformat(t.replace("Z", "+00:00")), w) for w, t in (x for x in words if len(x) == 2))
+        words = [(*x["description"].split(" ", 1), x.get("created_at")) for x in rows if x.get("context") == f"pulse/{workflow.removesuffix('.yml')}/{r['id']}" and x["description"].count(" ") == 1]
+        # Both the job's own clock and GitHub's (when it received the word): a clock that is ahead keeps nobody alive.
+        words = words[::-1]                  # GitHub lists the newest first; of two in one second the later one counts
+        beats = sorted(((min(datetime.fromisoformat(t.replace("Z", "+00:00")) for t in (own, got or own)), w) for w, own, got in words), key=lambda x: x[0])
         if beats:                          # an old one may mean only that the heartbeat could not be written: no proof of absence for longer
             if beats[-1][1] == "alive" and (now - beats[-1][0]).total_seconds() < (CLOSER_PULSE_S if sure else 3 * PULSE_S):
                 return beats[-1][0]
@@ -2272,7 +2341,7 @@ def main(argv=None) -> int:
             r.log("resume", note="entries allowed again if enabled is true on main" if not code
                   else "unknown entries remain: they go on blocking")
         else:
-            r.run(a.max_minutes)
+            r.run(a.max_minutes, whole=True)
             code = 1 if r.failed else 0
     finally:
         beat.stop()

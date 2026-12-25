@@ -1,0 +1,52 @@
+26340 decisions, 118 days, IWM, QQQ, SPY
+
+information coefficient with the next 5 minutes (rank corr per day, mean, t):
+  ret_open         -0.1377  t -21.28  (level: t vs 0 is not valid)
+  vwap_dist        -0.1256  t -17.42  (level: t vs 0 is not valid)
+  poc_dist         -0.0887  t -11.15  (level: t vs 0 is not valid)
+  ret_30           -0.0527  t -6.02
+  ret_5            -0.0460  t -4.18
+  x_ret_5          -0.0425  t -3.52
+  ret_15           -0.0361  t -3.74
+  ret_1            -0.0325  t -3.51
+  x_ret_1          -0.0273  t -2.6
+  quote_rate       +0.0271  t 3.13
+  imb_5            -0.0265  t -4.0
+  spread_bps       +0.0257  t 4.21
+  trade_rate_5     +0.0257  t 2.55
+  imb_1            -0.0239  t -3.81
+distance from the open against its sign-flip null: {'observed': -0.1377, 'null_mean': -0.1264, 'null_p05': -0.1351, 'null_p95': -0.1164, 'p_at_or_below': 0.02, 'days': 118}
+tick rule agrees with Lee-Ready: 0.8169
+
+h = 5 min, 98 test days; net bps per trade by slippage per side (verdict at 0.25):
+model                IC  trades   gross    0.0    0.1   0.25    0.5    1.0      t sharpe    DSR  verdict
+catboost_bars   +0.0005    2895  -0.309 -1.298 -1.498 -1.798 -2.298 -3.298  -3.88  -5.72      0  no_edge_after_costs
+catboost_flow   +0.0038    2497  -0.228 -1.194 -1.394 -1.694 -2.194 -3.194  -4.27  -5.66      0  no_edge_after_costs
+ridge_flow      +0.0243    1270  -0.071 -0.846 -1.046 -1.346 -1.846 -2.846  -1.78  -2.62    0.0  no_edge_after_costs
+rule_ofi        +0.0021    9461  -0.064  -1.04  -1.24  -1.54  -2.04  -3.04 -12.95 -18.24      0  no_edge_after_costs
+rule_micro      +0.0096    8802   0.132 -0.943 -1.143 -1.443 -1.943 -2.943 -14.68 -23.24      0  no_edge_after_costs
+rule_imb5       -0.0180    8347  -0.201 -1.166 -1.366 -1.666 -2.166 -3.166 -16.14 -24.51      0  no_edge_after_costs
+rule_momentum   -0.0137    9155  -0.116 -1.166 -1.366 -1.666 -2.166 -3.166  -9.05 -15.69      0  no_edge_after_costs
+rule_reversal   +0.0137    9155   0.116 -0.923 -1.123 -1.423 -1.923 -2.923  -8.64  -14.2      0  no_edge_after_costs
+
+h = 15 min, 98 test days; net bps per trade by slippage per side (verdict at 0.25):
+model                IC  trades   gross    0.0    0.1   0.25    0.5    1.0      t sharpe    DSR  verdict
+catboost_bars   +0.0040    2759  -0.507 -1.489 -1.689 -1.989 -2.489 -3.489  -3.29  -5.25    0.0  no_edge_after_costs
+catboost_flow   +0.0247    2686    0.14 -0.843 -1.043 -1.343 -1.843 -2.843   -2.3  -3.55    0.0  no_edge_after_costs
+ridge_flow      +0.0453    3435  -0.209 -1.139 -1.339 -1.639 -2.139 -3.139  -3.03  -4.72    0.0  no_edge_after_costs
+rule_ofi        +0.0131    4197   0.174 -0.813 -1.013 -1.313 -1.813 -2.813  -3.75  -6.16    0.0  no_edge_after_costs
+rule_micro      +0.0100    4464   0.005 -1.065 -1.265 -1.565 -2.065 -3.065  -6.23 -10.32    0.0  no_edge_after_costs
+rule_imb5       -0.0195    4384   -0.49 -1.455 -1.655 -1.955 -2.455 -3.455 -10.16 -16.26      0  no_edge_after_costs
+rule_momentum   -0.0128    4123  -0.283 -1.314 -1.514 -1.814 -2.314 -3.314  -4.72  -8.02      0  no_edge_after_costs
+rule_reversal   +0.0128    4123   0.283 -0.739 -0.939 -1.239 -1.739 -2.739  -3.44  -5.78    0.0  no_edge_after_costs
+
+h = 30 min, 98 test days; net bps per trade by slippage per side (verdict at 0.25):
+model                IC  trades   gross    0.0    0.1   0.25    0.5    1.0      t sharpe    DSR  verdict
+catboost_bars   +0.0172    2547   0.059 -0.981 -1.181 -1.481 -1.981 -2.981  -2.44   -3.9    0.0  no_edge_after_costs
+catboost_flow   +0.0416    2577   0.345 -0.675 -0.875 -1.175 -1.675 -2.675   -1.8  -2.87    0.0  no_edge_after_costs
+ridge_flow      +0.0400    2767   0.696 -0.298 -0.498 -0.798 -1.298 -2.298  -0.87  -1.47    0.0  no_edge_after_costs
+rule_ofi        +0.0095    2349  -0.749 -1.728 -1.928 -2.228 -2.728 -3.728  -2.89  -5.03    0.0  no_edge_after_costs
+rule_micro      +0.0028    2583  -0.141 -1.193 -1.393 -1.693 -2.193 -3.193  -3.02  -5.55    0.0  no_edge_after_costs
+rule_imb5       -0.0249    2585  -0.796  -1.76  -1.96  -2.26  -2.76  -3.76  -4.98  -8.02    0.0  no_edge_after_costs
+rule_momentum   -0.0481    2420  -0.376  -1.38  -1.58  -1.88  -2.38  -3.38  -3.29  -5.27    0.0  no_edge_after_costs
+rule_reversal   +0.0481    2420   0.376 -0.657 -0.857 -1.157 -1.657 -2.657  -2.04  -3.29    0.0  no_edge_after_costs

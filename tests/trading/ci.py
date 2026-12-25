@@ -14,6 +14,7 @@ import unittest
 FORECAST = "needs pandas < 3 (requirements-forecast.lock.txt): the next step of the same job runs the module in that environment, where nothing may be skipped"
 SKIPS = {
     "test_forecast.Forecast.*": FORECAST,
+    "test_forecast.Clock.*": FORECAST,
     "test_confirm.Confirm.test_registered_files_are_unchanged": "asked before the run only: the result is stored, and its lock names the files of that commit",
     "test_batch1b.Batch1b.test_registered_files_are_unchanged": "asked before the run only: both phases have run",
 }

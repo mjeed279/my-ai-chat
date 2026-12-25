@@ -1,0 +1,11 @@
+transformers==4.57.3
+safetensors==0.6.2
+numpy==2.2.6
+# what torch 2.8.0 for the CPU needs; torch itself comes from its own index
+filelock
+typing-extensions
+sympy
+networkx
+jinja2
+fsspec
+setuptools

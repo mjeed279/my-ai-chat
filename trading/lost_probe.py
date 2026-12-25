@@ -115,7 +115,10 @@ class LostProbe(StopProbe):
             except BrokerError:
                 out["really_lost"] = True                     # then this round shows no ignored answer
         elif how == "cut":
-            self.cutter("PATCH", self.b.base + path, self.b.h, body)
+            try:
+                self.cutter("PATCH", self.b.base + path, self.b.h, body)
+            except (OSError, http.client.HTTPException) as e:
+                out["cut_failed"] = type(e).__name__          # it may have arrived all the same: the search tells
         found = self.search(cid, out)
         out["arrived"] = found is not None
         if found is None:

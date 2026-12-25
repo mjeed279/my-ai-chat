@@ -39,8 +39,9 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from . import public, pulse
-from .paper import EPS, FINAL, STOPPING, AlpacaPaper, Runner, _http, at_work, iex_quote, is_duplicate
+from .paper import EPS, FINAL, SETTLE_S, STOPPING, AlpacaPaper, Runner, _http, at_work, iex_quote, is_duplicate
 
+PART = timedelta(seconds=0.5)        # so long after a part has filled the rest mostly has too
 GRACE = timedelta(seconds=2)        # a living runner is mostly faster; when it is not, the broker takes only one of the two
 WAITS = timedelta(seconds=45)       # an exit of ours that works already is left alone for so long
 ALONE = timedelta(minutes=5)        # longer than the hand-over from one job to the next
@@ -116,6 +117,8 @@ class Closer:
         self.alone_since: datetime | None = None
         self.fine_at: datetime | None = None         # the last look that showed nothing held, or all of it covered
         self.acted = False
+        self.unknown = False
+        self.ended: dict = {}                        # leftovers whose end was asked for, and when
 
     def reason(self, b, close: datetime) -> str | None:
         """Why our position must be closed now, or None."""
@@ -124,18 +127,27 @@ class Closer:
             self.bare_since = self.alone_since = None
             self.fine_at = now
             return None
+        if b.entry_side and b.qty * b.entry_side < 0:
+            return "flipped"                         # two sales met: never protected, closed at once
         if self.r.covered(b):
             self.bare_since, self.fine_at = None, now
         elif self.bare_since is None:                # looks that failed since the last good one count as well, up to ``GRACE``
             since = now if self.fine_at is None else min(now, self.fine_at + LOOK_S * timedelta(seconds=1))
             gone = self.r.cancelled_elsewhere(b)      # an exit was begun: the broker says since when the stop is gone
+            for o in self.r.orders_seen or []:        # an entry filled in part: the broker says since when its shares are bare
+                if b.key and str(o.get("client_order_id", "")) == f"{self.r.prefix}-e-{b.key}" and o.get("status") == "partially_filled" and o.get("updated_at"):
+                    gone = min(gone or now, datetime.fromisoformat(o["updated_at"].replace("Z", "+00:00")) + PART)
             self.bare_since = max(min(since, gone or now), now - GRACE)
         absent = False
         try:
             absent = not self.alive_fn()
             self.alone_since = (self.alone_since or now) if absent else None
         except Exception as e:                       # an error neither proves an absence nor forgets a proven one
-            self.r.log("runner_unknown", error=f"{type(e).__name__}: {e}"[:160], absent_since=self.alone_since)
+            if not self.unknown:
+                self.r.log("runner_unknown", error=f"{type(e).__name__}: {e}"[:160], absent_since=self.alone_since)
+            self.unknown = True
+        else:
+            self.unknown = False
         if now >= close - LEAD:
             return "close"
         if self.bare_since and now - self.bare_since >= (WAITS if b.pending_exit else GRACE):
@@ -166,6 +178,22 @@ class Closer:
             out += sum(float(x["qty"]) - float(x.get("filled_qty") or 0) for x in stops if x.get("type") == "stop" and x.get("status") in STOPPING and (x.get("side") == "buy") == (qty < 0))
         return "covered" if abs(out - abs(qty)) < EPS and abs(qty - last.qty) < EPS else "look"
 
+    def tidy(self, b) -> bool:
+        """Nothing is held, and a stop or an exit of ours still works: with the runner dead nobody else ends it, and when
+        it sells, the position turns. An entry that is on its way is left alone, with its sleeping stop. True when it acted."""
+        if b.qty or b.working_entries(self.r.prefix):
+            return False
+        did = False
+        for o in b.open_ours:
+            last = self.ended.get(o["id"])
+            if last is not None and self.r.now() - last < timedelta(seconds=5):
+                continue                             # asked already: the broker takes its time
+            self.ended[o["id"]] = self.r.now()
+            did = True
+            if self.r.cancel(o["id"]) and last is None:
+                self.r.log("closer_cancelled_leftover", order=o.get("client_order_id"))
+        return did
+
     def help(self, b) -> None:
         """A bare position, for ``GRACE``: the stop that is missing, or the exit that was begun."""
         r = self.r
@@ -188,7 +216,8 @@ class Closer:
         qty = r.broker_qty()[0]
         if not r.owns(b, qty) or b.pending_exit:
             return                                   # a fill in flight, others' shares, or an exit at work: looked at again at once
-        if r.cancelled_elsewhere(b) and not b.stops() and b.key:
+        gone = r.cancelled_elsewhere(b)
+        if gone and r.now() - gone >= timedelta(seconds=SETTLE_S) and not b.stops() and b.key:
             # Whoever cancelled the stop did not send the exit. Its own id, so the broker takes one of the two; only the
             # position was asked for in between. (The long way round took four requests more: stress seed 266.)
             cid = f"{r.prefix}-x-{b.key}-{b.n_exits}"
@@ -202,6 +231,13 @@ class Closer:
                     raise
             return
         r.ensure_protection(b)                       # places the stop, or finishes the exit when a stop had been cancelled
+
+    def pace(self) -> float:
+        """How soon to look again at a bare position: at once in the seconds that count, then slower. Runner and closer
+        together may ask 200 times a minute, and a broker that has said "too many" gets a pause."""
+        if self.r.now() - self.bare_since < 3 * GRACE + timedelta(seconds=9):
+            return BARE_S                            # whatever the broker says of the number of requests: these are the ones that matter
+        return 5.0 if self.r.broker.told_off is not None and self.r.mono() - self.r.broker.told_off < 20 else LOOK_S
 
     def cause(self) -> str:
         """Whose fault: told apart, because one is ours and the other is not."""
@@ -221,6 +257,7 @@ class Closer:
             r.log("closer_blind", note="the broker's calendar cannot be read")
             return False
         if not clock["is_open"]:
+            self.fit_fn(True)                        # the broker answers; until the open there is nothing to watch
             wait = (datetime.fromisoformat(clock["next_open"]) - r.now()).total_seconds()
             if wait > 70 * 60:
                 b = r.safe_book()
@@ -234,7 +271,7 @@ class Closer:
         close = datetime.fromisoformat(clock["next_close"]).astimezone(timezone.utc)
         r.close_utc = close
         r.log("closer_watching", close=close.isoformat())
-        ok, qty, seen, mark, blind, last = True, None, r.now(), r.now(), False, None
+        ok, qty, seen, mark, blind, last, once = True, None, r.now(), r.now(), False, None, False
         while r.now() < close - timedelta(seconds=10):
             if r.now() >= deadline:
                 if qty is None:                      # the last look showed nothing: not a watch handed over in order
@@ -250,7 +287,8 @@ class Closer:
                     self.full_at = r.now()
             last = b
             qty = None if b is None else b.qty
-            self.fit_fn(b is not None or r.now() - seen <= UNFIT)
+            once = once or b is not None
+            self.fit_fn(b is not None or once and r.now() - seen <= UNFIT)        # nothing is promised before the first look
             if b is not None:
                 if blind:
                     r.log("closer_sees", qty=qty)
@@ -262,6 +300,8 @@ class Closer:
             elif not blind and r.now() - seen > BLIND:
                 ok, blind = False, True
                 r.log("closer_blind", since=seen.strftime("%Y-%m-%dT%H:%M:%SZ"), cause="broker", note="the broker's history cannot be read")
+            if b is not None and not b.qty and b.open_ours:
+                ok = not r.guarded(self.tidy, b) and ok
             why = self.reason(b, close) if b is not None else None
             if why == "bare" and not b.pending_exit and r.now() - self.bare_since < WAITS:       # later it is closed, or refused aloud
                 sent = len(r.confirmed)
@@ -272,7 +312,7 @@ class Closer:
                 if len(r.confirmed) > sent or r.failed:      # an order of its own was taken: the runner should have done it
                     ok = False
                 self.full_at = None
-                r.sleep(BARE_S)
+                r.sleep(self.pace())
                 continue
             if why:
                 ok = False
@@ -280,14 +320,14 @@ class Closer:
                     r.log("closer_acting", reason=why, qty=b.qty, cause=self.cause())
                 self.acted = True
                 until = min(close - timedelta(seconds=10), r.now() + timedelta(minutes=2))
-                if r.guarded(r.close_out, f"closer_{why}", until):
+                if r.guarded(r.close_out, f"closer_{why}", until, 15.0):
                     self.acted, self.bare_since, self.alone_since = False, None, None
                 continue
             if b is not None and not self.bare_since:
                 self.acted = False
             if b is None or self.bare_since:
                 self.full_at = None                          # nothing or something bare was seen: the next look is a whole one
-            r.sleep(IDLE_S if qty == 0 else BARE_S if self.bare_since else LOOK_S if qty is not None else 1.0)
+            r.sleep(IDLE_S if qty == 0 else self.pace() if self.bare_since else LOOK_S if qty is not None else 2.0)
         b = r.guarded(r.safe_book)
         if b is None or b.qty:
             r.log("leftover_position", qty=None if b is None else b.qty, note="the independent closer could not close it")
@@ -351,7 +391,7 @@ def main(argv=None) -> int:
             public.show(line)
             out.write(line + "\n")
             out.flush()
-        beat = pulse.Pulse("paper-closer", every=30.0).start()
+        beat = pulse.Pulse("paper-closer", every=30.0, sees=False).start()        # "alive" only after the first look
         try:
             r = Runner(cfg, broker, lambda *x: [], log=log, sleep_fn=beat.sleep, quote_fn=lambda s: iex_quote(s, key, secret))
             seen = Aside(30, lambda: runner_at_work(repo, token)).start()

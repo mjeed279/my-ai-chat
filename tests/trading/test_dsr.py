@@ -5,6 +5,7 @@ import tempfile
 import unittest
 
 from tests.trading.helpers import bars  # noqa: F401  (sets sys.path)
+from trading.backtest import LIQUIDITY
 from trading.metrics import deflated_sharpe, expected_max_sharpe, probabilistic_sharpe
 from trading.research import trials_total, verdict
 
@@ -41,7 +42,7 @@ class Deflated(unittest.TestCase):
     def test_verdict_uses_dsr(self):
         s = {"trades": 500, "psr": 0.99, "dsr": 0.6, "avg_r": 0.1, "profit_factor": 1.3}
         self.assertEqual(verdict(s), "no_edge_after_costs")
-        self.assertEqual(verdict({**s, "dsr": 0.97}), "candidate_for_paper_trading")
+        self.assertEqual(verdict({**s, "dsr": 0.97}, harsh={k: {"total_return": .1, "avg_r": .1} for k in LIQUIDITY}), "candidate_for_paper_trading")
 
 
 class TrialLedger(unittest.TestCase):

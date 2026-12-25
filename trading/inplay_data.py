@@ -22,7 +22,7 @@ import numpy as np
 
 from . import inplay as I
 from . import scanner_data as SD
-from .alpaca_data import NY
+from .alpaca_data import NY, next_token
 from .flow import Client, market_busy
 from .gate import write_json
 
@@ -62,14 +62,14 @@ def seconds(day: str, stamps: list[str]) -> np.ndarray:
 def rows(client: Client, kind: str, symbol: str, day: str, start: float, end: float, feed: str = "sip", asof: str = "-") -> list[dict]:
     """Every row of [start, end) in time order. The source includes ``end``; the last instant is dropped here."""
     import urllib.parse
-    out, token = [], None
+    out, token, seen = [], None, set()
     while True:
         q = {"symbols": symbol, "start": rfc(day, start), "end": rfc(day, end), "feed": feed, "limit": 10000, "sort": "asc", "asof": asof}
         if token:
             q["page_token"] = token
         page = client.get(f"https://data.alpaca.markets/v2/stocks/{kind}?" + urllib.parse.urlencode(q))
         out += (page.get(kind) or {}).get(symbol) or []
-        token = page.get("next_page_token")
+        token = next_token(page, seen)
         if not token:
             break
     t = seconds(day, [r["t"] for r in out])

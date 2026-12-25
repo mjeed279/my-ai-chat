@@ -112,11 +112,21 @@ class Mutation(unittest.TestCase):
 
     def test_every_target_exists_with_its_functions_and_tests(self):
         for path, (only, names) in mutate.TARGETS.items():
+            path = path.partition(":")[0]
             self.assertTrue(mutate.mutants(path, read(path), only), path)
             self.assertLessEqual(set(only or []), set(mutate.owners(ast.parse(read(path))).values()), path)
             loader = unittest.TestLoader()
             self.assertGreater(loader.loadTestsFromNames([mutate.T + n for n in names]).countTestCases(), 0)
             self.assertEqual(loader.errors, [])
+
+
+class Queue(unittest.TestCase):
+    def test_no_waiting_run_of_the_bot_is_thrown_out(self):
+        """60: GitHub kept one waiting run per group and cancelled it for the next. Tried on 2026-12-25: three waited together."""
+        for name in ("paper-trading", "paper-closer"):
+            block = read(".github", "workflows", name + ".yml").split("\nconcurrency:\n")[1].split("\njobs:")[0]
+            self.assertRegex(block, r"(?m)^  queue: max\b")
+            self.assertRegex(block, r"(?m)^  cancel-in-progress: false$")
 
 
 class Locks(unittest.TestCase):
@@ -144,13 +154,38 @@ class Locks(unittest.TestCase):
                     self.assertEqual(have[m[1]][0], m[2])
 
     def test_the_workflows_install_nothing_else(self):
+        """No workflow but the frozen one may fetch a package that a lock does not name with its hash."""
         for path in glob.glob(os.path.join(ROOT, ".github", "workflows", "*.yml")):
-            text = read(path)
-            if "trading" not in text or os.path.basename(path) in (FROZEN, "lora-cpu.yml"):
+            name = os.path.basename(path)
+            if name == FROZEN:
                 continue
-            for line in text.splitlines():
-                if re.search(r"\bpip install\b", line) and "python -m pip install playwright" not in line and "gitingest" not in line:
-                    self.assertRegex(line, r"--require-hashes --only-binary :all: .*-r trading/requirements-[a-z]+\.lock\.txt", os.path.basename(path))
+            for line in read(path).splitlines():
+                code = line.split(" #")[0]
+                if re.search(r"\bpip (install|download)\b", code):
+                    if name == "lora-cpu.yml" and "torch" in code:       # not on PyPI: one exact build, nothing with it, its hash printed
+                        self.assertRegex(code, r"--no-deps .*(torch==2\.8\.0\+cpu$|--no-index wheel/torch-2\.8\.0\+cpu-\*\.whl$)")
+                        continue
+                    self.assertRegex(code, r"--require-hashes --only-binary :all: .*-r (trading/requirements-[a-z]+\.lock|(\.\./)?\.github/locks/[a-z]+)\.txt", name)
+                    self.assertTrue(os.path.exists(os.path.join(ROOT, re.search(r"-r (?:\.\./)?(\S+)", code)[1])), line)
+                self.assertNotRegex(code, r"\bnpx\b|\bnpm (install|i|exec)\b", name)
+                if "npm ci" in code and "--prefix" in code:
+                    where = re.search(r'--prefix "?(?:\$GITHUB_WORKSPACE/)?([\w./-]+)', code)[1]
+                    self.assertTrue(os.path.exists(os.path.join(ROOT, where, "package-lock.json")), line)
+
+    def test_the_other_locks_name_every_package_with_its_hash(self):
+        folder = os.path.join(ROOT, ".github", "locks")
+        for path in (*glob.glob(os.path.join(folder, "*", "package.json")), os.path.join(ROOT, "design", "package.json")):
+            want, lock = json.loads(read(path)), json.loads(read(os.path.join(os.path.dirname(path), "package-lock.json")))["packages"]
+            for d, v in {**want.get("dependencies", {}), **want.get("devDependencies", {})}.items():
+                self.assertEqual(lock["node_modules/" + d]["version"], v)
+            for name, p in lock.items():
+                self.assertTrue(not name or p.get("inBundle") or (p["integrity"].startswith("sha512-") and p["resolved"].startswith("https://registry.npmjs.org/")), name)
+        for path in glob.glob(os.path.join(folder, "*.in")):
+            text = read(path[:-3] + ".txt")
+            for line in read(path).splitlines():
+                if "==" in line:
+                    self.assertIn(line + " \\", text)
+            self.assertEqual(len(re.findall(r"^\S+==\S+.* \\$", text, re.M)), len(re.findall(r"^[a-z].*==", text, re.M)))
 
 
 class Workflows(unittest.TestCase):

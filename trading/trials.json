@@ -241,6 +241,118 @@
       "note": "Seen by earlier trials, so no untouched sample.",
       "result": "inconclusive: Sharpe 0.915 (5-95 %: 0.07 to 1.62), p 0.051, doubled costs 0.40, one minute later 0.54; without the best 1 % of trades (7 of 633) it loses",
       "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/51760856615"
+    },
+    {
+      "date": "2026-12-25",
+      "strategy": "noise_momentum (same fixed rules) with the final simulators, SIP bars, four cost models",
+      "configs": 2,
+      "symbols": [
+        "SPY",
+        "QQQ",
+        "IWM"
+      ],
+      "period": "2024-01-01..2026-12-24",
+      "note": "Recalculation with the final simulators (#156), not new evidence: the period had been seen by earlier trials. Counted as trials to be on the dear side.",
+      "result": "no_edge_after_costs in all 24 cells. QQQ long/short: Sharpe 1.33 at zero cost, 0.71 at NBBO costs, 0.43 at fixed costs, -0.71 at dynamic costs",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/51824436748"
+    },
+    {
+      "date": "2026-12-25",
+      "strategy": "orb (OpeningRangeBreakout, long only) with the final simulators, SIP bars",
+      "configs": 12,
+      "symbols": [
+        "SPY",
+        "QQQ",
+        "IWM"
+      ],
+      "period": "2024-01-01..2026-12-24",
+      "note": "Recalculation with the final simulators (#156), not new evidence: the period had been seen by earlier trials. Counted as trials to be on the dear side.",
+      "result": "no_edge_after_costs on all three: walk-forward Sharpe -1.64 SPY, -1.22 QQQ, -0.90 IWM; each stopped at the 5 % loss limit",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/51824391293"
+    },
+    {
+      "date": "2026-12-25",
+      "strategy": "orb (OpeningRangeBreakout, long only) with the final simulators, IEX bars",
+      "configs": 12,
+      "symbols": [
+        "SPY",
+        "QQQ",
+        "IWM"
+      ],
+      "period": "2024-01-01..2026-12-24, IEX has no 2025-03-10",
+      "note": "Recalculation with the final simulators (#156), not new evidence: the period had been seen by earlier trials. Counted as trials to be on the dear side.",
+      "result": "no_edge_after_costs on all three: walk-forward Sharpe -1.34 SPY, -0.62 QQQ, -1.16 IWM",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/51829074141"
+    },
+    {
+      "date": "2026-12-25",
+      "strategy": "ml_catboost walk-forward with the final simulators",
+      "configs": 8,
+      "symbols": [
+        "SPY",
+        "QQQ",
+        "IWM"
+      ],
+      "period": "2024-01-01..2026-12-24",
+      "note": "Recalculation with the final simulators (#156), not new evidence: the period had been seen by earlier trials. Counted as trials to be on the dear side.",
+      "result": "no_edge_after_costs at 5, 15, 30 and 60 minutes with both cost models: -1.6 to -9.0 bps a trade",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/51824389085"
+    },
+    {
+      "date": "2026-12-25",
+      "strategy": "regime-based dynamic strategy selection with the final simulators",
+      "configs": 14,
+      "symbols": [
+        "SPY",
+        "QQQ",
+        "IWM"
+      ],
+      "period": "2024-01-01..2026-12-24",
+      "note": "Recalculation with the final simulators (#156), not new evidence: the period had been seen by earlier trials. Counted as trials to be on the dear side.",
+      "result": "no positive verdict: every rule and selection loses after costs or has too few trades",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/51824389085"
+    },
+    {
+      "date": "2026-12-25",
+      "strategy": "MLForecast and tsfresh vs simple statistical models with the final simulators",
+      "configs": 16,
+      "symbols": [
+        "SPY",
+        "QQQ",
+        "IWM"
+      ],
+      "period": "2024-01-01..2026-12-24",
+      "note": "Recalculation with the final simulators (#156), not new evidence: the period had been seen by earlier trials. Counted as trials to be on the dear side.",
+      "result": "no positive verdict: every model loses after costs or has too few trades",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/51824389085"
+    },
+    {
+      "date": "2026-12-25",
+      "strategy": "order-flow models on the SIP tape with the final simulators",
+      "configs": 24,
+      "symbols": [
+        "SPY",
+        "QQQ",
+        "IWM"
+      ],
+      "period": "the 61 sessions to 2026-12-24 that the download reached (of 120 asked for)",
+      "note": "Recalculation with the final simulators (#156), not new evidence: the period had been seen by earlier trials. Counted as trials to be on the dear side.",
+      "result": "no_edge_after_costs for every model, horizon and slippage judged",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/51826499911"
+    },
+    {
+      "date": "2026-12-25",
+      "strategy": "order-flow models on the SIP tape with the final simulators, 118 sessions",
+      "configs": 24,
+      "symbols": [
+        "SPY",
+        "QQQ",
+        "IWM"
+      ],
+      "period": "118 sessions to 2026-12-24 (120 asked for)",
+      "note": "Recalculation with the final simulators (#156), not new evidence: the period had been seen by earlier trials. Counted as trials to be on the dear side.",
+      "result": "no_edge_after_costs for every model, horizon and slippage judged",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/51829359471"
     }
   ]
 }

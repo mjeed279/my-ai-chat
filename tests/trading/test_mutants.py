@@ -39,6 +39,32 @@ class Filter(unittest.TestCase):
         self.assertEqual(self.after(200.0, 150.0, max_minute_move=0.5), [150.0])                       # exactly the limit is no jump
 
 
+    def wicks(self, n, size, *bars):
+        """``n`` minutes of the same size, then (open, high, low, close) each: what is used of it."""
+        f, now, out = BarFilter(), T + timedelta(hours=2), []
+        for i in range(n):
+            f.take(Bar("Q", T + timedelta(minutes=i), 100, 100 + size / 2, 100 - size / 2, 100, 100), now)
+        for i, b in enumerate(bars):
+            x, = f.take(Bar("Q", T + timedelta(minutes=n + i), *b, 100), now)
+            out.append((round(x.high, 6), round(x.low, 6)))
+        return out, [(k, was, round(used, 6)) for _, k, was, used in f.cut]
+
+    def test_a_wick_is_cut_to_what_a_usual_minute_can_be(self):
+        far = (100, 104, 96, 100)
+        self.assertEqual(self.wicks(10, .2, far), ([(101.6, 98.4)], [("high", 104, 101.6), ("low", 96, 98.4)]))         # eight usual minutes of 0.2 %
+        self.assertEqual(self.wicks(9, .2, far, far), ([(104, 96), (101.6, 98.4)], [("high", 104, 101.6), ("low", 96, 98.4)]))      # nine are too few to say
+        self.assertEqual(self.wicks(10, .02, far)[0], [(100.5, 99.5)])                                                  # half a percent is always believed
+        self.assertEqual(self.wicks(10, .2, (100, 101.5, 98.5, 100)), ([(101.5, 98.5)], []))
+        self.assertEqual(self.wicks(10, .2, (100, 104, 100, 101), (101, 102, 96, 100), (101, 101, 101, 101)),
+                         ([(102.616, 100), (102, 98.4), (101, 101)], [("high", 104, 102.616), ("low", 96, 98.4)]))                            # from the body, not from the open or the close
+
+    def test_the_usual_minute_is_that_of_the_last_half_hour(self):
+        """Sixteen of thirty: the middle one is small with thirty, and with one more it is not."""
+        small, big = (100, 100.1, 99.9, 100), (100, 100.5, 99.5, 100)
+        self.assertEqual(self.wicks(0, 0, *[big] * 16, *[small] * 15, (100, 104.9, 100, 100))[0][-1], (104.8, 100))
+        self.assertEqual(self.wicks(0, 0, *[big] * 16, *[small] * 16, (100, 104, 100, 100))[0][-1], (101.6, 100))
+
+
 class Closer(unittest.TestCase):
     """The independent closer: the moment at which it acts, and what counts as watching."""
 
@@ -74,6 +100,22 @@ class Closer(unittest.TestCase):
             self.assertEqual(self.since, timedelta(seconds=since))
         self.assertEqual((self.reason(None, alone=closer.ALONE), self.reason(None, alone=closer.ALONE - us)), ("alone", None))
         self.assertIsNone(self.reason(closer.LEAD, qty=0))
+
+    def test_a_part_of_a_share_that_has_not_turned(self):
+        self.assertEqual([self.reason(None, qty=q, side=s) for q, s in ((.5, 1), (-.5, -1), (.5, -1), (-.5, 1), (5, 0))], [None, None, "flipped", "flipped", None])
+
+    def test_github_not_answering_is_written_down_once_each_time(self):
+        said, answers = [], iter([RuntimeError(), RuntimeError(), True, RuntimeError()])
+
+        def alive():
+            x = next(answers)
+            if isinstance(x, Exception):
+                raise x
+            return x
+        r = SimpleNamespace(now=lambda: T, covered=lambda b: True, log=lambda kind, **k: said.append(kind), cancelled_elsewhere=lambda b: None)
+        c = closer.Closer(r, alive)
+        n = [c.reason(SimpleNamespace(qty=5, pending_exit=False, entry_side=1), T + timedelta(hours=1)) or len(said) for _ in range(4)]
+        self.assertEqual(n, [1, 1, 1, 2])
 
     def test_what_counts_as_watching(self):
         a, b = datetime(2026, 1, 20, 15, tzinfo=timezone.utc), datetime(2026, 1, 20, 16, tzinfo=timezone.utc)
@@ -366,6 +408,20 @@ class Protect(unittest.TestCase):
         r.ensure_protection(self.book(5))
         self.assertEqual((looks, self.closed), ([], ["protection_failed"]))     # it may have arrived: closing cancels it first
 
+    def test_a_wrong_answer_to_our_own_stop_is_not_excused_by_the_list(self):
+        r = self.runner({"qty": "48"})
+        r.safe_book = lambda: self.book(5, {})
+        r.ensure_protection(self.book(5))
+        self.assertEqual(self.closed, ["protection_failed"])
+
+    def test_a_turned_position_gets_no_stop(self):
+        for q, side, turned in ((5, -1, True), (-5, 1, True), (.5, -1, True), (.5, 1, False), (-.5, -1, False), (5, 0, False)):
+            r = self.runner(exposed=False, failed=False)
+            got = r.ensure_protection(self.book(q, entry_side=side))
+            self.assertEqual((got, bool(self.sent)), (not turned, not turned), (q, side))
+            if turned:
+                self.assertTrue(r.exposed and r.failed)
+
     def test_after_ours_is_cancelled_only_an_unchanged_book_gets_a_new_one(self):
         for nb, sends in ((self.book(5), True), (self.book(4), True), (self.book(5, n_stops=1), False), (self.book(5, {}), False), (self.book(-5), False), (self.book(5, pending_exit=True), False), (None, False)):
             r = self.runner(wrong_price=lambda b, s: None, cancel_and_settle=lambda o: True)
@@ -535,7 +591,7 @@ class Protect(unittest.TestCase):
                              ([entry], ("e",), "stop_cancelled_elsewhere"), ([{**entry, "status": "canceled"}], (), None), ([{**stop, "status": "expired"}], (), None), ([{**stop, "client_order_id": "t-s-old-0"}], (), None), ([{**stop, "type": "market"}], (), None)):
             self.assertEqual(ask(o, cancelled=set(gone))[0], why, (o, gone))
         ago = lambda n, **k: {**stop, **k, "canceled_at": (t0 - timedelta(seconds=n)).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")}  # noqa: E731
-        self.assertEqual([ask([ago(n)])[0] for n in (-6, -1, 0, paper.SETTLE_S - .1, paper.SETTLE_S, 60)], ["stop_cancelled_elsewhere"] + ["unknown"] * 3 + ["stop_cancelled_elsewhere"] * 2)
+        self.assertEqual([ask([ago(n)])[0] for n in (-5.5, -5, -1, 0, paper.SETTLE_S - .1, paper.SETTLE_S, 60)], ["stop_cancelled_elsewhere"] * 2 + ["unknown"] * 3 + ["stop_cancelled_elsewhere"] * 2)
         self.assertEqual(ask([{**ago(0), "status": "pending_cancel", "canceled_at": None, "updated_at": ago(1)["canceled_at"]}])[0], "unknown")
         self.assertIsNone(ask([stop], open_=False)[0])
         s = lambda x: timedelta(seconds=x)  # noqa: E731

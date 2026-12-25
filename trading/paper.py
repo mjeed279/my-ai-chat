@@ -1254,9 +1254,10 @@ class Runner:
             if nb is None or nb.pending_exit or nb.qty * b.qty <= 0 or nb.n_stops != b.n_stops or self.covered(nb):
                 return False                 # changed meanwhile, or the other process has placed its stop: the next number would be a second one
             b, need = nb, abs(nb.qty)
-        cid = f"{self.prefix}-s-{b.key or 'none'}-{b.n_stops}"
+        cid, taken = f"{self.prefix}-s-{b.key or 'none'}-{b.n_stops}", False
         try:
             o = self.broker.submit_stop(self.sym, need, side, price, cid)
+            taken = True
             self.confirmed[cid] = self.reads
             self.log("order_confirmed", order=cid)
             got = self._wait(o["id"], done=(*STOPPING, *FINAL, "pending_cancel"), seconds=3)
@@ -1273,7 +1274,7 @@ class Runner:
         except RuntimeError as e:
             if is_duplicate(e):              # another process restored it with the same id: looked at in seconds
                 return False
-            nb = None if self._flattening or isinstance(e, BrokerError) else self.safe_book()      # refused, not unanswered: "insufficient quantity" may mean that a stop of the other process holds the shares
+            nb = None if taken or self._flattening or isinstance(e, BrokerError) else self.safe_book()      # refused, not unanswered or wrong: "insufficient quantity" may mean that a stop of the other process holds the shares
             if nb is not None and (self.covered(nb) or abs(nb.qty - b.qty) > EPS):
                 self.log("protected_by_the_other", qty=nb.qty, error=str(e)[:100])
                 return False                 # looked at again within a second
@@ -2022,7 +2023,15 @@ class Runner:
             self.sleep(min(left, 5.0))
             self.beat()
 
-    def run(self, max_minutes: float = 340) -> list[dict]:
+    @staticmethod
+    def between_checks(at: datetime) -> datetime:
+        """The first moment from ``at`` on when the next run may take over: the strategy decides at every full and half
+        hour, and a run that starts in between would only read that bar as history (an exit at 11:00 came at 11:30)."""
+        past = (at.minute % 30) * 60 + at.second + at.microsecond / 1e6
+        late, early = 90, 26 * 60                    # the bar of the check has come and been acted on; time for the next run to start
+        return at if late <= past < early else at + timedelta(seconds=(late - past) if past < late else 1800 + late - past)
+
+    def run(self, max_minutes: float = 340, whole: bool = False) -> list[dict]:
         if self.cfg.get("enabled") is not True:
             self.log("disabled")
             b = self.guarded(self.reconcile)       # switched off, but never leaves a position bare
@@ -2037,6 +2046,8 @@ class Runner:
             return self.events
         start = self.now()
         deadline = start + timedelta(minutes=max_minutes)
+        if whole:                                  # a real session: up to 5.5 minutes longer, inside the job's own limit
+            deadline = self.between_checks(deadline)
         b = self.guarded(self.reconcile)           # protection first: needs no market data
         a = self.persist(self.broker.account, "account", deadline)
         if a is None:
@@ -2323,7 +2334,7 @@ def main(argv=None) -> int:
             r.log("resume", note="entries allowed again if enabled is true on main" if not code
                   else "unknown entries remain: they go on blocking")
         else:
-            r.run(a.max_minutes)
+            r.run(a.max_minutes, whole=True)
             code = 1 if r.failed else 0
     finally:
         beat.stop()

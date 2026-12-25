@@ -400,6 +400,24 @@ class Protection(unittest.TestCase):
         self.assertIn(at, [x.ts for x in r.hist])
         self.assertEqual([x.ts for x in r.hist], sorted({x.ts for x in r.hist}))
 
+    def test_no_hand_over_at_a_check(self):
+        """Found by the replay of decisions (2026-12-25): the run ended seconds before 11:00, the next one read that bar as
+        history, and the exit came at 11:30. For every ending around the check, the exit is that of one single run."""
+        T = datetime(2026, 1, 20, 16, 0, tzinfo=timezone.utc)
+        at = lambda s: (paper.Runner.between_checks(T + timedelta(seconds=s)) - T).total_seconds()  # noqa: E731
+        self.assertEqual([at(x) for x in (0, 89, 90, 1559, 1560, 1799, 1800, -240)], [90, 90, 90, 1559, 1890, 1890, 1890, 90])
+        for cut in (75.9, 76, 79.2, 80, 80.1, 81.4, 82):
+            for whole in (True, False):
+                r, b, clock, data = make(utc(9, 40), avail_delay=2.8)
+                r.run(max_minutes=cut, whole=whole)
+                clock.sleep(35)
+                make(None, broker=b, data=data, avail_delay=2.8)[0].run(max_minutes=400)
+                (_, when, *_), = calls(b, "exit")
+                if whole:
+                    self.assertLess((when - utc(11, 0)).total_seconds(), 60, cut)
+                elif cut == 80:
+                    self.assertGreater((when - utc(11, 0)).total_seconds(), 1000)          # what it was like
+
     def test_2_no_session_that_nobody_can_stop(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith("GITHUB_")} | {"ALPACA_PAPER_KEY_ID": "PK-test", "ALPACA_PAPER_SECRET": "s"}
         with tempfile.TemporaryDirectory() as d:

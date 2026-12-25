@@ -123,7 +123,8 @@ class CloseOnly(unittest.TestCase):
                 _, b, clock = self.account(path, shared)
                 c, _, w = beside(b, clock)
                 c.run(max_minutes=5)
-                requests = [n for n, m, p, _ in w.seen]
+                requests = [n for n, m, p, _ in w.seen][:24]               # it looks every second now: up to the exit and past it
+                self.assertIn("POST", [m for _, m, _, _ in w.seen[:20]])
                 plans = [None] + [lambda i, m, p, at, k=k, f=f, when=when: (FAULTS[f], when) if i == k else None
                                   for k in requests for f in ("timeout", "503") for when in ("before", "after")]
                 for i, plan in enumerate(plans):

@@ -145,7 +145,7 @@ class FakeAlpaca:
                 "next_close": "2026-01-20T16:00:00-05:00"}
 
     def account(self):
-        return {"status": "ACTIVE", "equity": "100000", "last_equity": "100000"}
+        return {"status": "ACTIVE", "equity": "100000", "last_equity": "100000", "trading_blocked": False, "account_blocked": False}
 
     def position(self, symbol):
         self.tick()
@@ -884,9 +884,29 @@ class Faults(unittest.TestCase):
         self.assertTrue(r.failed)
         self.assertIsNone(b.position("QQQ"))
 
-    def test_start_up_protects_before_market_data(self):
+    def test_start_up_closes_a_position_that_was_bare_for_long(self):
+        """Nobody knows since when somebody else has been closing it: a stop now could turn it round."""
+        b, clock, data = self.held()
+        self.drop_stops(b, "expired")
+        clock.sleep(60)
+        r = self.again(b, data)
+        r.bars_fn = lambda *a: (_ for _ in ()).throw(urllib.error.URLError("data api down"))
+        r.run(max_minutes=5)
+        self.assertEqual((first(r, "flatten")["reason"], calls(b, "stop")), ("bare_too_long", []))
+        self.assertIsNone(b.position("QQQ"))
+        self.assertTrue(r.failed)
+
+    def test_a_stop_that_somebody_else_cancelled_is_not_put_back(self):
         b, clock, data = self.held()
         self.drop_stops(b)
+        r = self.again(b, data)
+        r.run(max_minutes=5)
+        self.assertEqual((first(r, "flatten")["reason"], calls(b, "stop")), ("stop_cancelled_elsewhere", []))
+        self.assertIsNone(b.position("QQQ"))
+
+    def test_start_up_protects_before_market_data(self):
+        b, clock, data = self.held()
+        self.drop_stops(b, "expired")             # a moment ago, by nobody
         t0 = clock.now()
         r = self.again(b, data)
         real, seen = r.bars_fn, []
@@ -927,7 +947,7 @@ class Faults(unittest.TestCase):
                         filled_avg_price="100", status="filled", filled_at=iso(utc(15, 30, d=y))))
         o["submitted_at"] = iso(utc(15, 30, d=y))
         r.run(max_minutes=5)
-        self.assertEqual(first(r, "flatten")["reason"], "overnight_leftover")
+        self.assertEqual(first(r, "flatten")["reason"], "bare_too_long")      # at the first look, before anything else is read
         self.assertIsNone(b.position("QQQ"))
 
     def slow_cancel(self, b, clock, seconds, fills=False):

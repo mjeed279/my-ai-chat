@@ -1,0 +1,27 @@
+"""All tests, in parts that CI runs beside each other: ``python -m tests.trading.parts rest|0|1|2``. The slow modules are
+named; ``rest`` is everything that discovery finds but them, so a new test can be slow but never forgotten."""
+import sys
+import unittest
+
+SLOW = (("test_closer", "test_part_together"), ("test_dead_runner", "test_reviewer_e5"), ("test_stop_exit", "test_storm"))
+
+
+def cases(suite):
+    for x in suite:
+        if isinstance(x, unittest.TestSuite):
+            yield from cases(x)
+        else:
+            yield x
+
+
+def main(which):
+    slow = {m for part in SLOW for m in part}
+    found = list(cases(unittest.defaultTestLoader.discover("tests/trading", top_level_dir=".")))
+    name = lambda t: (t.id() if "_FailedTest" not in t.id() else "failed").split(".")  # noqa: E731 a module that cannot be read belongs to "rest"
+    assert slow <= {n for t in found for n in name(t)}, "a slow module is gone"
+    want = (lambda t: not slow & set(name(t))) if which == "rest" else (lambda t: bool(set(SLOW[int(which)]) & set(name(t))))
+    return not unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(t for t in found if want(t))).wasSuccessful()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1]))

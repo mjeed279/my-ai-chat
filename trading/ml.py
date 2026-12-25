@@ -33,6 +33,7 @@ import pandas as pd
 
 from .costs import DYNAMIC, CostModel
 from .horizon import FIXED, calibrated
+from .hours import close_time
 from .metrics import TRADING_DAYS, deflated_sharpe, probabilistic_sharpe
 from .research import trials_total
 
@@ -48,6 +49,7 @@ def load(path: str, symbol: str) -> pd.DataFrame:
     df = pd.read_csv(path, parse_dates=["timestamp"])
     df = df.rename(columns={"timestamp": "ts"}).sort_values("ts").reset_index(drop=True)
     df["symbol"] = symbol
+    df = df[df["ts"].dt.time < df["ts"].dt.date.map(close_time)].reset_index(drop=True)      # no prints after a half day's close
     return df[["ts", "open", "high", "low", "close", "volume", "symbol"]]
 
 

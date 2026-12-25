@@ -5,7 +5,8 @@ from datetime import datetime, timedelta
 
 from tests.trading.test_closer import beside
 from tests.trading.test_network_faults import FAULTS, session
-from tests.trading.test_paper import calls, hold
+from tests.trading.test_part_entry import measured
+from tests.trading.test_paper import calls, hold, kinds
 
 LIVE = ("new", "accepted", "held", "partially_filled")
 
@@ -100,6 +101,40 @@ class Together(Case):
                     r, b, w, clock, seen = self.begin(lambda b, c: beside(b, c)[1].reconcile(), n, fault)
                     r.run(max_minutes=20)
                     self.sound(r, b, seen)
+
+
+class Surplus(Case):
+    def test_a_surplus_stop_that_sells_is_a_critical_breach(self):
+        """The one moment no client can close: the position goes between the last look and the stop, and the stop
+        sells at once, in whole or in part. The position is reversed: red, closed, and no entry any more today."""
+        n = self.placing()
+        for sold in (1, 7, 20):
+            with self.subTest(sold=sold):
+                r, b, w, clock, seen = self.begin(lambda b, k: beside(b, k)[1].flatten("bare"), n)
+                real = b.submit_stop
+
+                def submit(*a):
+                    o = real(*a)
+                    b._fill(o, sold, 100.2)
+                    return o
+                b.submit_stop = submit
+                r.run(max_minutes=60)
+                self.look(b, seen)
+                self.assertEqual(seen["low"], -sold)             # it did happen
+                self.assertTrue(r.failed)
+                self.assertIn("position_flipped", kinds(r))
+                self.assertIn("position_flipped", r.blocks)
+                self.assertEqual((held(b), outgoing(b)), (0, []))
+                self.assertEqual(len(calls(b, "entry")), 1)
+                rep = measured(r, b)
+                self.assertEqual(rep["status"], "breach")
+                self.assertTrue(any(x["flipped"] for x in rep["positions"]))
+                # the next process of the day finds it in the broker's records and does not enter either
+                r2, _, _, _ = session(fake=b, clock=clock, path=hold)
+                r2.run(max_minutes=30)
+                self.assertTrue(r2.failed)
+                self.assertIsNotNone(r2.entries_blocked)
+                self.assertEqual(len(calls(b, "entry")), 1)
 
 
 class Sold(Case):

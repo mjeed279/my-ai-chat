@@ -30,6 +30,7 @@ from datetime import time
 
 from .costs import DYNAMIC, CostModel
 from .data import load_csv
+from .hours import regular
 from .models import Bar
 
 HORIZONS = (1, 2, 3, 5, 10, 15, 30, 60)
@@ -143,7 +144,7 @@ def main(argv=None) -> int:
     res = {}
     for sym in a.symbols.split(","):
         cost = calibrated(cal[sym]) if a.costs == "calibrated" else (DYNAMIC if a.costs == "dynamic" else FIXED)
-        bars = load_csv(os.path.join(a.csv_dir, f"{sym}.csv"), sym)
+        bars = regular(load_csv(os.path.join(a.csv_dir, f"{sym}.csv"), sym))
         res[sym] = study(bars, cost, notional=a.notional)
         print(f"\n## {sym} ({a.costs} costs, {len(bars)} bars, lag-1 autocorrelation {res[sym]['lag1_ac']})")
         print(table(res[sym]["rows"]))

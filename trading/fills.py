@@ -31,6 +31,7 @@ from datetime import date, datetime, timedelta, timezone
 
 import urllib.parse
 
+from . import public
 from .alpaca_data import NY, _get, fetch_bars
 
 MODEL_PER_SIDE_BPS = 0.37 + 0.25
@@ -82,11 +83,11 @@ def audit(orders: list[dict], prefix: str, quote_at, bar_open_at) -> list[dict]:
     -> float | None`` supply market data."""
     rows = []
     for o in flatten(orders, prefix):
-        if o.get("status") not in ("filled", "partially_filled") or not o.get("filled_avg_price"):
+        if not float(o.get("filled_qty") or 0) or not o.get("filled_avg_price"):      # a cancelled order may have filled in part
             continue
         side = 1 if o["side"] == "buy" else -1
         px = float(o["filled_avg_price"])
-        sub, fil = _ts(o.get("submitted_at")), _ts(o.get("filled_at") or o.get("updated_at"))
+        sub, fil = _ts(o.get("submitted_at")), _ts(o.get("filled_at"))       # none on a part: no other time says when it filled
         k = kind(o, prefix)
         ref_t = fil if k == "stop" else sub              # a stop is sent long before it triggers
         r = {"client_order_id": o.get("client_order_id"), "kind": k, "side": o["side"], "qty": float(o["filled_qty"]),
@@ -214,7 +215,8 @@ def main(argv=None) -> int:
     if not key or not secret:
         print("paper keys not set", file=sys.stderr)
         return 2
-    cfg = json.load(open(a.config, encoding="utf-8"))
+    with open(a.config, encoding="utf-8") as f:
+        cfg = json.load(f)
     day = date.fromisoformat(a.date) if a.date else datetime.now(NY).date()
     first = date.fromisoformat(a.since or cfg.get("start_date") or day.isoformat())
     first = min(first, day)
@@ -248,8 +250,13 @@ def main(argv=None) -> int:
     rows = [r for r in every if _ts(r["submitted_at"]).astimezone(NY).date() == day]
     res = {"date": day.isoformat(), "symbol": sym, "summary": summarize(rows),
            "calibration": {"since": first.isoformat(), **calibrate(every)}, "orders": rows}
-    print(json.dumps(res["summary"], indent=1))
-    print("calibration since", first, json.dumps(res["calibration"], indent=1))
+    if public.on_github():                         # public log and artifact. The average of one fill, beside public prices, IS the fill: counts only
+        shown = {"date": res["date"], "orders": len(rows), "round_trips": res["calibration"]["round_trips"], "stage": res["calibration"]["stage"]}
+        rows, res = [], shown
+        print(json.dumps(shown, indent=1))
+    else:
+        print(json.dumps(res["summary"], indent=1))
+        print("calibration since", first, json.dumps(res["calibration"], indent=1))
     for r in rows:
         print(f"{r['kind']:<6} {r['side']:<4} {r['qty']:>6g} @ {r['price']:<9} mid {r.get('vs_mid_bps')} "
               f"touch {r.get('vs_touch_bps')} open {r.get('vs_bar_open_bps')} stop {r.get('vs_stop_bps')} "
@@ -262,4 +269,4 @@ def main(argv=None) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    sys.exit(public.guard(main))

@@ -11,7 +11,10 @@ For each position of the bot, from its FIRST partial fill until it is flat:
   has been touched, or was moved through the price as our exit, and waits for its fill: it is on its way
   but no longer a limit to the loss. ``unknown``: a stop is being placed, moved or cancelled and the
   broker does not say whether it works. They describe; ``no_stop_s`` stays the criterion.
-- ``outside_session_s``: regular stops do not trigger outside 09:30-16:00 New York, whatever their status.
+- ``outside_session_s``: regular stops do not trigger outside the session (09:30-16:00 New York, 13:00 on half days),
+  whatever their status.
+- ``surplus_s``: longest stretch in which our stops could have sold more than was held. ``stray_s``: seconds in which
+  one of them still worked after the position was gone. Both could turn the position round; more than the limit is a breach.
 
 A leg of a bracket or OTO works only from the moment its parent is completely filled. An order
 whose times cannot be read makes the result ``unknown``: that is not protection.
@@ -23,6 +26,7 @@ import math
 from datetime import datetime, time
 
 from .alpaca_data import NY
+from .hours import close_time
 
 LIMIT_S = 5.0
 END = ("canceled_at", "expired_at", "failed_at", "replaced_at")
@@ -42,8 +46,9 @@ def ts(s) -> datetime:
 
 
 def num(x) -> float:
+    """A number of the broker's record. A missing one is unknown, never zero."""
     try:
-        v = float(x or 0)
+        v = float(x)
     except (TypeError, ValueError):
         v = math.nan
     if not math.isfinite(v):
@@ -120,7 +125,7 @@ def positions(orders: list[dict], prefix: str, now: datetime, cuts=(), execution
         raise Unknown(f"executions without their order: {', '.join(lost)[:120]}")
     rows = ours(orders, prefix, executions)
     other = {"entry": False}                               # ``cuts``: (time, signed qty) of our shares that others closed
-    fills = sorted([*((t, x["side"] * n, x) for x in rows for t, n in x["fills"]), *((t, q, other) for t, q in cuts)], key=lambda f: f[0])
+    fills = sorted([*((t, x["side"] * n, x) for x in rows for t, n in x["fills"]), *((t, q, other) for t, q in cuts)], key=lambda f: (f[0], not f[2]["entry"]))      # at one instant what opens comes before what closes
     out, qty, start, inside, meant = [], 0.0, None, [], True
     for t, q, x in fills:
         if qty == 0:
@@ -131,7 +136,21 @@ def positions(orders: list[dict], prefix: str, now: datetime, cuts=(), execution
             out.append(measure(rows, inside, start, t, meant))
     if qty:
         out.append({**measure(rows, inside, start, now, meant), "still_open": True})
+    for x, gap in zip(out, [*zip(out, out[1:]), *([(out[-1], None)] if out else [])]):
+        x["stray_s"] = round(stray(rows, ts(x["end"]), ts(gap[1]["start"]) if gap[1] else now), 3) if not x.get("still_open") else 0.0
     return out
+
+
+def stray(rows: list[dict], a: datetime, b: datetime) -> float:
+    """Seconds between ``a`` and ``b``, when nothing was held, in which a stop of ours could have opened a
+    position. An entry's own sleeping stop does not count: it is not ``live``."""
+    spans = sorted((max(a, x["live"]), min(b, x["end"] or b)) for x in rows if x["type"] == "stop" and x["live"])
+    total, reached = 0.0, a
+    for lo, hi in spans:
+        if hi > max(lo, reached):
+            total += (hi - max(lo, reached)).total_seconds()
+            reached = hi
+    return total
 
 
 def left(x: dict, at: datetime) -> float:
@@ -141,13 +160,16 @@ def left(x: dict, at: datetime) -> float:
 
 
 def measure(rows: list[dict], fills: list, start: datetime, end: datetime, meant: bool) -> dict:
-    """``flipped``: the position changed sides, or was opened by something other than an entry."""
+    """``flipped``: the position changed sides, or was opened by something other than an entry.
+    ``surplus_s``: longest stretch in which our working stops could have sold more than was held: such a stop
+    covers the position and would turn it round. ``bare_now_s``: the stretch without a stop that still lasts."""
     cuts = {start, end, *(t for t, _ in fills)}
     for x in rows:
         for t in (x["live"], x["end"], x["touched"], x["doubt"]):
             if t and start < t < end:
                 cuts.add(t)
     cuts, best, run, overnight, side0 = sorted(cuts), {"no_stop": 0.0, "bare": 0.0}, {"no_stop": 0.0, "bare": 0.0}, 0.0, None
+    much = most = 0.0
     split = dict.fromkeys(("working", "triggered", "unknown", "without"), 0.0)
     flipped, runs, since = not meant, {"entry": 0.0, "exit": 0.0, "other": 0.0}, None
     held = lambda at: sum(n for t, n in fills if t <= at)  # noqa: E731
@@ -162,6 +184,8 @@ def measure(rows: list[dict], fills: list, start: datetime, end: datetime, meant
         out = sum(left(x, a) for x in work if x["exit"]) >= abs(q) - EPS
         sec = (b - a).total_seconds()
         calm = sum(left(x, a) for x in work if x["type"] == "stop" and not (x["touched"] and x["touched"] <= a) and not (x["doubt"] and x["doubt"] <= a)) >= abs(q) - EPS
+        much = much + sec if sum(left(x, a) for x in work if x["type"] == "stop") > abs(q) + EPS else 0.0
+        most = max(most, much)
         doubt = any(x["doubt"] and x["doubt"] <= a for x in rows)
         split["working" if calm else "unknown" if doubt else "triggered" if stop else "without"] += sec
         since = None if stop else since or a
@@ -172,9 +196,9 @@ def measure(rows: list[dict], fills: list, start: datetime, end: datetime, meant
             run[k] = 0.0 if safe else run[k] + sec
             best[k] = max(best[k], run[k])
         t0, t1 = a.astimezone(NY), b.astimezone(NY)
-        if t0.date() != t1.date() or t1.time() > time(16, 0) or t0.time() < time(9, 30):
+        if t0.date() != t1.date() or t1.replace(tzinfo=None).time() > close_time(t1.date()) or t0.time() < time(9, 30):
             overnight += sec
-    return {"start": start.isoformat(), "end": end.isoformat(), "seconds": (end - start).total_seconds(), "over": best["no_stop"] > LIMIT_S, "no_stop_s": round(best["no_stop"], 3), "bare_s": round(best["bare"], 3),
+    return {"start": start.isoformat(), "end": end.isoformat(), "seconds": (end - start).total_seconds(), "over": best["no_stop"] > LIMIT_S or most > LIMIT_S, "surplus_s": round(most, 3), "bare_now_s": round(run["no_stop"], 3), "no_stop_s": round(best["no_stop"], 3), "bare_s": round(best["bare"], 3),
             "outside_session_s": round(overnight, 3), "flipped": flipped, **{f"{k}_no_stop_s": round(v, 3) for k, v in runs.items()}, **{f"{k}_s": round(v, 3) for k, v in split.items()}}
 
 
@@ -184,5 +208,5 @@ def report(orders: list[dict], prefix: str, now: datetime, cuts=(), executions: 
     except (Unknown, KeyError, TypeError) as e:
         return {"status": "unknown", "error": f"{type(e).__name__}: {e}"[:200], "positions": []}
     worst = max((x["no_stop_s"] for x in p), default=0.0)
-    bad = [x["start"] for x in p if x["over"] or x["outside_session_s"] > 0 or x["flipped"]]
+    bad = [x["start"] for x in p if x["over"] or x["stray_s"] > LIMIT_S or x["outside_session_s"] > 0 or x["flipped"]]
     return {"status": "breach" if bad else "ok", "limit_s": LIMIT_S, "worst_no_stop_s": worst, "breaches": bad, "positions": p}

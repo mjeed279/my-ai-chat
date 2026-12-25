@@ -42,7 +42,7 @@ def simulate(daily_ret: np.ndarray, levels=LEVELS, paths: int = 4000, block: int
         x = L * base - (overnight * (L - 1) * overnight_rate / YEAR)
         eq = np.cumprod(1 + np.maximum(x, -1.0), axis=1)          # a day below -100% wipes the account
         ruined = (eq <= 0.0).any(axis=1)
-        peak = np.maximum.accumulate(eq, axis=1)
+        peak = np.maximum(np.maximum.accumulate(eq, axis=1), 1.0)  # the account starts at 1: a loss from day one counts
         dd = 1 - (eq / peak).min(axis=1)
         final = eq[:, -1] - 1
         out[f"{L:g}x"] = {"annual_median": round(float(np.median(final)), 4),

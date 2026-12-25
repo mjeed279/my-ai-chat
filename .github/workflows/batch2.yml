@@ -13,7 +13,7 @@ concurrency:
 jobs:
   probe:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 15
     env:
       ALPACA_PAPER_KEY_ID: ${{ secrets.ALPACA_PAPER_KEY_ID }}
       ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
@@ -26,7 +26,9 @@ jobs:
           python-version: '3.12'
       - run: |
           set -o pipefail
-          cat > probe.crt <<'CRT'
+          umask 077
+          W=$(mktemp -d); trap 'rm -rf "$W"' EXIT      # the raw records exist only here and only until this step ends
+          cat > "$W/probe.crt" <<'CRT'
           -----BEGIN CERTIFICATE-----
           MIIEHTCCAoWgAwIBAgIUfW7u1pomcEylLr8nEuTJJXNKwMcwDQYJKoZIhvcNAQEL
           BQAwHjEcMBoGA1UEAwwTbXktYWkgcHJvYmUgcmVjb3JkczAeFw0yNjEyMjQxNzQx
@@ -54,19 +56,21 @@ jobs:
           -----END CERTIFICATE-----
           CRT
           code=0
-          python -m trading.stop_probe --symbol SPY --qty 6 --rounds 6 --kinds lost --send-paper-orders --out result.json || code=$?
-          # The repository is public: the raw records leave this machine only encrypted, the owner's side holds the key.
-          if [ -f result.json ]; then
-            sha256sum result.json | tee result.sha256
-            openssl cms -encrypt -binary -aes256 -outform DER -in result.json -out result.json.cms probe.crt
-            rm result.json
+          python -m trading.lost_probe --send-paper-orders --out "$W/result.json" 2> "$W/err" || code=$?
+          # The repository is public. Nothing leaves this machine but two sealed copies and the fingerprint of the original:
+          # .cms opens with the reviewers' key, .sealed with the owner's paper secret, should that key be lost.
+          if [ -s "$W/err" ]; then echo "stderr: $(wc -c < "$W/err") bytes, sealed with the rest"; fi
+          mkdir out
+          if [ -f "$W/result.json" ] || [ -s "$W/err" ]; then
+            (cd "$W" && tar -cf raw.tar $(ls result.json err 2>/dev/null))
+            sha256sum "$W/raw.tar" | cut -d' ' -f1 | tee out/raw.sha256
+            openssl cms -encrypt -binary -aes256 -outform DER -in "$W/raw.tar" -out out/raw.tar.cms "$W/probe.crt"
+            python -m trading.sealed "$W/raw.tar" && mv "$W/raw.tar.sealed" out/
           fi
           exit $code
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: stop-probe
-          path: |
-            result.json.cms
-            result.sha256
+          path: out/
           retention-days: 90

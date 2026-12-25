@@ -8,6 +8,14 @@
     {
       "trial": "batch1b",
       "raw_trials": 5
+    },
+    {
+      "trial": "qqq-2016-2023-r2",
+      "raw_trials": 1
+    },
+    {
+      "trial": "qqq-2024-2026-r2",
+      "raw_trials": 1
     }
   ],
   "running": [
@@ -72,6 +80,11 @@
       "trial": "batch1b features",
       "raw_trials": 7,
       "why": "statistical tests on pre-entry features; none reached a trading rule, so there is no return series"
+    },
+    {
+      "trial": "noise_momentum SIP recalculation 2024-2026",
+      "raw_trials": 6,
+      "why": "can be regenerated: trading/strategies/evaluate.py; the summaries are in coordination/results/strategy-eval-51679077400.json"
     }
   ]
 }

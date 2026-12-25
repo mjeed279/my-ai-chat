@@ -18,6 +18,9 @@ on:
         default: sip
 permissions:
   contents: read
+defaults:
+  run:
+    shell: bash          # named, it stops at the first failed part of a pipe
 jobs:
   evaluate:
     runs-on: ubuntu-24.04
@@ -57,6 +60,7 @@ jobs:
             python -m trading.strategies.evaluate --csv-dir data/cache --symbols "$SYMBOLS" --strategy "$STRATEGY" --costs $costs --allow-short --out longshort-$costs.json
           done
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: strategy-eval
           path: '*.json'

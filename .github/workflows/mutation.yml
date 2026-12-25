@@ -1,0 +1,54 @@
+name: Mutation check (do the tests notice?)
+# tests/trading/mutate.py: small changes in the code that guards the money, one at a time, each of which a test
+# must notice. In a workflow of its own, so that the unit job stays quick; bounded in time, another part every
+# night. Red: a survivor that is not in tests/trading/mutants.json. No secrets, no network.
+on:
+  schedule:
+    - cron: '23 2 * * 2-6'
+  pull_request:
+    paths: ['tests/trading/mutate.py', 'tests/trading/mutants.json', '.github/workflows/mutation.yml']
+  workflow_dispatch:
+    inputs:
+      paths:
+        description: Files (trading/risk.py ...), empty = all of them
+        default: ''
+      minutes:
+        description: Time for all of them together
+        default: '40'
+permissions:
+  contents: read
+concurrency:
+  group: mutation-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  mutate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    env:
+      PATHS: ${{ inputs.paths }}
+      MINUTES: ${{ inputs.minutes || (github.event_name == 'pull_request' && '6' || '40') }}
+      SEED: ${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Change the code, run its tests
+        run: |
+          set -o pipefail
+          python -m tests.trading.mutate $PATHS --budget $((MINUTES * 60)) --seed "$SEED" --jobs 4 --json open.json | tee mutation.txt
+      - name: Summary, also of a run that failed
+        if: always()
+        run: |
+          for f in mutation.txt; do [ ! -s "$f" ] || { echo '```'; tail -c 200000 "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutation
+          path: |
+            mutation.txt
+            open.json
+          if-no-files-found: ignore
+          retention-days: 30

@@ -1,5 +1,8 @@
 """Runner for batch 2's simulation studies (no new trading rule is judged here).
 
+Version note: the published leverage table was made by `git show 1673ed8:trading/leverage40.py`,
+without the thin-book scenario and the count of accounts below zero. It was not made again.
+
     python -m trading.batch2 leverage --csv QQQ.csv --out leverage40.json
 """
 

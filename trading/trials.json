@@ -203,6 +203,44 @@
       "configs": 3,
       "period": "2016-02-02..2023-12-29",
       "note": "Same registration. Simulation only; exposure levels 25-400% are not trials of an edge."
+    },
+    {
+      "date": "2026-12-24",
+      "strategy": "noise_momentum (same fixed rules) computed again with the repaired engine, SIP bars, four cost models",
+      "configs": 2,
+      "symbols": [
+        "SPY",
+        "QQQ",
+        "IWM"
+      ],
+      "period": "2024-01-01..2026-12-23",
+      "note": "Recalculation after the audit of 2026-12-24, not new evidence; counted as trials to be on the dear side. Dynamic costs are assumptions on the dear side, NBBO costs are calibrated.",
+      "result": "no_edge_after_costs in all 24 cells. QQQ long/short: Sharpe 1.33 at zero cost, 0.80 at NBBO costs, 0.50 at fixed costs, -0.33 at dynamic costs. SPY and IWM lose at every cost model above zero.",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/51679077400"
+    },
+    {
+      "date": "2026-12-25",
+      "strategy": "noise_momentum (same fixed rules, long/short): recalculation of 2016-2023 with the repaired engine (qqq-2016-2023-r2)",
+      "configs": 1,
+      "symbols": [
+        "QQQ"
+      ],
+      "period": "2016-02-02..2023-12-29",
+      "note": "The period was judged once before: no independent evidence, whatever the statistic says.",
+      "result": "unchanged by the repairs: Sharpe 0.925 (was 0.924), p 0.0017, doubled costs 0.346 (0.344); without the best 5 % of trades it loses 21,694 dollars of 100,000",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/51760836996"
+    },
+    {
+      "date": "2026-12-25",
+      "strategy": "noise_momentum (same fixed rules, long/short): the years after 2023 with the repaired engine (qqq-2024-2026-r2)",
+      "configs": 1,
+      "symbols": [
+        "QQQ"
+      ],
+      "period": "2024-01-31..2026-12-23",
+      "note": "Seen by earlier trials, so no untouched sample.",
+      "result": "inconclusive: Sharpe 0.915 (5-95 %: 0.07 to 1.62), p 0.051, doubled costs 0.40, one minute later 0.54; without the best 1 % of trades (7 of 633) it loses",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/51760856615"
     }
   ]
 }

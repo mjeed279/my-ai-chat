@@ -11,11 +11,21 @@ family by the current market state beats any one family, out of sample.
   reversal (against the last 15), VWAP reversion and VWAP trend (when price is more than two
   1-minute volatilities from the session VWAP), opening-range breakout (outside the first 30
   minutes' range).
-- Selection, walk-forward by month: in each regime, the family with the best mean net bps per
-  decision over the previous 6 months is used next month, if its t-statistic is above 1
-  ("select_t1") or simply above zero ("select_any"); otherwise stay flat in that regime.
+  A decision whose volatility or efficiency cannot be measured yet (the first hour) has the
+  regime "unknown", a state of its own, not "calm-range".
+- Selection, walk-forward by month over the previous 6 months less the last session, in each
+  regime. "select_t1" (the name of the first version, which asked for t > 1 after picking the
+  best): first keep the families whose mean net bps per decision is proven positive, t clustered
+  by day above ``PROVEN`` = one-sided 5 % shared by the five families, then take the best mean
+  of those; none proven = flat. "select_any" takes the best mean above zero without any proof: a
+  comparison that can never be a candidate.
 - Trades: decisions every 5 minutes 10:00-15:00, one position per symbol, held h minutes,
-  costs from the SIP-calibrated NBBO model. Verdict by the project rule.
+  costs from the SIP-calibrated NBBO model. Verdict by the project rule. The families need no
+  prediction to beat a threshold, so no cost enters a decision except through past results.
+
+Version note: the stored study (trials.json, run 50985188653, 2026-12-22, and the leverage table made
+from it) was made before these rules by `git show 4d10949:trading/regime.py`. It is not a result of
+this code and was not run again.
 
     python -m trading.regime --csv-dir data/cache --symbols SPY,QQQ,IWM --out regime.json
 """
@@ -24,26 +34,27 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
+from statistics import NormalDist
 
 import numpy as np
 import pandas as pd
 
 from .costs import NBBO
-from .ml import NOTIONAL, cost_bps, features, load, simulate, summarize
+from .ml import NOTIONAL, at, cost_bps, day_lows, day_t, features, load, purged, simulate, summarize
 
 FAMILIES = ("momentum", "reversal", "vwap_revert", "vwap_trend", "orb")
 SELECTORS = ("select_t1", "select_any")
 HORIZONS = (15, 30)
 LOOKBACK_MONTHS = 6
+PROVEN = NormalDist().inv_cdf(1 - 0.05 / len(FAMILIES))       # 2.33
 
 
 def regime_features(d: pd.DataFrame) -> pd.DataFrame:
-    g = d.groupby("date", sort=False)
     c = d["close"]
-    path = g["close"].transform(lambda s: s.diff().abs().rolling(60, min_periods=30).sum())
-    d["er_60"] = (c - g["close"].shift(60)).abs() / path
+    step = pd.DataFrame({"ts": d["ts"], "x": (c - at(d, "close", -1)).abs()})
+    path = step.rolling("60min", on="ts", min_periods=30)["x"].sum()
+    d["er_60"] = (c - at(d, "close", -60)).abs() / path.where(path > 1e-9 * c)
     first30 = d["pos"] < 30
     d["or_high"] = d["high"].where(first30).groupby(d["date"]).transform("max")
     d["or_low"] = d["low"].where(first30).groupby(d["date"]).transform("min")
@@ -79,7 +90,8 @@ def label(rows: pd.DataFrame, train: pd.DataFrame) -> pd.Series:
     er_med = train.groupby("symbol")["er_60"].median()
     wild = rows["rv_30"] > rows["symbol"].map(rv_med)
     trend = rows["er_60"] > rows["symbol"].map(er_med)
-    return pd.Series(np.where(wild, "wild", "calm"), index=rows.index) + np.where(trend, "-trend", "-range")
+    known = rows["rv_30"].notna() & rows["er_60"].notna() & rows["symbol"].map(rv_med).notna() & rows["symbol"].map(er_med).notna()
+    return (pd.Series(np.where(wild, "wild", "calm"), index=rows.index) + np.where(trend, "-trend", "-range")).where(known, "unknown")
 
 
 def walk_forward(rows: pd.DataFrame, h: int, n_trials: int, min_train_months: int = 6) -> dict:
@@ -93,29 +105,30 @@ def walk_forward(rows: pd.DataFrame, h: int, n_trials: int, min_train_months: in
     picks = []
     for i in range(min_train_months, len(months)):
         m = months[i]
-        tr = rows[(rows["month"] < m) & (rows["month"] >= months[max(0, i - LOOKBACK_MONTHS)])]
         te = rows[rows["month"] == m]
+        tr = purged(rows, te["date"].min())
+        tr = tr[tr["month"] >= months[max(0, i - LOOKBACK_MONTHS)]]
         reg_tr, reg_te = label(tr, tr), label(te, tr)
         for reg in np.unique(reg_te):
-            best, best_t, best_mu = None, -np.inf, -np.inf
+            seen = {}
             for f in FAMILIES:
                 x = edge[f].loc[tr.index][(reg_tr == reg) & (per[f].loc[tr.index] != 0)]
-                if len(x) < 30:
-                    continue
-                mu, t = x.mean(), x.mean() / (x.std(ddof=1) / math.sqrt(len(x)))
-                if mu > best_mu:
-                    best, best_mu, best_t = f, mu, t
+                if len(x) >= 30:
+                    seen[f] = (x.mean(), day_t(x, tr.loc[x.index, "date"])[0])     # NaN t (too few days): not proven
+            top = lambda fs: max(fs, key=lambda f: seen[f][0], default=None)  # noqa: E731
+            best, proven = top(seen), top([f for f in seen if seen[f][1] > PROVEN])
             idx = te.index[reg_te == reg]
-            picks.append({"month": str(m), "regime": reg, "family": best, "mean": round(float(best_mu), 3) if best else None,
-                          "t": round(float(best_t), 2) if best else None})
-            if best and best_t > 1:
-                chosen["select_t1"].loc[idx] = per[best].loc[idx]
-            if best and best_mu > 0:
+            mu, t = seen.get(best, (None, None))
+            picks.append({"month": str(m), "regime": reg, "family": best, "mean": None if best is None else round(float(mu), 3),
+                          "t": None if best is None or not np.isfinite(t) else round(float(t), 2), "proven": proven})
+            if proven:
+                chosen["select_t1"].loc[idx] = per[proven].loc[idx]
+            if best and mu > 0:
                 chosen["select_any"].loc[idx] = per[best].loc[idx]
     test = rows[rows["month"] >= months[min_train_months]]
     days = sorted(test["date"].unique())
     out = {"h_min": h, "test_from": str(months[min_train_months]), "test_to": str(months[-1])}
-    daily = {}
+    daily, low = {}, {}
     for name, s in [*((f, per[f]) for f in FAMILIES), *chosen.items()]:
         trades = simulate(test, s.loc[test.index], h)
         out[name] = summarize(trades, days, n_trials)
@@ -123,7 +136,10 @@ def walk_forward(rows: pd.DataFrame, h: int, n_trials: int, min_train_months: in
         for t in trades:
             pnl[str(t["date"])] += NOTIONAL * t["net_bps"] / 1e4
         daily[name] = pnl
-    regimes = label(test, test)
+        low[name] = {str(d): v for d, v in day_lows(trades, days).items()}
+    if out["select_any"]["verdict"] == "candidate_for_paper_trading":
+        out["select_any"]["verdict"] = "selection_without_proof"
+    regimes = label(test, test)                              # described with the test's own medians; decides nothing
     out["regime_share"] = {k: round(float(v), 3) for k, v in pd.Series(regimes).value_counts(normalize=True).items()}
     out["family_by_regime_net_bps"] = {
         f: {reg: round(float(edge[f].loc[test.index][(regimes == reg) & (per[f].loc[test.index] != 0)].mean()), 3)
@@ -131,7 +147,7 @@ def walk_forward(rows: pd.DataFrame, h: int, n_trials: int, min_train_months: in
     picked = pd.DataFrame(picks)
     out["picks_last_12"] = picks[-12:]
     out["pick_counts"] = picked["family"].fillna("flat").value_counts().to_dict() if len(picked) else {}
-    out["daily_pnl_usd"] = daily
+    out["daily_pnl_usd"], out["daily_low_usd"] = daily, low
     return out
 
 
@@ -139,6 +155,9 @@ def report(res: dict) -> str:
     lines = []
     for h in HORIZONS:
         r = res[str(h)]
+        if "test_from" not in r:
+            lines.append(f"h = {h} min: {r['verdict']}")
+            continue
         lines += [f"h = {h} min, test {r['test_from']}..{r['test_to']}; regime share {r['regime_share']}",
                   f"{'config':<12} {'trades':>7} {'net bps':>8} {'gross':>7} {'hit':>6} {'PF':>6} {'DSR':>6}  verdict"]
         for name in (*FAMILIES, *SELECTORS):

@@ -162,6 +162,7 @@ RESTORE_S = 20.0                          # a position bare for longer is closed
 DOUBT = 0.03                              # the broker's price of the position this far from a fresh bar: one of them is wrong
 PULSE_S = 480.0                           # a heartbeat comes every three minutes; two may be lost
 CLOSER_PULSE_S = 200.0                    # the closer's comes every minute; no entry once three are missing
+LATE_BARS = timedelta(minutes=10)          # so far back the feed is asked again every minute for corrections
 JUMP_WAIT = timedelta(minutes=5)           # after a confirmed jump of the price: exits only
 RISK_SLACK = 1.1                          # what the real fill may risk, as a multiple of what the size was computed for
 PART_WAIT_S = 1.5                         # a part of an order is without a stop until the rest has filled: an exit's (Alpaca cancels
@@ -786,7 +787,9 @@ class Runner:
         self.start_date = date.fromisoformat(cfg.get("start_date", "2026-12-22"))
         self.max_mark_age = timedelta(seconds=cfg.get("max_mark_age_s", 180))
         self.limits = RiskLimits(allow_short=bool(cfg.get("allow_short")))
-        self.strategy = STRATEGIES[cfg["strategy"]](allow_short=bool(cfg.get("allow_short")))
+        self.new_strategy = lambda: STRATEGIES[cfg["strategy"]](allow_short=bool(cfg.get("allow_short")))
+        self.strategy = self.new_strategy()
+        self.came: dict[datetime, Bar] = {}    # every completed bar as the feed gave it last, the refused ones too
         self.exit_mode = cfg.get("exit_mode", "cancel")
         if self.exit_mode not in ("cancel", "replace", "stop"):
             raise ValueError(f"exit_mode {self.exit_mode!r}")
@@ -1868,9 +1871,10 @@ class Runner:
         first = datetime.combine(self.start_date, datetime.min.time()).replace(tzinfo=NY).astimezone(timezone.utc)
         bars = self.bars_fn(self.sym, min(back, first), now_utc)
         cut = self._local(now_utc)
-        self.filter = BarFilter()
+        self.filter, self.strategy = BarFilter(), self.new_strategy()
         done = []
-        for b in sorted((b for b in bars if b.ts + timedelta(minutes=1) <= cut), key=lambda b: b.ts):
+        self.came = {b.ts: b for b in bars if b.ts + timedelta(minutes=1) <= cut}
+        for b in sorted(self.came.values(), key=lambda b: b.ts):
             done += self.filter.take(b, cut)
         self.load_raw(done, now_utc)             # before the strategy sees a bar: a failure repeats all of this
         if self.filter.dropped:
@@ -1884,6 +1888,24 @@ class Runner:
         self.last_ts = done[-1].ts if done else None
         self.log("warm_up", bars=len(done), sessions=len({b.ts.date() for b in done}),
                  last=str(self.last_ts) if self.last_ts else None)
+
+    def corrected(self, new: list[Bar], cut: datetime) -> bool:
+        """The feed changed a minute that we had already used (a late trade), or sent one that was missing. The state of
+        the strategy is computed again from all the bars. What was decided then was decided with what was known then:
+        nothing is sent for it now, and the next check sees the right day."""
+        late = [b for b in new if self.last_ts is not None and b.ts <= self.last_ts and b != self.came.get(b.ts)]
+        if not late:
+            return False
+        self.log("bar_corrected", count=len(late), bars=[str(b.ts) for b in late[:5]], new=sum(b.ts not in self.came for b in late))
+        self.came |= {b.ts: b for b in late}
+        flt, strategy, done = BarFilter(), self.new_strategy(), []
+        for b in sorted(self.came.values(), key=lambda b: b.ts):
+            good = flt.take(b, cut)
+            done += good
+            for x in good:
+                strategy.on_bar(x, None)
+        self.filter, self.strategy, self.hist, self._replay = flt, strategy, done, None
+        return True
 
     def persist(self, fn, what: str, until: datetime, protect: bool = True):
         """Retry a start-up read, keeping the position protected meanwhile. None when time is up."""
@@ -2015,7 +2037,7 @@ class Runner:
             got_any = False
             while True:
                 now = self.now()
-                since = max(today_open, self.last_ts + timedelta(minutes=1) if self.last_ts else today_open)
+                since = max(today_open, self.last_ts - LATE_BARS if self.last_ts else today_open)       # the last minutes again: they may have been corrected
                 try:
                     new = self.bars_fn(self.sym, (since.replace(tzinfo=NY)).astimezone(timezone.utc), now)
                 except Exception as e:   # a failed read is retried; the stop order still protects
@@ -2026,13 +2048,17 @@ class Runner:
                          if (self.last_ts is None or x.ts > self.last_ts) and x.ts + timedelta(minutes=1) <= cut]
                 if fresh:
                     got_any = True
-                    good, seen = [], len(self.filter.dropped)
+                    self.corrected(new, cut)               # before the new bar is judged
+                    good, seen, cuts = [], len(self.filter.dropped), len(self.filter.cut)
                     for x in fresh:
+                        self.came[x.ts] = x
                         self.bar_delays.append(round((cut - (x.ts + timedelta(minutes=1))).total_seconds(), 1))
                         self.last_ts = x.ts
                         good += self.filter.take(x, cut)
                     for ts, why in self.filter.dropped[seen:]:
                         self.log("bar_dropped", bar=str(ts), reason=why)
+                    for ts, side, was, used in self.filter.cut[cuts:]:
+                        self.log("wick_cut", bar=str(ts), side=side, was=was, used=round(used, 4))
                     if self.filter.held is not None:
                         self.log("bar_held", bar=str(self.filter.held.ts), close=self.filter.held.close,
                                  note="extreme move: used only if the next bar confirms it")
@@ -2185,7 +2211,7 @@ def main(argv=None) -> int:
     bars = lambda s, start, end: live_bars(s, start, end, key, secret, getter=_bars_http)
     closer = (lambda: at_work(repo, token, "paper-closer.yml", True)) if repo and token else None
     run_id = os.environ.get("GITHUB_RUN_ID", "")
-    earlier = (lambda day: run_journal.unresolved(repo, token, run_id, day)) if repo and token else None
+    earlier = (lambda day: run_journal.unresolved(repo, token, run_id, day, attempt=int(os.environ.get("GITHUB_RUN_ATTEMPT") or 1))) if repo and token else None
     raw = lambda s, start, end: live_bars(s, start, end, key, secret, getter=_bars_http, raw=True)
     beat = pulse.Pulse("paper-trading")            # what the watchdog outside can read of a running job
     if a.action == "run":

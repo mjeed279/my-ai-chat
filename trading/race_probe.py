@@ -1,7 +1,7 @@
 """E2a, second part (asked for by the reviewer): partial fills, and the stop hit while the target moves.
 
-A few shares of a symbol the bot does not trade, on Alpaca PAPER only, same refusals and same
-clean-up as ``bracket_probe.py``. Every round enters with a bracket whose stop sits a few cents
+A few shares of a symbol the bot does not trade, on Alpaca PAPER only, same refusals, same clean-up
+(``bracket_probe --clean-up`` works for both) and same public part as ``bracket_probe.py``. Every round enters with a bracket whose stop sits a few cents
 below the price, waits a random moment, and then
   "move"    moves the target through the market (the normal exit of ``exit_mode: replace``), or
   "cancel"  cancels the bracket and sells what is left (the emergency path, ``unsafe_exit``).
@@ -20,9 +20,9 @@ import os
 import random
 from datetime import timedelta
 
-from . import exposure
+from . import exposure, public
 from .alpaca_data import NY
-from .bracket_probe import Probe, slim
+from .bracket_probe import Probe, guarded, slim
 from .paper import EPS, FINAL, AlpacaPaper, _http, _num
 
 MAX_USD = 5000.0
@@ -72,7 +72,7 @@ class Race(Probe):
         return out
 
     def run(self, rounds: int = 12) -> dict:
-        out: dict = {"symbol": self.sym, "qty": self.qty, "started": self.start.isoformat(), "rounds": []}
+        out = self.out = {"symbol": self.sym, "qty": self.qty, "started": self.start.isoformat(), "rounds": []}
         try:
             for i in range(rounds):
                 out["rounds"].append(self.round("move" if i % 3 != 2 else "cancel"))
@@ -112,6 +112,16 @@ def result(rows: list[dict], ex: dict) -> dict:
             "brackets_where_stop_and_target_both_sold": both}
 
 
+def shown(out: dict) -> dict:
+    """The part without orders, sizes and prices: what may stand in a public log."""
+    r, ex = out.get("result") or {}, out.get("exposure") or {}
+    return {**{k: out[k] for k in ("symbol", "failed") if k in out}, "day": str(out.get("started"))[:10],
+            "rounds": [{**{k: x[k] for k in ("round", "how", "wait", "stop_when_acting", "moved", "settled", "stop") if k in x}, "refused": "refused" in x or "move_refused" in x} for x in out.get("rounds", [])],
+            "result": {**{k: r[k] for k in ("never_reversed", "stops_filled", "targets_filled", "orders_filled_in_parts", "brackets_where_stop_and_target_both_sold") if k in r},
+                       "flat": bool(r) and abs(r["net"]) < EPS and not r.get("position_left")},
+            "exposure": {k: ex[k] for k in ("status", "limit_s", "worst_no_stop_s") if k in ex}, "raw_hmac": public.seal({"record": json.loads(json.dumps(out, default=str))})}
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--symbol", default="SPY")
@@ -134,13 +144,13 @@ def main(argv=None) -> int:
             raise RuntimeError(f"latest trade -> {status}")
         return _num(d["trade"]["p"], "last price")
     p.quote = last
-    out = p.run(a.rounds)
-    with open(a.out, "w", encoding="utf-8") as f:
-        json.dump(out, f, indent=1, default=str)
-    print(json.dumps({"rounds": out["rounds"], "result": out["result"], "exposure": {k: v for k, v in out["exposure"].items() if k != "positions"}}, indent=1, default=str))
+    out = guarded(p, a.out, shown, a.rounds)
+    if out is None:
+        return 1
+    print(json.dumps(shown(out) if public.on_github() else {"rounds": out["rounds"], "result": out["result"], "exposure": {k: v for k, v in out["exposure"].items() if k != "positions"}}, indent=1, default=str))
     r = out["result"]
     return 0 if r["never_reversed"] and abs(r["net"]) < EPS and not r["position_left"] else 1
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(public.guard(main))

@@ -16,7 +16,6 @@ Two questions, over the most recent sessions:
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import re
 import urllib.parse
@@ -24,7 +23,8 @@ from datetime import date, datetime, time, timedelta, timezone
 
 import numpy as np
 
-from .alpaca_data import DATA_URL, NY
+from .alpaca_data import DATA_URL, NY, next_token
+from .atomic import write_json
 from .flow import Client, market_busy
 from .opportunity import ranks
 
@@ -32,7 +32,7 @@ ACTIONS_URL = "https://data.alpaca.markets/v1/corporate-actions"
 GONE = "cash_merger,stock_merger,stock_and_cash_merger,name_change,worthless_removal,reorganization"
 OLD_SYMBOL = ("acquiree_symbol", "old_symbol", "symbol")
 SPLITS = "forward_split,reverse_split,stock_dividend"
-FUND = re.compile(r"\b(ETFS?|ETNS?|FUNDS?|TRUST SERIES|ISHARES|PROSHARES|DIREXION|SPDR|INVESCO QQQ|GRAYSCALE|21SHARES|VANECK|WISDOMTREE TRUST|(BITCOIN|ETHEREUM|ETHER) TRUST|"
+FUND = re.compile(r"\b(ETFS?|ETNS?|FUNDS?|TRUST SERIES|ISHARES|PROSHARES|DIREXION|SPDR|INVESCO QQQ|GRAYSCALE|21SHARES|VANECK|WISDOMTREE TRUST|(BITCOIN|ETHEREUM|ETHER) TRUST|PHYSICAL (GOLD|SILVER|PLATINUM)|GOLD SHARES|"
                   r"DAILY (TARGET|BULL|BEAR|LEVERAGED)|[23]X|ULTRA(PRO|SHORT)|WARRANTS?|WTS?|(?<!COMMON )UNITS?(?! CORP)|RIGHTS?|PFD|PREFERRED|NOTES?)\b", re.I)
 SYMBOL = re.compile(r"^[A-Z]{1,5}$")
 LOOKBACK, MIN_PRICE, MIN_VOLUME, MIN_ATR = 14, 5.0, 1_000_000, 0.50
@@ -41,33 +41,41 @@ LOOKBACK, MIN_PRICE, MIN_VOLUME, MIN_ATR = 14, 5.0, 1_000_000, 0.50
 def actions(client: Client, types: str, start: str, end: str) -> dict[str, list[dict]]:
     """{group: rows} of the corporate actions of the period."""
     out: dict[str, list[dict]] = {}
+    seen: set = set()
     q = {"types": types, "start": start, "end": end, "limit": 1000}
     while True:
         page = client.get(ACTIONS_URL + "?" + urllib.parse.urlencode(q))
         for k, rows in (page.get("corporate_actions") or {}).items():
             out.setdefault(k, []).extend(rows)
-        if not page.get("next_page_token"):
+        token = next_token(page, seen)
+        if not token:
             return out
-        q["page_token"] = page["next_page_token"]
+        q["page_token"] = token
 
 
 class Identity:
     """Which company a ticker meant on a date, and the splits known by then.
 
     A renamed company keeps its history under the old ticker. A ticker taken over by another
-    company starts from nothing: the bars before the first owner left are not its own."""
+    company starts from nothing: the bars before the first owner left are not its own.
+
+    The broker's list is the only source of renames; ``unread`` counts its rows without a usable
+    ticker, date or ratio. Splits have a second witness, the price itself: see ``check_splits``."""
 
     def __init__(self, gone: dict[str, list[dict]] | None = None, splits: dict[str, list[dict]] | None = None):
         self.ended: dict[str, list[str]] = {}              # ticker -> first dates that belong to somebody else
         self.before: dict[str, list[tuple[str, str]]] = {}  # new ticker -> [(first date, old ticker)]
         self.departed: dict[str, str] = {}
         self.factors: dict[str, list[tuple[str, float]]] = {}
+        self.doubtful: dict[str, set[str]] = {}            # ticker -> split days the prices deny
+        self.unread = 0
         for kind, rows in (gone or {}).items():
             for r in rows:
                 s = next((r[k] for k in OLD_SYMBOL if r.get(k)), "")
                 day = str(r.get("effective_date") or r.get("process_date") or "")
                 new = r.get("new_symbol") if kind.startswith("name_change") else None
                 if not SYMBOL.match(s) or not day or new == s:
+                    self.unread += not day or not s
                     continue
                 self.departed[s] = max(self.departed.get(s, ""), day)
                 first = day if new else (date.fromisoformat(day) + timedelta(days=1)).isoformat()
@@ -78,18 +86,40 @@ class Identity:
             for r in rows:
                 s, day = r.get("symbol") or r.get("old_symbol") or "", str(r.get("ex_date") or r.get("process_date") or "")
                 f = 1 + float(r.get("rate") or 0) if kind.startswith("stock_div") else float(r.get("new_rate") or 0) / float(r.get("old_rate") or 1)
-                if day and f > 0 and f != 1:
+                if not s or not day or not 0 < f < float("inf"):
+                    self.unread += 1
+                elif f != 1:
                     self.factors.setdefault(s, []).append((day, f))
+                    if any(d == day and x != f for d, x in self.factors[s]):
+                        self.doubtful.setdefault(s, set()).add(day)      # two ratios for one day
+
+    def check_splits(self, table: dict[str, dict[str, dict]]) -> dict:
+        """Does the raw price jump by the announced ratio? A split the price denies would put a false
+        jump into the history: ``past`` then gives nothing across that day, and the stock is not
+        eligible. Ratios under 1.2 hide in an ordinary overnight move and stay unchecked."""
+        out = {"confirmed": 0, "denied": 0, "unchecked": 0}
+        for s, rows in self.factors.items():
+            days = sorted(table.get(s, ()))
+            for day, f in set(rows):
+                before, after = [d for d in days if d < day], [d for d in days if d >= day]
+                if not before or not after or abs(np.log(f)) < np.log(1.2):
+                    out["unchecked"] += 1
+                    continue
+                jump = np.log(table[s][before[-1]]["c"] / table[s][after[0]]["o"])
+                good = abs(jump - np.log(f)) < abs(jump)
+                out["confirmed" if good else "denied"] += 1
+                if not good:
+                    self.doubtful.setdefault(s, set()).add(day)
+        return out
 
     def owner(self, s: str, today: str, day: str) -> str | None:
         """The ticker under which today's company ``s`` traded on the earlier ``day``; None if it did not."""
-        for _ in range(5):
+        while True:                                         # ends: ``today`` moves back at every step
             old = max(((d, o) for d, o in self.before.get(s, ()) if day < d <= today), default=None)
             cut = max((d for d in self.ended.get(s, ()) if day < d <= today), default=None)
             if old is None or (cut and cut > old[0]):
                 return None if cut else s
             today, s = (date.fromisoformat(old[0]) - timedelta(days=1)).isoformat(), old[1]
-        return None
 
     def shares(self, names: set[str], today: str, day: str) -> float:
         """Shares today for one share on ``day``, from splits effective by today."""
@@ -102,27 +132,35 @@ class Identity:
             return [b for b in (table(s, d) for d in days) if b]
         own = {d: self.owner(s, today, d) for d in days}
         names = {s} | {o for o in own.values() if o}
+        if any(min(days, default=today) < x <= today for n in names for x in self.doubtful.get(n, ())):
+            return []
         out = []
         for d in days:
             b = table(own[d], d) if own[d] else None
             if b:
                 f = self.shares(names, today, d)
-                out.append({"o": b["o"] / f, "h": b["h"] / f, "l": b["l"] / f, "c": b["c"] / f, "v": b["v"] * f})
+                out.append({"o": b["o"] / f, "h": b["h"] / f, "l": b["l"] / f, "c": b["c"] / f, "v": None if b.get("v") is None else b["v"] * f})
         return out
 
 
 def bars(client: Client, symbols: list[str], start: str, end: str, timeframe: str, feed: str) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {}
     for i in range(0, len(symbols), 200):
+        seen: set = set()
         q = {"symbols": ",".join(symbols[i:i + 200]), "timeframe": timeframe, "start": start, "end": end, "feed": feed,
              "adjustment": "raw", "asof": "-", "limit": 10000}      # prices and tickers as they were that day
         while True:
             page = client.get(DATA_URL + "?" + urllib.parse.urlencode(q))
             for s, rows in (page.get("bars") or {}).items():
                 out.setdefault(s, []).extend(rows)
-            if not page.get("next_page_token"):
+            token = next_token(page, seen)
+            if not token:
                 break
-            q["page_token"] = page["next_page_token"]
+            q["page_token"] = token
+    for s, rows in out.items():
+        t = [r["t"] for r in rows]
+        if len(set(t)) != len(t) or s not in symbols:
+            raise RuntimeError(f"{s}: bars twice or not asked for: the pages do not fit together")
     return out
 
 
@@ -132,7 +170,7 @@ def eligible(daily: dict[str, dict[str, dict]], days: list[str], i: int, who: Id
     out = []
     for s in daily:
         b = who.past(lambda t, d: daily.get(t, {}).get(d), s, days[i], days[i - LOOKBACK:i])
-        if len(b) < LOOKBACK or b[-1]["c"] <= MIN_PRICE or np.mean([x["v"] for x in b]) < MIN_VOLUME:
+        if len(b) < LOOKBACK or any(x.get("v") is None for x in b) or b[-1]["c"] <= MIN_PRICE or np.mean([x["v"] for x in b]) < MIN_VOLUME:
             continue
         tr = [max(x["h"] - x["l"], abs(x["h"] - p["c"]), abs(x["l"] - p["c"])) for p, x in zip(b, b[1:])]
         if np.mean(tr) > MIN_ATR:
@@ -142,12 +180,19 @@ def eligible(daily: dict[str, dict[str, dict]], days: list[str], i: int, who: Id
 
 def compare(names: list[str], now: dict, before: list[dict], volume=None) -> dict | None:
     """One session. ``now`` and each of ``before``: {'sip': {ticker: opening bar}, 'iex': ...}.
-    ``volume(s, f)``: earlier opening volumes in today's shares (default: as they stand)."""
-    rv = {}
+    ``volume(s, f)``: earlier opening volumes in today's shares (default: as they stand).
+
+    A stock without an opening bar on a day the feed has others did not trade there: 0. A day the
+    feed has nothing at all, or a bar without a volume, is unknown and does not enter the average."""
+    rv, unknown = {}, 0
     for s in names:
+        if any(s in now[f] and now[f][s].get("v") is None for f in now):
+            unknown += 1
+            continue
         v = {}
         for f in ("sip", "iex"):
-            past = volume(s, f) if volume else [d[f][s]["v"] if s in d[f] else 0 for d in before]
+            past = volume(s, f) if volume else [d[f][s].get("v") if s in d[f] else 0 for d in before if d[f]]
+            past = [x for x in past if x is not None]
             v[f] = now[f][s]["v"] / np.mean(past) if s in now[f] and sum(past) > 0 else 0.0
         if s in now["sip"]:
             rv[s] = (v["sip"], v["iex"])
@@ -156,8 +201,9 @@ def compare(names: list[str], now: dict, before: list[dict], volume=None) -> dic
     k = sorted(rv)
     a, b = (np.array([rv[s][j] for s in k]) for j in (0, 1))
     top = lambda x, n: {k[i] for i in np.argsort(-x, kind="stable")[:n]}  # noqa: E731
-    out = {"eligible": len(k), "rank_corr": round(float(np.corrcoef(ranks(a), ranks(b))[0, 1]), 3),
-           "no_iex_bar": sum(s not in now["iex"] for s in k)}
+    ra, rb = ranks(a), ranks(b)                            # a constant has no correlation with anything
+    out = {"eligible": len(k), "rank_corr": round(float(np.corrcoef(ra, rb)[0, 1]), 3) if ra.std() > 0 and rb.std() > 0 else None,
+           "unknown_volume": unknown, "no_iex_bar": sum(s not in now["iex"] for s in k)}
     for n in (5, 10, 20):
         out[f"top{n}"] = len(top(a, n) & top(b, n))
     pick = [s for s in top(b, 20) if s in now["iex"]]                 # what the live scanner would hold
@@ -174,11 +220,14 @@ def candidates(assets: list[dict], gone: dict[str, str]) -> tuple[set[str], set[
     """(tickers of ordinary shares, those of them whose name nobody gave us).
 
     The unnamed ones may hide a closed fund. They are listed in the result and sorted by hand
-    in ``prereg/unnamed.json`` before any strategy sees the universe."""
+    in ``prereg/unnamed.json`` before any strategy sees the universe.
+
+    The exchange on file is today's. A company that is on OTC now was listed before, and the check
+    against FINRA (2026-12-24) found hundreds of them missing: leaving them out keeps the survivors.
+    Only NYSE Arca, where funds are listed, is left out. OTC trades are not on the tape we read."""
     by = {a["symbol"]: a for a in assets}
-    keep = {s for s, a in by.items() if SYMBOL.match(s) and (a["exchange"] in ("NYSE", "NASDAQ", "AMEX") or (a["exchange"] == "OTC" and s in gone))
-            and not FUND.search(a["name"] or "")}
-    unnamed = {s for s in gone if not (by.get(s, {}).get("name") or "").strip()}
+    keep = {s for s, a in by.items() if SYMBOL.match(s) and a["exchange"] != "ARCA" and not FUND.search(a["name"] or "")}
+    unnamed = {s for s in keep | set(gone) if not (by.get(s, {}).get("name") or "").strip()}
     return keep | unnamed, unnamed
 
 
@@ -197,6 +246,7 @@ def run(client: Client, assets: list[dict], sessions: list[str], n: int, log=pri
     pairs = [(d, o, new) for new, v in who.before.items() for d, o in v if o in daily and new in daily]
     joined = sum(any(x < d for x in daily[o]) and not any(x >= d for x in daily[o] if o not in who.before)
                  and any(x >= d for x in daily[new]) for d, o, new in pairs)
+    splits = who.check_splits(daily)
     study = range(max(2 * LOOKBACK, len(sessions) - n), len(sessions))
     elig = {i: eligible(daily, sessions, i, who) for i in study}
     ever = set().union(*elig.values()) if elig else set()
@@ -211,8 +261,13 @@ def run(client: Client, assets: list[dict], sessions: list[str], n: int, log=pri
     for i in study:
         num = {d: j for j, d in enumerate(sessions)}
         back = sessions[i - LOOKBACK:i]
-        c = compare(elig[i], opening[i], [opening[num[d]] for d in back],
-                    lambda s, f: [sum(b["v"] for b in who.past(lambda t, d: opening[num[d]][f].get(t), s, sessions[i], back)) / LOOKBACK])
+
+        def volume(s, f):
+            """The known earlier volumes: 0 on a day the feed has other stocks only, nothing on a day it is empty."""
+            rows = who.past(lambda t, d: opening[num[d]][f].get(t), s, sessions[i], back)
+            known = [b["v"] for b in rows if b.get("v") is not None]
+            return known + [0] * (sum(bool(opening[num[d]][f]) for d in back) - len(rows))
+        c = compare(elig[i], opening[i], [opening[num[d]] for d in back], volume)
         if c:
             c["not_active_today"] = sum(s not in active for s in elig[i])
             c["not_in_asset_list"] = sum(s not in by for s in elig[i])
@@ -220,18 +275,18 @@ def run(client: Client, assets: list[dict], sessions: list[str], n: int, log=pri
     return {"tickers_departed": len(gone), "candidates": len(names), "with_prices": len(daily), "ever_eligible": len(ever),
             "ever_eligible_not_active_today": sorted(s for s in ever if s not in active), "ever_eligible_unnamed": sorted(ever & unnamed),
             "renamed": sum(map(len, who.before.values())), "renames_checked": len(pairs), "renames_joined": joined,
-            "splits": sum(map(len, who.factors.values())), "sessions": out, "requests": client.requests}
+            "splits": sum(map(len, who.factors.values())), "split_check": splits, "unread_actions": who.unread, "sessions": out, "requests": client.requests}
 
 
 def summary(r: dict) -> str:
     v = list(r["sessions"].values())
     if not v:
         return "no sessions"
-    m = lambda k: np.array([x[k] for x in v if x[k] is not None], float)  # noqa: E731
+    m = lambda k: np.array([x[k] for x in v if x[k] is not None] or [np.nan], float)  # noqa: E731
     lines = [f"{len(v)} sessions, eligible stocks per day {m('eligible').mean():.0f}; tickers: departed {r['tickers_departed']}, candidates {r['candidates']}, with prices {r['with_prices']}",
              f"eligible but not active today: {m('not_active_today').mean():.1f} a day; over the period {len(r['ever_eligible_not_active_today'])} of {r['ever_eligible']}; "
              f"not in the broker's list at all: {m('not_in_asset_list').mean():.1f} a day",
-             f"eligible with no name on file: {len(r['ever_eligible_unnamed'])}; renames joined {r['renames_joined']} of {r['renames_checked']}; splits {r['splits']}",
+             f"eligible with no name on file: {len(r['ever_eligible_unnamed'])}; renames joined {r['renames_joined']} of {r['renames_checked']}; splits {r['splits']} (against the price: {r.get('split_check')}), actions not readable: {r.get('unread_actions')}",
              f"IEX vs SIP: rank correlation {m('rank_corr').mean():.2f} (worst day {m('rank_corr').min():.2f}); no IEX bar for {m('no_iex_bar').mean():.1f} stocks a day"]
     for n in (5, 10, 20):
         x = m(f"top{n}") / n
@@ -258,8 +313,7 @@ def main(argv=None) -> int:
     cal = broker._call("GET", f"/v2/calendar?start={end - timedelta(days=int(1.5 * a.sessions) + 60)}&end={end}")
     days = [c["date"] for c in cal][-(a.sessions + 2 * LOOKBACK):]
     res = run(Client(key, secret), broker._call("GET", "/v2/assets?asset_class=us_equity"), days, a.sessions)
-    with open(a.out, "w", encoding="utf-8") as f:
-        json.dump(res, f, indent=1)
+    write_json(a.out, res, indent=1)
     print(summary(res))
     return 0
 

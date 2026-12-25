@@ -37,6 +37,9 @@ on:
         default: sip
 permissions:
   contents: read
+defaults:
+  run:
+    shell: bash          # named, it stops at the first failed part of a pipe: a study that dies before "| tee" is a red job
 jobs:
   study:
     runs-on: ubuntu-24.04
@@ -71,43 +74,44 @@ jobs:
           for costs in calibrated dynamic fixed; do
             python -m trading.horizon --csv-dir data/cache --symbols "$SYMBOLS" --costs $costs --calibration sip-calibration.json --out horizon-$costs.json | tee horizon-$costs.txt
           done
-          { echo '```'; cat horizon-calibrated.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Execution study (market, marketable limit, passive limit)
         if: inputs.study == 'execution' || inputs.study == 'all'
         run: |
           python -m trading.execution --csv-dir data/cache --symbols "$SYMBOLS" --calibration sip-calibration.json --out execution.json | tee execution.txt
-          { echo '```'; cat execution.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: CatBoost walk-forward (out of sample only; calibrated and dynamic costs)
         if: inputs.study == 'ml' || inputs.study == 'all'
         run: |
-          pip install -q -r trading/requirements-ml.txt
+          pip install -q --require-hashes --only-binary :all: -r trading/requirements-ml.lock.txt
           python -m trading.ml --csv-dir data/cache --symbols "$SYMBOLS" --horizons 5,15,30,60 --costs calibrated,dynamic --calibration sip-calibration.json --out ml.json | tee ml.txt
-          { echo '```'; cat ml.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Regimes and dynamic strategy selection, then leverage simulation (research only)
         if: contains(fromJSON('["regime","new","all"]'), inputs.study)
         run: |
-          pip install -q -r trading/requirements-ml.txt
+          pip install -q --require-hashes --only-binary :all: -r trading/requirements-ml.lock.txt
           python -m trading.regime --csv-dir data/cache --symbols "$SYMBOLS" --out regime.json | tee regime.txt
           n=$(echo "$SYMBOLS" | tr ',' '\n' | wc -l)
           python -m trading.leverage --input regime.json --symbols "$n" --paths 15.select_t1,30.select_t1,15.select_any,30.select_any,30.momentum --out leverage.json | tee leverage.txt
-          { echo '```'; cat regime.txt leverage.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: MLForecast and tsfresh vs simple statistical models (own environment)
         if: contains(fromJSON('["forecast","new","all"]'), inputs.study)
         run: |
           python -m venv /tmp/fc
-          /tmp/fc/bin/pip install -q -r trading/requirements-forecast.txt
+          /tmp/fc/bin/pip install -q --require-hashes --only-binary :all: -r trading/requirements-forecast.lock.txt
           rm -rf "$(/tmp/fc/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/tests"
           /tmp/fc/bin/python -m trading.forecast --csv-dir data/cache --symbols "$SYMBOLS" --out forecast.json | tee forecast.txt
-          { echo '```'; cat forecast.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Timing cost and decision delay on the confirmed strategy
         if: inputs.study == 'timing'
         run: |
           set -o pipefail
-          pip install -q -r trading/requirements-ml.txt
+          pip install -q --require-hashes --only-binary :all: -r trading/requirements-ml.lock.txt
           python -m trading.timing --csv data/cache/QQQ.csv --out timing.json | tee timing.txt
-          { echo '```'; cat timing.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Summary, also of a run that failed
+        if: always()
+        run: |
+          for f in horizon-calibrated.txt execution.txt ml.txt regime.txt leverage.txt forecast.txt timing.txt; do [ ! -s "$f" ] || { echo '```'; tail -c 200000 "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; done
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: research-study
-          path: '*.json'
+          path: |
+            *.json
+            *.txt
           retention-days: 30

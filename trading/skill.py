@@ -39,6 +39,8 @@ YEAR = 252
 
 def expected_shortfall(x: np.ndarray, level: float = 0.95) -> float:
     """Mean loss of the worst (1 - level) of sessions, as a positive number."""
+    if not len(x) or not np.isfinite(x).all():
+        raise ValueError("expected shortfall of missing returns")      # NaN sorts last: a lost day would pass for a good one
     k = max(1, int(round((1 - level) * len(x))))
     return float(-np.partition(x, k - 1)[:k].mean())
 

@@ -40,7 +40,8 @@ jobs:
           # Reports presence only, never values.
           case "$ALPACA_PAPER_KEY_ID" in PK*) ;; *) echo "::error::ALPACA_PAPER_KEY_ID missing or not a paper key (PK...)"; exit 1;; esac
           [ -n "$ALPACA_PAPER_SECRET" ] || { echo "::error::ALPACA_PAPER_SECRET missing"; exit 1; }
-      - run: pip install -q -r trading/requirements-ml.txt
+      - run: |
+          pip install -q --require-hashes --only-binary :all: -r trading/requirements-ml.lock.txt
       - name: Reuse an earlier dataset
         if: inputs.reuse_run != ''
         uses: actions/download-artifact@v4
@@ -54,13 +55,17 @@ jobs:
       - name: Out-of-sample study
         if: always()
         run: |
+          set -o pipefail
           python -m trading.flow study --dir data/flow --out flow.json | tee flow.txt
-          { echo '```'; cat flow.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Summary, also of a run that failed
+        if: always()
+        run: |
+          for f in flow.txt; do [ ! -s "$f" ] || { echo '```'; tail -c 200000 "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: flow-study
-          path: flow.json
+          path: flow.*
           retention-days: 30
       - uses: actions/upload-artifact@v4
         if: always()

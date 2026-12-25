@@ -1,4 +1,10 @@
-"""Performance metrics computed from a backtest Result."""
+"""Performance metrics computed from a backtest Result.
+
+Returns are in time order everywhere: ``daily_returns`` refuses a curve that goes back in time.
+PSR and DSR assume independent days unless corrected. ``variance_inflation`` widens their standard
+error for serial correlation (Newey-West) and never narrows it. It sees short dependence only and
+is itself an estimate: for a verdict, ``confirm.bootstrap`` (blocks of days) remains the test.
+"""
 
 from __future__ import annotations
 
@@ -14,14 +20,38 @@ def _norm_cdf(x: float) -> float:
 
 
 def daily_returns(equity_curve, initial_equity: float) -> list[float]:
+    """Close-to-close returns. After the equity has reached zero there is nothing left to earn a
+    return on: those days count 0 (the day of the ruin has its full loss)."""
+    if not initial_equity > 0:
+        raise ValueError(f"initial equity {initial_equity}")
     closes: dict = {}
+    last = None
     for ts, eq in equity_curve:
+        if last is not None and ts < last:
+            raise ValueError(f"equity curve goes back in time at {ts}")
+        last = ts
         closes[ts.date()] = eq
     out, prev = [], initial_equity
     for eq in closes.values():
-        out.append(eq / prev - 1)
+        out.append(eq / prev - 1 if prev > 0 else 0.0)
         prev = eq
     return out
+
+
+def variance_inflation(rets: list[float]) -> float:
+    """How much more the mean of these returns varies than that of independent ones: 1 + 2 x the
+    Bartlett-weighted autocorrelations up to lag 4 (n/100)^(2/9). At least 1, so that a chance
+    negative correlation cannot make a result look surer."""
+    n = len(rets)
+    if n < 3:
+        return 1.0
+    m = mean(rets)
+    d = [r - m for r in rets]
+    s0 = sum(x * x for x in d)
+    if s0 <= 0:
+        return 1.0
+    lags = min(n - 2, int(4 * (n / 100) ** (2 / 9)))
+    return max(1.0, 1 + 2 * sum((1 - k / (lags + 1)) * sum(d[i] * d[i - k] for i in range(k, n)) / s0 for k in range(1, lags + 1)))
 
 
 def max_drawdown(values: list[float]) -> float:
@@ -34,7 +64,8 @@ def max_drawdown(values: list[float]) -> float:
 
 def probabilistic_sharpe(rets: list[float], benchmark_sr: float = 0.0) -> float | None:
     """Probability that the true per-period Sharpe exceeds ``benchmark_sr``
-    (Bailey and Lopez de Prado), adjusting for skew and fat tails."""
+    (Bailey and Lopez de Prado), adjusting for skew, fat tails and serial correlation.
+    ``rets`` in time order."""
     n = len(rets)
     sd = pstdev(rets) if n > 1 else 0.0
     if n < 3 or sd == 0:
@@ -46,7 +77,7 @@ def probabilistic_sharpe(rets: list[float], benchmark_sr: float = 0.0) -> float 
     denom = 1 - skew * sr + (kurt - 1) / 4 * sr ** 2
     if denom <= 0:
         return None
-    return _norm_cdf((sr - benchmark_sr) * math.sqrt(n - 1) / math.sqrt(denom))
+    return _norm_cdf((sr - benchmark_sr) * math.sqrt((n - 1) / variance_inflation(rets)) / math.sqrt(denom))
 
 
 def expected_max_sharpe(n_trials: int, n_obs: int, sr_var: float | None = None) -> float:
@@ -62,10 +93,11 @@ def expected_max_sharpe(n_trials: int, n_obs: int, sr_var: float | None = None) 
 
 
 def deflated_sharpe(rets: list[float], n_trials: int, sr_var: float | None = None) -> float | None:
-    """Probability that the Sharpe is real after accounting for ``n_trials`` attempts."""
+    """Probability that the Sharpe is real after accounting for ``n_trials`` attempts. Without a
+    measured variance across trials the null one, 1 / (T - 1), is widened for serial correlation too."""
     if len(rets) < 3:
         return None
-    return probabilistic_sharpe(rets, expected_max_sharpe(n_trials, len(rets), sr_var))
+    return probabilistic_sharpe(rets, expected_max_sharpe(n_trials, len(rets), variance_inflation(rets) / (len(rets) - 1) if sr_var is None else sr_var))
 
 
 def summarize(res, n_trials: int = 1) -> dict:
@@ -98,6 +130,9 @@ def summarize(res, n_trials: int = 1) -> dict:
         "exit_reasons": _count(t.exit_reason for t in res.trades),
         "rejections": dict(res.rejections),
         "delayed_fills": getattr(res, "delayed_fills", 0),
+        "partial_fills": getattr(res, "partial_fills", 0),
+        "forced_exits": getattr(res, "forced_exits", 0),
+        "unknown_volume_fills": getattr(res, "unknown_volume_fills", 0),
         "halted": res.halted,
     }
 

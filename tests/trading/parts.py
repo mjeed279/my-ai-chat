@@ -1,7 +1,10 @@
 """All tests, in parts that CI runs beside each other: ``python -m tests.trading.parts rest|0|1|2``. The slow modules are
-named; ``rest`` is everything that discovery finds but them, so a new test can be slow but never forgotten."""
+named; ``rest`` is everything that discovery finds but them, so a new test can be slow but never forgotten.
+No part is green with a skipped test that is not on the list in ci.py."""
 import sys
 import unittest
+
+from tests.trading.ci import SKIPS, flaws
 
 SLOW = (("test_closer", "test_part_together"), ("test_dead_runner", "test_reviewer_e5"), ("test_stop_exit", "test_storm"))
 
@@ -20,7 +23,12 @@ def main(which):
     name = lambda t: (t.id() if "_FailedTest" not in t.id() else "failed").split(".")  # noqa: E731 a module that cannot be read belongs to "rest"
     assert slow <= {n for t in found for n in name(t)}, "a slow module is gone"
     want = (lambda t: not slow & set(name(t))) if which == "rest" else (lambda t: bool(set(SLOW[int(which)]) & set(name(t))))
-    return not unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(t for t in found if want(t))).wasSuccessful()
+    r = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(t for t in found if want(t)))
+    bad = flaws(r, SKIPS if which == "rest" else {})
+    for x in bad:
+        print("::error::" + x[:480])
+    print(f"part {which}: {r.testsRun} run of {len(found)} found, {len(r.skipped)} skipped, {len(r.failures)} failures, {len(r.errors)} errors")
+    return not r.wasSuccessful() or bool(bad)
 
 
 if __name__ == "__main__":

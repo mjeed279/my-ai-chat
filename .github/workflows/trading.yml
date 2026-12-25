@@ -10,7 +10,7 @@ permissions:
 jobs:
   unit:
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
         with:
@@ -18,18 +18,19 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - name: Research libraries (trading/ml.py tests; free PyPI, pinned)
-        run: pip install -q -r trading/requirements-ml.txt
-      - name: Unit tests (synthetic data only, no network)
+      - name: Research libraries (trading/ml.py tests; free PyPI, every package pinned by hash)
+        run: |
+          pip install -q --require-hashes --only-binary :all: -r trading/requirements-ml.lock.txt
+      - name: Unit tests (synthetic data only, no network; every skipped test must be on the list in ci.py)
         run: python -m tests.trading.parts rest
       - name: Paper watchdog Worker (decision logic, no network)
         run: node --test tests/trading/watchdog.test.mjs
       - name: Forecast study tests (MLForecast and tsfresh; own environment, pandas < 3)
         run: |
           python -m venv /tmp/fc
-          /tmp/fc/bin/pip install -q -r trading/requirements-forecast.txt
+          /tmp/fc/bin/pip install -q --require-hashes --only-binary :all: -r trading/requirements-forecast.lock.txt
           rm -rf "$(/tmp/fc/bin/python -c 'import sysconfig; print(sysconfig.get_paths()["purelib"])')/tests"
-          /tmp/fc/bin/python -m unittest tests.trading.test_forecast -v
+          /tmp/fc/bin/python -m tests.trading.ci tests.trading.test_forecast
       - name: Walk-forward on pure noise must not find an edge
         run: |
           python -m trading.research --synthetic 200 --out noise.json

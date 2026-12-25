@@ -8,14 +8,17 @@ decides exactly as ``RiskManager`` does; with an invalid one it refuses and says
   signal from the future, are refused by name. Equity that is not a number stops the day:
   ``RiskManager.update(nan)`` compares false with every limit and would let trading go on.
 - ``BarFilter``: a live bar that cannot be true never reaches the strategy. A bar that is
-  possible but extreme waits for the next one: confirmed, both are passed on; alone, it is dropped.
+  possible but extreme waits for the next one: confirmed, both are passed on; alone, it is dropped. A wick far beyond
+  the usual minute is cut.
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from collections import deque
+from dataclasses import dataclass, field, replace
 from datetime import datetime, time, timedelta
+from statistics import median
 
 from .models import Bar
 from .risk import RiskManager
@@ -74,6 +77,10 @@ class BarFilter:
     held: Bar | None = None
     jumped: datetime | None = None        # the last confirmed jump: two bad bars in a row can confirm each other
     dropped: list = field(default_factory=list)      # (bar time, reason)
+    wick: float = 0.005                   # a wick longer than this and than ``wick_ranges`` usual minutes is cut:
+    wick_ranges: float = 8.0              # no later bar can confirm it, and it would move the session's VWAP
+    cut: list = field(default_factory=list)          # (bar time, high or low, as it came, as it is used)
+    ranges: deque = field(default_factory=lambda: deque(maxlen=30))
 
     def why_impossible(self, b: Bar, now: datetime) -> str | None:
         if not price(b.open) or not price(b.high) or not price(b.low) or not price(b.close):
@@ -109,8 +116,8 @@ class BarFilter:
             held, self.held = self.held, None
             moved, still = held.close / self.last.close - 1, b.close / self.last.close - 1
             if abs(b.close / held.close - 1) <= self.confirm or (moved * still > 0 and abs(still) > self.limit(held)):
-                self.last, self.jumped = b, b.ts
-                return [held, b]
+                self.last, self.jumped = self.trim(b), b.ts
+                return [held, self.last]
             self.dropped.append((held.ts, "unconfirmed_extreme"))
         if self.extreme(b):
             self.held = b
@@ -118,5 +125,16 @@ class BarFilter:
         if self.last is not None and any(abs(x / self.last.close - 1) > self.limit(b) for x in (b.high, b.low)):
             self.dropped.append((b.ts, "extreme_wick"))
             return []
+        b = self.trim(b)
         self.last = b
         return [b]
+
+    def trim(self, b: Bar) -> Bar:
+        """The same bar with a wick that no usual minute has cut to the longest one believed. Open and close stay:
+        the close was judged above."""
+        top, low = max(b.open, b.close), min(b.open, b.close)
+        most = max(self.wick, self.wick_ranges * median(self.ranges)) if len(self.ranges) >= 10 else self.max_minute_move
+        self.ranges.append((b.high - b.low) / b.close)
+        hi, lo = min(b.high, top * (1 + most)), max(b.low, low * (1 - most))
+        self.cut += [(b.ts, k, was, now) for k, was, now in (("high", b.high, hi), ("low", b.low, lo)) if was != now]
+        return b if (hi, lo) == (b.high, b.low) else replace(b, high=hi, low=lo)

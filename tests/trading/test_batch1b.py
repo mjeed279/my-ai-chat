@@ -135,7 +135,7 @@ class Batch1b(unittest.TestCase):
         for k in (1, 4, 16):
             c = C.DatedCosts(self.cfg["costs"])
             lim = RiskLimits(allow_short=True, max_drawdown_frac=1.0, risk_per_trade=.0025 * k, max_position_frac=.25 * k, max_gross_frac=100)
-            res = Backtester(C.Dated(O.Signals(allow_short=True, trade_from=sorted(self.good)[20]), c), lim, c, 100_000.0).run(self.bars)
+            res = Backtester(C.Dated(O.Signals(allow_short=True, trade_from=sorted(self.good)[20]), c), lim, c, 100_000.0, max_participation=None).run(self.bars)
             h = S.Book(self.rows, self.good, sorted(self.eq), self.cfg, margin=False).history(float(k))
             self.assertAlmostEqual(1e5 * np.prod(1 + h["rets"]), res.equity_curve[-1][1], places=4)
             if k == 16:

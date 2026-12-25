@@ -13,6 +13,12 @@ that have no signal. Two nulls, both seeded:
   the same flip for all symbols. Volatility and cross-correlation stay, direction goes. It
   rebuilds only the distance from the open; VWAP and POC need the volume at each price.
 
+Equal values share their rank and a constant has no correlation (NaN), and a NaN never enters a null:
+the comparison with it would be false and read as significance.
+
+Version note: the null of the stored study (trials.json, run 50986179944) and the table in
+trading/README.md come from `git show a8bf3c6:trading/ic_null.py`, which ranked ties by their order.
+
     python -m trading.ic_null            # table for the 40- and 120-day order-flow runs
 """
 
@@ -33,13 +39,18 @@ FIRST, LAST, STEP, SESSION = 15, 380, 5, 390
 
 
 def _rank(x: np.ndarray) -> np.ndarray:
-    r = np.empty(len(x))
-    r[np.argsort(x, kind="stable")] = np.arange(len(x))
-    return r
+    _, inv, cnt = np.unique(x, return_inverse=True, return_counts=True)
+    return (np.cumsum(cnt) - (cnt + 1) / 2)[inv]
 
 
 def rank_ic(x, y) -> float:
-    a, b = _rank(np.asarray(x, float)), _rank(np.asarray(y, float))
+    """Rank correlation; NaN when a side is constant. Missing values are refused."""
+    x, y = np.asarray(x, float), np.asarray(y, float)
+    if not (np.isfinite(x).all() and np.isfinite(y).all()):
+        raise ValueError("missing values in a rank correlation")
+    a, b = _rank(x), _rank(y)
+    if len(x) < 2 or np.ptp(a) == 0 or np.ptp(b) == 0:
+        return float("nan")
     return float(np.corrcoef(a, b)[0, 1])
 
 
@@ -80,6 +91,8 @@ def random_walk(days: int = 2000, symbols: int = 3, seed: int = 0, plain: bool =
 
 def interval(daily: np.ndarray, days: int, draws: int = 5000, seed: int = 1) -> tuple[float, float, float]:
     """Mean null IC and the 5-95 % range of the average over ``days`` days."""
+    if not np.isfinite(daily).all():
+        raise ValueError("missing values in a null distribution")
     rng = np.random.default_rng(seed)
     m = rng.choice(daily, size=(draws, days)).mean(axis=1)
     return float(daily.mean()), float(np.quantile(m, 0.05)), float(np.quantile(m, 0.95))
@@ -94,7 +107,7 @@ def sign_flip(d, draws: int = 200, seed: int = 0) -> dict | None:
     for _, g in d[["date", "symbol", "minute", "ret_open", "move_5"]].dropna().groupby("date"):
         if len(g) > 20:
             p = g.pivot(index="minute", columns="symbol", values=["ret_open", "move_5"]).sort_index().dropna()
-            if len(p) > 10:
+            if len(p) > 10 and np.ptp(p["ret_open"].to_numpy(float)) > 0 and p["move_5"].to_numpy(float).any():      # a flat day has no rank
                 days.append((p["ret_open"].to_numpy(float), p["move_5"].to_numpy(float)))
     if len(days) < 3:
         return None
@@ -108,6 +121,8 @@ def sign_flip(d, draws: int = 200, seed: int = 0) -> dict | None:
             lvl = a[:1] * s[:1] + np.vstack([np.zeros((1, y.shape[1])), np.cumsum(fy, axis=0)[:-1]])
             ics.append(rank_ic(lvl.ravel(), fy.ravel()))
         null[j] = np.mean(ics)
+    if not (np.isfinite(obs) and np.isfinite(null).all()):
+        raise ValueError("missing values in a null distribution")
     return {"observed": round(float(obs), 4), "null_mean": round(float(null.mean()), 4),
             "null_p05": round(float(np.quantile(null, .05)), 4), "null_p95": round(float(np.quantile(null, .95)), 4),
             "p_at_or_below": round(float((null <= obs).mean()), 4), "days": len(days)}

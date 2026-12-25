@@ -150,6 +150,17 @@ class Confirm(unittest.TestCase):
             self.skipTest("already run")
         self.assertEqual(C.check_lock(PID), [])
 
+    def test_the_recalculations_keep_the_rules_and_say_what_they_are(self):
+        old = C.load_prereg(PID)
+        for pid in ("qqq-2016-2023-r2", "qqq-2024-2026-r2"):
+            new = C.load_prereg(pid)
+            self.assertEqual((new["id"], new["kind"], new["runs_allowed"]), (pid, "recalculation", 1))
+            for k in ("strategy", "test", "verdict"):
+                self.assertEqual(new[k], old[k])
+            self.assertIn("caveat", new)
+            if not os.path.exists(os.path.join(C.PREREG, f"{pid}.result.json")):
+                self.assertEqual(C.check_lock(pid), [])
+
 
 if __name__ == "__main__":
     unittest.main()

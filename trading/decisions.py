@@ -43,7 +43,7 @@ SAID = re.compile(r"noise (up|down) k(\d+)")
 def said(events: list[dict], day: str, local) -> tuple[dict[int, set[int]], list[tuple[datetime, datetime]], list[datetime], bool]:
     """({check: sides that the bot tried or refused}, [(start, end) of its positions], its exits on the
     strategy's word, is everything known) from the runner's own lines. ``local``: a log time -> New York."""
-    tried, held, left, known = {}, set(), [], True
+    tried, held, left, known, waiting = {}, set(), [], True, set()
     bell = datetime.combine(datetime.fromisoformat(day).date(), time(9, 30))
     for e in events:
         m = ACTED.search(str(e.get("order", ""))) if e.get("kind") in ("entry_sending", "entry", "entry_error") else None
@@ -59,12 +59,12 @@ def said(events: list[dict], day: str, local) -> tuple[dict[int, set[int]], list
                 known = False
         elif e.get("kind") == "exposure" and e.get("start"):
             if not e.get("end") or e.get("still_open"):
-                known = False
+                waiting.add(local(e["start"]))                     # a breach is logged while the position lives; its end comes later
             elif local(e["end"]).date() == bell.date():
                 held.add((local(e["start"]), local(e["end"])))
         elif e.get("reason") == TRAIL and e.get("kind") != "entry":
             left.append(local(e["t"]))
-    return tried, sorted(held), left, known
+    return tried, sorted(held), left, known and waiting <= {a for a, _ in held}
 
 
 def answers(strategy, bar: Bar, side: int) -> set[int]:

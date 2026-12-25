@@ -518,6 +518,12 @@ class Decisions(unittest.TestCase):
         with mock.patch.object(decisions, "answers", lambda st, b, x, real=decisions.answers: {1} if not x and b.ts + timedelta(minutes=1) == bell else real(st, b, x)):
             self.assertEqual(len(self.ask(self.day, e)), 1)                                                        # flat, it had to enter, and did not
 
+    def test_a_position_logged_while_it_was_open(self):
+        e = self.logs[self.day]
+        x = next(x for x in e if x["kind"] == "exposure")
+        self.assertEqual(self.ask(self.day, [{**x, "still_open": True}, *e]), [])                                   # its end was logged later
+        self.assertEqual(self.ask(self.day, [{**x, "still_open": True}, *(y for y in e if y is not x)]), ["the decisions of the bot are not all readable"])
+
     def test_a_minute_corrected_afterwards_leaves_the_decision_undecided(self):
         from trading import decisions
         rows = [b for b in self.bars if str(b.ts.date()) <= self.day]

@@ -21,7 +21,7 @@ jobs:
       - name: Research libraries (trading/ml.py tests; free PyPI, pinned)
         run: pip install -q -r trading/requirements-ml.txt
       - name: Unit tests (synthetic data only, no network)
-        run: python -m unittest discover -s tests/trading -t . -v
+        run: python -m tests.trading.parts rest
       - name: Paper watchdog Worker (decision logic, no network)
         run: node --test tests/trading/watchdog.test.mjs
       - name: Forecast study tests (MLForecast and tsfresh; own environment, pandas < 3)
@@ -34,3 +34,35 @@ jobs:
         run: |
           python -m trading.research --synthetic 200 --out noise.json
           python -c "import json,sys; v=json.load(open('noise.json'))['SPY']['verdict']; print(v); sys.exit(v=='candidate_for_paper_trading')"
+  storm:
+    # Every stress session that was once over the limit (tests/trading/check_storm_seeds.py), in parts because it takes long.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ['0/6', '1/6', '2/6', '3/6', '4/6', '5/6']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m tests.trading.check_storm_seeds --part ${{ matrix.part }}
+  slow:
+    # The rest of the same tests: every request of runner and closer fails or kills once.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ['0', '1', '2']
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m tests.trading.parts ${{ matrix.part }}

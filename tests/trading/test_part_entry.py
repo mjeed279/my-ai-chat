@@ -76,6 +76,7 @@ class PartEntry(unittest.TestCase):
                 send = b.submit_entry
                 b.submit_entry = lambda *a: (box.append(1), send(*a))[1]
                 slow(r, w, clock, .4)
+                r.broker.slow = lambda: None               # it would not enter with such a broker: here it has to
                 r.run(max_minutes=20)
                 self.assertLess(measured(r, b)["positions"][0]["entry_no_stop_s"], 5)
                 self.assertEqual(b.held_for_stops("sell"), 20)
@@ -85,6 +86,7 @@ class PartEntry(unittest.TestCase):
         for lag in (.42, .55, .6):                              # without any fault three of the 24 were over
             r, b, w, clock = session(path=hold, partial=20)
             slow(r, w, clock, lag)
+            r.broker.slow = lambda: None
             r.run(max_minutes=20)
             self.assertLess(measured(r, b)["positions"][0]["entry_no_stop_s"], 5, lag)
 

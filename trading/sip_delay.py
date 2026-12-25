@@ -39,6 +39,9 @@ SYMBOLS = ("QQQ", "SPY", "AAPL", "NVDA", "AMD", "TSLA", "META", "PLTR", "COIN", 
 TRADES_URL = "https://data.alpaca.markets/v2/stocks/trades"
 PAGES = 8                                    # of one answer
 GAP = 15.0                                   # seconds between requests
+# Where the moment is expected (seconds after the window) a request goes out every ``FINE`` seconds instead: at most
+# about 50 a minute, for under a minute, of the 200 that the free plan allows and the paper session shares.
+FINE, BANDS = 1.0, {"iex": (0.0, 30.0), "sip": (885.0, 930.0)}
 
 
 def http(url: str, headers: dict) -> tuple[int, dict]:
@@ -68,8 +71,8 @@ class Probe:
     def until(self, t: datetime) -> None:
         self.sleep(max(0.0, (t - self.now()).total_seconds()))
 
-    def ask(self, kind: str) -> dict:
-        self.sleep(max(0.0, GAP - (self.clock() - self.last)))
+    def ask(self, kind: str, gap: float = GAP) -> dict:
+        self.sleep(max(0.0, gap - (self.clock() - self.last)))
         iso = lambda t: t.strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
         if kind == "sip_trades":
             q = {"symbols": "QQQ", "start": iso(self.at(4.9)), "end": iso(self.at(5)), "feed": "sip", "limit": 10000}
@@ -86,13 +89,14 @@ class Probe:
         r = {"kind": kind, "sent": sent.strftime("%H:%M:%S.%f")[:-3], "after_window_s": round((sent - self.at(5)).total_seconds(), 1),
              "took_s": round(self.clock() - t0, 3), "status": status, "symbols": sum(map(bool, rows.values()))}
         if status == 200:                                  # the first page tells when; the others only how much
-            r["pages"], r["complete"] = 1, not data.get("next_page_token")
+            r["pages"], r["complete"], seen = 1, not data.get("next_page_token"), set()
             while not r["complete"] and r["pages"] < PAGES:
                 self.sleep(max(0.0, GAP - (self.clock() - self.last)))
                 self.last = self.clock()
                 q["page_token"] = data["next_page_token"]
+                seen.add(q["page_token"])
                 more, data = self.http(url + "?" + urllib.parse.urlencode(q), self.h)
-                if more != 200 or data.get("next_page_token") == q["page_token"]:
+                if more != 200 or data.get("next_page_token") in seen:
                     break
                 for s, v in (data.get(part) or {}).items():
                     rows.setdefault(s, []).extend(v or [])
@@ -106,11 +110,17 @@ class Probe:
         self.log.append(r)
         return r
 
-    def first(self, kind: str, start: float, stop: float) -> dict | None:
+    def gap(self, kind: str) -> float:
+        """How long to wait before the next look."""
+        a, b = BANDS[kind[:3]]
+        now = (self.now() - self.at(5)).total_seconds()
+        return FINE if a <= now < b else GAP
+
+    def first(self, kind: str, start: float, stop: float, empty: float | None = None) -> dict | None:
+        """``empty``: the last moment at which this feed was already seen to refuse."""
         self.until(self.at(start))
-        empty = None
         while self.now() < self.at(stop):
-            r = self.ask(kind)
+            r = self.ask(kind, self.gap(kind))
             if r["status"] == 200 and r["symbols"]:
                 r["not_before_s"] = empty
                 return r
@@ -119,14 +129,14 @@ class Probe:
         return None
 
     def run(self) -> dict:
-        out = {"open_utc": self.open.isoformat(), "gap_s": GAP}
+        out = {"open_utc": self.open.isoformat(), "gap_s": GAP, "fine_gap_s": FINE}
         if self.now() < self.at(9):
             iex = self.first("iex", 5.05, 10)
             self.until(self.at(12))
             later = self.ask("iex")
             out["iex_bar"] = self.verdict(iex, later)
         bar = self.first("sip", 19.5, 30)
-        trades = self.first("sip_trades", 19.5, 30)
+        trades = self.first("sip_trades", 19.5, 30, bar and bar["not_before_s"])       # the same wall stands before both
         self.until(self.at(45))
         out["sip_bar"] = self.verdict(bar, self.ask("sip"))
         out["sip_trades"] = None if trades is None else {k: trades[k] for k in ("after_window_s", "not_before_s", "took_s", "trades", "pages", "complete")}
@@ -144,7 +154,7 @@ class Probe:
 
 
 def summary(r: dict) -> str:
-    L = [f"opening window 09:30-09:35, session {r['open_utc'][:10]} (seconds after 09:35; polled every {r['gap_s']:.0f} s)"]
+    L = [f"opening window 09:30-09:35, session {r['open_utc'][:10]} (seconds after 09:35; polled every {r['gap_s']:.0f} s, every {r['fine_gap_s']:g} s where it was expected)"]
     for k in ("iex_bar", "sip_bar", "sip_trades"):
         v = r.get(k)
         L.append(f"{k:<11} " + ("not measured" if v is None else ", ".join(f"{a} {b}" for a, b in v.items())))

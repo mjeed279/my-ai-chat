@@ -4,8 +4,8 @@ A session counts only when all of this is true:
   - the runner's log has no silence over ``GAP`` from the open until it is flat, five minutes
     before the close, hand-overs between two runs included;
   - it received the market meanwhile: a heartbeat proves a living process, not a working engine, so
-    the live bars that its logs count must make up ``BARS`` of those minutes. Whether its decisions
-    were right is asked by the matching and the nightly shadow replay, not here;
+    the live bars that its logs count must make up ``BARS`` of those minutes;
+  - its decisions are those that its strategy makes again on IEX's history of that day (``decisions.py``);
   - the independent closer was watching from the open to the close (``closer.coverage``);
   - the session ended in order, every run that touched it was green, from main, on its first
     attempt, and left a whole log, whatever its title; nobody pressed the emergency stop;
@@ -18,6 +18,9 @@ GitHub deletes the logs after 90 days. The branch is public, so no amount, price
 again, a conclusion that changed, a later run that measures a breach in an old position. For a week
 every day that counts is asked again, and what contradicts its verdict is kept beside it, in
 ``late/<day>.json`` (for the matching in ``late-matching``). Such a day does not count any more.
+What stands in the branch must do without the logs: the verdict carries the counts it rests on
+(``counted``), and whoever reads a kept day judges its published lines again (``contradictions``): one that
+counts although its own lines deny it does not count any more.
 A changed rule is no evidence: with the same runs and the same logs a day is not judged twice.
 """
 
@@ -117,8 +120,47 @@ def record(v: dict, runs: list[dict]) -> dict:
     return public.check("sessions", {"verdict": public.verdict(v), "logs": {f"{r['workflow']}:{r['id']}": public.lines(r["events"] or []) for r in runs}, "logs_hmac": seal(runs)})
 
 
-def judge(day: str, hours: tuple[datetime, datetime] | None, runs: list[dict]) -> dict:
-    """``runs``: [{workflow, id, title, conclusion, commit, events or None, problem}] of that day."""
+def counts_of(day: str, runs: list[dict]) -> dict:
+    """The numbers of a verdict that its published lines cannot show, because orders and entries stay private."""
+    mine = [e for r in runs if r["workflow"] == RUNNER for e in r["events"] or []]
+    ends = [e.get("trades_today") for e in mine if e.get("kind") == "session_end"]
+    ok = {e["start"] for r in runs for e in r["events"] or [] if e.get("kind") == "exposure" and e.get("status") == "ok" and e.get("start") and e.get("end")
+          and not e.get("still_open") and at(e["end"]).astimezone(NY).date().isoformat() == day}
+    known = [n for n in ends if type(n) is int]
+    return {"trades": max([*known, len({e.get("order") for e in mine if e.get("kind") == "entry" and e.get("filled_qty")})]) if known else None, "protected": len(ok)}
+
+
+def contradictions(data: dict) -> list[str]:
+    """What the published lines of a kept day say against its verdict "counts"; [] = they bear it out.
+    Needs nothing but the file, so it can still be asked when GitHub has deleted the logs."""
+    v, logs = data.get("verdict") or {}, data.get("logs") or {}
+    if not isinstance(v, dict) or v.get("eligible") is not True:
+        return []
+    try:
+        opened, close = at(v["open"]), at(v["close"])
+        name = {f"{r['workflow']}:{r['id']}": r for r in v["runs"]}
+        if set(name) != set(logs):
+            return ["runs and logs do not fit"]
+        mine, his = ([rows for k, rows in logs.items() if name[k]["workflow"] == w and rows] for w in (RUNNER, CLOSER))
+        why = ["a run that did not succeed"] * any(r["conclusion"] != "success" for r in name.values())
+        why += ["runner silent"] * bool(silences(mine, opened, close - FLAT)) + engine_gaps(mine, opened, close - FLAT)
+        why += ["closer not watching"] * (closer.coverage(his, opened, close, GAP)["eligible"] is not True)
+        why += ["the runner never ended the session"] * (not any(e.get("kind") == "session_end" and at(e["t"]) >= close - FLAT for rows in mine for e in rows))
+        why += [f"{e['kind']}" for rows in logs.values() for e in rows or [] if e.get("kind") in BAD]
+        n = v.get("counted")                         # days kept before 2026-12-26 have none
+        if n is not None and not (type(n.get("trades")) is int and n["protected"] >= n["trades"]):
+            why.append("trades without their exposure record")
+        return why
+    except (KeyError, TypeError, ValueError, AttributeError) as e:
+        return [f"unreadable: {type(e).__name__}"]
+
+
+BAD = ("internal_error", "broker_outage", "leftover_position", "closer_acting", "emergency_stop", "manual_flatten")
+
+
+def judge(day: str, hours: tuple[datetime, datetime] | None, runs: list[dict], decided=()) -> dict:
+    """``runs``: [{workflow, id, title, conclusion, commit, events or None, problem}] of that day.
+    ``decided``: what ``decisions.differences`` found."""
     out = {"day": day, "commits": sorted({r["commit"] for r in runs}), "runs": [{k: r[k] for k in ("workflow", "id", "title", "conclusion")} for r in runs]}
     if hours is None:
         return {**out, "eligible": False, "no_session": True, "reasons": ["the exchange was closed"]}
@@ -149,8 +191,9 @@ def judge(day: str, hours: tuple[datetime, datetime] | None, runs: list[dict]) -
         why += [f"closer not watching for {g['seconds']:.0f} s from {g['from']}" for g in watch["gaps"] if g["seconds"] > GAP.total_seconds()]
     every = [e for r in runs for e in r["events"] or []]
     why += exposure_gaps(day, every, [e for r in mine for e in r["events"] or []])
-    why += [f"{e['kind']} at {e['t']}" for e in every if e.get("kind") in ("internal_error", "broker_outage", "leftover_position", "closer_acting", "emergency_stop", "manual_flatten")]
-    return {**out, "eligible": not why, "no_session": False, "reasons": why, "open": opened.isoformat(), "close": close.isoformat(),
+    why += [f"{e['kind']} at {e['t']}" for e in every if e.get("kind") in BAD]
+    why += decided
+    return {**out, "eligible": not why, "no_session": False, "reasons": why, "open": opened.isoformat(), "close": close.isoformat(), "counted": counts_of(day, runs),
             "entries_blocked": [[e["t"], e.get("reason")] for e in every if e.get("kind") == "entries_blocked"]}
 
 
@@ -247,6 +290,24 @@ def hours(broker: AlpacaPaper, day: str) -> tuple[datetime, datetime] | None:
     return tuple(datetime.fromisoformat(f"{day}T{rows[0][k]}").replace(tzinfo=NY).astimezone(timezone.utc) for k in ("open", "close"))
 
 
+def replayed(repo: str, token: str, day: str, span: tuple[datetime, datetime], runs: list[dict], get=run_journal._get, bars=None) -> list[str]:
+    """``decisions.differences`` of the session: the bot's settings are those of the commit that ran, the
+    strategy is this checkout's. Raises when the bars cannot be read: then the day waits, it is not judged half."""
+    from .paper import STRATEGIES, live_bars
+    from . import decisions
+    mine = [r for r in runs if r["workflow"] == RUNNER and any(e.get("kind") in ("alive", "session_end") for e in r["events"] or [])]
+    if not mine:
+        return []                                        # no engine ran: other reasons say so
+    cfg = [json.loads(base64.b64decode(json.loads(get(f"{run_journal.API}/repos/{repo}/contents/trading/paper.json?ref={c}", token))["content"])) for c in sorted({r["commit"] for r in mine})]
+    if any({k: c.get(k) for k in ("symbol", "strategy", "allow_short", "warmup_days")} != {k: cfg[0].get(k) for k in ("symbol", "strategy", "allow_short", "warmup_days")} for c in cfg):
+        return []                                        # two settings in one day: the versions of the code are a reason already
+    c, (opened, close) = cfg[0], span
+    read = bars or (lambda a, b: live_bars(c["symbol"], a, b, os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", "")))
+    rows = read(opened - timedelta(days=int(c.get("warmup_days", 35))), close)
+    local = lambda s: at(s).astimezone(NY).replace(tzinfo=None)  # noqa: E731
+    return decisions.differences(day, STRATEGIES[c["strategy"]](allow_short=bool(c.get("allow_short"))), rows, [e for r in mine for e in r["events"]], local, close.astimezone(NY).replace(tzinfo=None))
+
+
 def kept(repo: str, token: str, folder: str, get=run_journal._get) -> dict[str, dict]:
     """{day: file} of one folder of the branch. A folder that does not exist yet is empty."""
     base = f"{run_journal.API}/repos/{repo}/contents"
@@ -264,6 +325,10 @@ def kept(repo: str, token: str, folder: str, get=run_journal._get) -> dict[str, 
         except ValueError:
             d = None
         out[x["name"].removesuffix(".json")] = d if isinstance(d, dict) else {}       # a damaged file: the day is there and does not count
+    for d in out.values() if folder == "sessions" else ():
+        against = contradictions(d)
+        if against:
+            d["verdict"] = {**d["verdict"], "eligible": False, "reasons": against}
     return out
 
 
@@ -331,7 +396,9 @@ def main(argv=None) -> int:
             if day in again and not (changed(old[day], runs) and counts(day)):
                 print(f"{day}: no new evidence")
                 continue
-            v = judge(day, h, [{**r, "code": code_at.get(r["commit"])} for r in runs])
+            # A rule added later is no evidence against a kept day: only a first verdict asks for the decisions.
+            told = replayed(repo, token, day, h, runs) if h and day not in again else []
+            v = judge(day, h, [{**r, "code": code_at.get(r["commit"])} for r in runs], told)
             if day in again:
                 if v["eligible"]:
                     print(f"{day}: new evidence, and it still counts")

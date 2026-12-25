@@ -5,7 +5,8 @@
     collect  simulates one stretch of sessions. Refused until the registration is locked.
     judge    joins the stretches, trains, runs the 16 tests once and writes the record that
              trading/evidence.py reads. Refused until locked, and refused a second time.
-    env      writes the Python and package versions of this machine, all of them, for the lock.
+    env      writes the system, the processor's instructions, Python and all package versions of this
+             machine for the lock; ``locked`` refuses any other. Run it on the runner that will judge.
 
 The lock (trading/prereg/stocks-in-play.lock.json) holds the hash of every file the result
 depends on and names the public comment that approves exactly those files (trading/gate.py). Every way to an
@@ -40,6 +41,7 @@ import numpy as np
 from . import inplay as I
 from . import inplay_data as D
 from . import scanner_data as SD
+from .alpaca_data import next_token
 from .flow import Client, market_busy
 from .evidence import CLAIMS, is_real, load, ratios
 from .halts import Halts, until_it_trades
@@ -75,9 +77,23 @@ def digest(path: str) -> str:
         return hashlib.sha256(f.read()).hexdigest()
 
 
+def machine() -> dict[str, str]:
+    """What the numbers may depend on below Python: the system, its C library and mathematics, the kind of
+    processor and the instructions that numpy really uses on it (``NPY_DISABLE_CPU_FEATURES`` and
+    ``OPENBLAS_CORETYPE`` can hold two processors to the same ones). The build of GitHub's image changes
+    every week without any of these changing: it is not compared, the job's log names it."""
+    try:
+        names = platform.freedesktop_os_release()
+    except OSError:
+        names = {}
+    from numpy._core._multiarray_umath import __cpu_features__ as cpu
+    return {"os": f"{names.get('ID', platform.system())} {names.get('VERSION_ID', platform.release())}".lower(), "os-libc": " ".join(platform.libc_ver()), "os-machine": platform.machine(),
+            "cpu-features": " ".join(sorted(k for k, on in cpu.items() if on)), "cpu-blas": os.environ.get("OPENBLAS_CORETYPE", "its own choice")}
+
+
 def environment() -> dict[str, str]:
-    """Python and every installed package, those nobody asked for by name too."""
-    return {"python": platform.python_version(), **{str(d.metadata["Name"]).lower().replace("_", "-"): d.version for d in metadata.distributions() if d.metadata["Name"]}}
+    """The machine, Python and every installed package, those nobody asked for by name too."""
+    return {**machine(), "python": platform.python_version(), **{str(d.metadata["Name"]).lower().replace("_", "-"): d.version for d in metadata.distributions() if d.metadata["Name"]}}
 
 
 def locked(root: str = ROOT) -> dict:
@@ -97,7 +113,7 @@ def locked(root: str = ROOT) -> dict:
     with open(os.path.join(root, "trading", "prereg", "stocks-in-play.env.json"), encoding="utf-8") as f:
         want, here = json.load(f), environment()
     if want != here:
-        raise NotLocked(f"not the locked packages: {sorted(p for p in {*want, *here} if want.get(p) != here.get(p))[:10]}")
+        raise NotLocked(f"not the locked packages or machine: {sorted(p for p in {*want, *here} if want.get(p) != here.get(p))[:10]}")
     with open(os.path.join(root, "trading", "trials.json"), encoding="utf-8") as f:
         n = sum(int(e["configs"]) * len(e["symbols"]) for e in json.load(f)["trials"] if e.get("id") == "stocks-in-play")
     if n < TESTS:
@@ -191,6 +207,8 @@ class Source:
         names = sorted(names - set(funds))
         parts = self.fan([names[i:i + 200] for i in range(0, len(names), 200)], lambda x: SD.bars(client, x, start, last, "1Day", "sip"))
         self.daily = {s: {r["t"][:10]: r for r in rs} for p in parts for s, rs in p.items()}
+        seen = [d for d in self.days if d <= last]           # what the tape denies, or shows and nobody announced: no history across that day
+        self.doubt = {"splits": self.who.check_splits(self.daily), "renames": self.who.check_renames(self.daily), "breaks": self.who.check_breaks(self.daily, seen), "stocks": len(self.who.doubtful)}
         self.open5: dict[tuple[str, str], dict[str, float]] = {}
         log(f"{first}..{last}: {len(self.daily)} tickers, {client.requests} requests", flush=True)
 
@@ -222,13 +240,14 @@ class Source:
 
     def traded(self, day: str, feed: str, names: list[str]) -> set[str]:
         """Which of them have a trade in 09:30-09:35 that should have made a bar."""
-        out, page = set(), {"symbols": ",".join(names), "start": D.rfc(day, 0), "end": D.rfc(day, I.WINDOW - 1e-3), "feed": feed, "limit": 10000, "asof": "-"}
+        out, seen, page = set(), set(), {"symbols": ",".join(names), "start": D.rfc(day, 0), "end": D.rfc(day, I.WINDOW - 1e-3), "feed": feed, "limit": 10000, "asof": "-"}
         while True:
             got = self.client.get("https://data.alpaca.markets/v2/stocks/trades?" + urllib.parse.urlencode(page))
             out |= {s for s, rs in (got.get("trades") or {}).items() if any(D.valid(r.get("c")) for r in rs)}
-            if not got.get("next_page_token"):
+            token = next_token(got, seen)
+            if not token:
                 return out
-            page["page_token"] = got["next_page_token"]
+            page["page_token"] = token
 
     def opening(self, day: str, feed: str, names: list[str]) -> dict[str, float]:
         """{ticker: shares of the 09:30-09:35 bar}; each (day, ticker) is read once. No bar is a zero only

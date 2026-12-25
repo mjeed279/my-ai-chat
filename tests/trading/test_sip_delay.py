@@ -42,11 +42,18 @@ class SipDelay(unittest.TestCase):
         self.assertEqual(r["sip_trades"]["trades"], 7)
         self.assertIn("refused", D.summary(r))
 
-    def test_never_more_than_four_requests_a_minute(self):
+    def gentle(self, t, f):
+        """15 s apart as before; only where the moment is expected one a second, never 60 in a minute (the plan allows 200)."""
+        bands = [((f.p.at(5) - f.base).total_seconds() + a, (f.p.at(5) - f.base).total_seconds() + b) for a, b in D.BANDS.values()]
+        for a, b in zip(t, t[1:]):
+            self.assertGreaterEqual(b - a, D.FINE - 1e-6 if any(lo <= b <= hi for lo, hi in bands) else D.GAP - 1e-6, (a, b))
+        self.assertLessEqual(max(sum(a <= x < a + 60 for x in t) for a in t), 55)
+
+    def test_never_more_than_four_requests_a_minute_outside_the_expected_moment(self):
         f = Fake(-5, wall=22)
         f.p.run()
         t = [c[0] for c in f.calls]
-        self.assertTrue(all(b - a >= D.GAP - 1e-6 for a, b in zip(t, t[1:])))
+        self.gentle(t, f)
 
     def test_late_start_still_measures_sip(self):
         r = Fake(15).p.run()
@@ -64,7 +71,7 @@ class SipDelay(unittest.TestCase):
         r = f.p.run()["sip_trades"]
         self.assertEqual((r["trades"], r["pages"], r["complete"]), (21, 3, True))
         t = [c[0] for c in f.calls]
-        self.assertTrue(all(b - a >= D.GAP - 1e-6 for a, b in zip(t, t[1:])))
+        self.gentle(t, f)
         r = Fake(15, pages=99).p.run()["sip_trades"]
         self.assertEqual((r["pages"], r["complete"]), (D.PAGES, False))
         self.assertLess(r["after_window_s"], 900 + 2 * D.GAP + 1)           # the first page still says when
@@ -73,7 +80,9 @@ class SipDelay(unittest.TestCase):
         b = Fake(-5).p.run()["sip_bar"]
         self.assertLess(b["not_before_s"], 900)
         self.assertGreaterEqual(b["after_window_s"], 899.7)
-        self.assertLessEqual(b["after_window_s"] - b["not_before_s"], D.GAP + 1)
+        self.assertLessEqual(b["after_window_s"] - b["not_before_s"], D.FINE + .5)            # 15 seconds before
+        t = Fake(-5).p.run()["sip_trades"]
+        self.assertLessEqual(t["after_window_s"] - t["not_before_s"], 3)
         self.assertIsNone(Fake(25).p.run()["sip_bar"]["not_before_s"])      # nobody asked while it was not there
 
     def test_paper_keys_only(self):

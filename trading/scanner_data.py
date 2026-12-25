@@ -59,8 +59,10 @@ class Identity:
     A renamed company keeps its history under the old ticker. A ticker taken over by another
     company starts from nothing: the bars before the first owner left are not its own.
 
-    The broker's list is the only source of renames; ``unread`` counts its rows without a usable
-    ticker, date or ratio. Splits have a second witness, the price itself: see ``check_splits``."""
+    The broker's list is the only list of renames and splits; ``unread`` counts its rows without a usable
+    ticker, date or ratio. The second witness is the tape: ``check_splits`` and ``check_renames`` ask it
+    about every row, ``check_breaks`` looks for what the list left out. Whatever the tape denies or cannot
+    decide is ``doubtful``: ``past`` gives nothing across that day, so the stock is not eligible, and it is counted."""
 
     def __init__(self, gone: dict[str, list[dict]] | None = None, splits: dict[str, list[dict]] | None = None):
         self.ended: dict[str, list[str]] = {}              # ticker -> first dates that belong to somebody else
@@ -93,23 +95,84 @@ class Identity:
                     if any(d == day and x != f for d, x in self.factors[s]):
                         self.doubtful.setdefault(s, set()).add(day)      # two ratios for one day
 
+    @staticmethod
+    def usual_gap(rows: dict[str, dict], day: str, skip=frozenset(), n: int = 20) -> float | None:
+        """Standard deviation of the overnight moves (log) of the ``n`` sessions before ``day``; None from fewer than 10."""
+        days = sorted(d for d in rows if d < day)[-n - 1:]
+        moves = [np.log(rows[b]["o"] / rows[a]["c"]) for a, b in zip(days, days[1:]) if b not in skip]
+        return float(np.sqrt(np.mean(np.square(moves)))) if len(moves) >= 10 else None
+
     def check_splits(self, table: dict[str, dict[str, dict]]) -> dict:
         """Does the raw price jump by the announced ratio? A split the price denies would put a false
-        jump into the history: ``past`` then gives nothing across that day, and the stock is not
-        eligible. Ratios under 1.2 hide in an ordinary overnight move and stay unchecked."""
-        out = {"confirmed": 0, "denied": 0, "unchecked": 0}
+        jump into the history. A ratio under 1.2 is asked only when it stands out of the stock's own
+        nights (four of their standard deviations); a volume is far too noisy to show 5 %. One that does
+        not stand out is ``undecided`` and treated like a denied one. ``unchecked``: no price on one side, so
+        nothing is computed across that day either."""
+        out = {"confirmed": 0, "denied": 0, "undecided": 0, "unchecked": 0}
         for s, rows in self.factors.items():
             days = sorted(table.get(s, ()))
             for day, f in set(rows):
                 before, after = [d for d in days if d < day], [d for d in days if d >= day]
-                if not before or not after or abs(np.log(f)) < np.log(1.2):
+                if not before or not after:
                     out["unchecked"] += 1
                     continue
+                if abs(np.log(f)) < np.log(1.2):
+                    night = self.usual_gap(table[s], day, {d for d, _ in rows})
+                    if night is None or abs(np.log(f)) < 4 * night:
+                        out["undecided"] += 1
+                        self.doubtful.setdefault(s, set()).add(day)
+                        continue
                 jump = np.log(table[s][before[-1]]["c"] / table[s][after[0]]["o"])
                 good = abs(jump - np.log(f)) < abs(jump)
                 out["confirmed" if good else "denied"] += 1
                 if not good:
                     self.doubtful.setdefault(s, set()).add(day)
+        return out
+
+    def check_renames(self, table: dict[str, dict[str, dict]]) -> dict:
+        """Does the tape show one company that changed its ticker? The old one traded until that day and no
+        longer (unless somebody else took it over), the new one from that day and not before (unless
+        somebody else had left it), and the price goes on: within half, after announced splits."""
+        out = {"confirmed": 0, "denied": 0, "unchecked": 0}
+        for new, rows in self.before.items():
+            for day, old in rows:
+                a, b = table.get(old, {}), table.get(new, {})
+                until, since = [d for d in sorted(a) if d < day], [d for d in sorted(b) if d >= day]
+                if not until or not since:
+                    out["unchecked"] += 1
+                    continue
+                goes_on = any(d >= day for d in a) and not any(d >= day for d, _ in self.before.get(old, ()))
+                was_there = any(d < day for d in b) and not any(d <= day for d in self.ended.get(new, ()))
+                f = self.shares({old, new}, since[0], until[-1])
+                good = not goes_on and not was_there and abs(np.log(b[since[0]]["o"] * f / a[until[-1]]["c"])) < np.log(1.5)
+                out["confirmed" if good else "denied"] += 1
+                if not good:
+                    self.doubtful.setdefault(new, set()).add(day)
+        return out
+
+    def check_breaks(self, table: dict[str, dict[str, dict]], sessions: list[str]) -> dict:
+        """What the list does not mention. ``split``: overnight the price moved to within 4 % of a usual split ratio
+        while the money traded stayed within a factor of three (news of that size multiplies it).
+        ``taken_over``: ten sessions without a trade, then a price more than half away: likely another company."""
+        out, num = {"split": 0, "taken_over": 0}, {d: i for i, d in enumerate(sessions)}
+        usual = [np.log(x) for k in (2, 3, 4, 5, 6, 7, 8, 10, 15, 20, 25, 30, 40, 50) for x in (k, 1 / k)] + [np.log(1.5), -np.log(1.5)]
+        for s, rows in table.items():
+            told = {d for d, _ in self.factors.get(s, ())} | {d for d, _ in self.before.get(s, ())} | set(self.ended.get(s, ()))
+            days = [d for d in sorted(rows) if d in num]
+            for a, b in zip(days, days[1:]):
+                p, q = rows[a], rows[b]
+                jump = np.log(p["c"] / q["o"])
+                if abs(jump) < np.log(1.4) or any(a < d <= b for d in told):
+                    continue
+                money = [x["c"] * x["v"] if x.get("v") else None for x in (p, q)]
+                if num[b] - num[a] > 10 and abs(jump) > np.log(1.5):
+                    kind = "taken_over"
+                elif min(abs(jump - u) for u in usual) < np.log(1.04) and None not in money and abs(np.log(money[1] / money[0])) < np.log(3):
+                    kind = "split"
+                else:
+                    continue
+                out[kind] += 1
+                self.doubtful.setdefault(s, set()).add(b)
         return out
 
     def owner(self, s: str, today: str, day: str) -> str | None:
@@ -128,7 +191,7 @@ class Identity:
 
     def past(self, table, s: str, today: str, days: list[str]) -> list[dict]:
         """Bars of today's company ``s`` on ``days`` in today's shares. ``table(ticker, day)`` -> raw bar or None."""
-        if s not in self.ended and s not in self.before and s not in self.factors:
+        if s not in self.ended and s not in self.before and s not in self.factors and s not in self.doubtful:
             return [b for b in (table(s, d) for d in days) if b]
         own = {d: self.owner(s, today, d) for d in days}
         names = {s} | {o for o in own.values() if o}
@@ -219,7 +282,8 @@ def compare(names: list[str], now: dict, before: list[dict], volume=None) -> dic
 def candidates(assets: list[dict], gone: dict[str, str]) -> tuple[set[str], set[str]]:
     """(tickers of ordinary shares, those of them whose name nobody gave us).
 
-    The unnamed ones may hide a closed fund. They are listed in the result and sorted by hand
+    The unnamed ones may hide a closed fund. They are listed in the result, with their share of the
+    eligible stocks (``unnamed_share``, the most that this can bias a count by), and sorted by hand
     in ``prereg/unnamed.json`` before any strategy sees the universe.
 
     The exchange on file is today's. A company that is on OTC now was listed before, and the check
@@ -246,7 +310,7 @@ def run(client: Client, assets: list[dict], sessions: list[str], n: int, log=pri
     pairs = [(d, o, new) for new, v in who.before.items() for d, o in v if o in daily and new in daily]
     joined = sum(any(x < d for x in daily[o]) and not any(x >= d for x in daily[o] if o not in who.before)
                  and any(x >= d for x in daily[new]) for d, o, new in pairs)
-    splits = who.check_splits(daily)
+    splits, renames, breaks = who.check_splits(daily), who.check_renames(daily), who.check_breaks(daily, sessions)
     study = range(max(2 * LOOKBACK, len(sessions) - n), len(sessions))
     elig = {i: eligible(daily, sessions, i, who) for i in study}
     ever = set().union(*elig.values()) if elig else set()
@@ -275,7 +339,8 @@ def run(client: Client, assets: list[dict], sessions: list[str], n: int, log=pri
     return {"tickers_departed": len(gone), "candidates": len(names), "with_prices": len(daily), "ever_eligible": len(ever),
             "ever_eligible_not_active_today": sorted(s for s in ever if s not in active), "ever_eligible_unnamed": sorted(ever & unnamed),
             "renamed": sum(map(len, who.before.values())), "renames_checked": len(pairs), "renames_joined": joined,
-            "splits": sum(map(len, who.factors.values())), "split_check": splits, "unread_actions": who.unread, "sessions": out, "requests": client.requests}
+            "splits": sum(map(len, who.factors.values())), "split_check": splits, "rename_check": renames, "unannounced": breaks, "stocks_with_doubt": len(who.doubtful),
+            "unnamed_share": round(len(ever & unnamed) / len(ever), 5) if ever else None, "unread_actions": who.unread, "sessions": out, "requests": client.requests}
 
 
 def summary(r: dict) -> str:
@@ -286,7 +351,7 @@ def summary(r: dict) -> str:
     lines = [f"{len(v)} sessions, eligible stocks per day {m('eligible').mean():.0f}; tickers: departed {r['tickers_departed']}, candidates {r['candidates']}, with prices {r['with_prices']}",
              f"eligible but not active today: {m('not_active_today').mean():.1f} a day; over the period {len(r['ever_eligible_not_active_today'])} of {r['ever_eligible']}; "
              f"not in the broker's list at all: {m('not_in_asset_list').mean():.1f} a day",
-             f"eligible with no name on file: {len(r['ever_eligible_unnamed'])}; renames joined {r['renames_joined']} of {r['renames_checked']}; splits {r['splits']} (against the price: {r.get('split_check')}), actions not readable: {r.get('unread_actions')}",
+             f"eligible with no name on file: {len(r['ever_eligible_unnamed'])}; renames joined {r['renames_joined']} of {r['renames_checked']}; renames against the tape {r.get('rename_check')}; splits {r['splits']} (against the price: {r.get('split_check')}); not announced {r.get('unannounced')}, actions not readable: {r.get('unread_actions')}",
              f"IEX vs SIP: rank correlation {m('rank_corr').mean():.2f} (worst day {m('rank_corr').min():.2f}); no IEX bar for {m('no_iex_bar').mean():.1f} stocks a day"]
     for n in (5, 10, 20):
         x = m(f"top{n}") / n

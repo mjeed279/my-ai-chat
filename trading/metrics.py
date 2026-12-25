@@ -45,6 +45,7 @@ def daily_returns(equity_curve, initial_equity: float) -> list[float]:
 
 
 BLOCKS = (5, 10, 20, 40)
+_dot = getattr(math, "sumprod", None) or (lambda a, b: sum(x * y for x, y in zip(a, b)))      # Python 3.12 has it in C
 
 
 def variance_inflation(rets: list[float]) -> float:
@@ -65,7 +66,7 @@ def variance_inflation(rets: list[float]) -> float:
 
     def rho(k: int) -> float:
         if k not in seen:
-            seen[k] = sum(a * b for a, b in zip(d[k:], d)) / s0
+            seen[k] = _dot(d[k:], d[:n - k]) / s0
         return seen[k]
 
     def bartlett(lags: int) -> float:

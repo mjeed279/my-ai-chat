@@ -116,6 +116,20 @@ def resign(r):
     return r
 
 
+def with_records(k):
+    """The broker's rows and the quotes from which the executions of ``k`` were made."""
+    orders, signals = {o["id"]: o for o in k["orders"]}, {s["id"]: s for s in k["signals"]}
+    fills, quotes = [], {}
+    for x in k["executions"]:
+        o = orders[x["order"]]
+        s = signals[o["signal"]]
+        fills.append({"id": x["id"], "order_id": x["order"], "symbol": s["symbol"], "side": "buy" if s["side"] * (1 if o["role"] == "entry" else -1) > 0 else "sell",
+                      "qty": str(x["shares"]), "price": str(x["price"]), "transaction_time": x["time"]})
+        quotes[x["id"]] = {"bid": x["mid"] - x["half_spread"], "ask": x["mid"] + x["half_spread"], "time": x["time"]}
+    k["records"] = {"fills": fills, "quotes": quotes}
+    return k
+
+
 def log(days, each=3):
     """An invented paper account: ``each`` round trips a session of two strategies."""
     signals, orders, done, trades, life, by, k = [], [], [], [], {}, defaultdict(float), 0
@@ -135,7 +149,7 @@ def log(days, each=3):
             by[d] += pnl
     signals.append({"id": "no", "strategy": "a", "symbol": "XYZ", "side": 1, "time": f"{days[0]}T15:00:00+00:00"})
     return ({"equity": 1e5, "equity_basis": "constant", "daily": {d: by[d] / 1e5 for d in days}, "not_counted": [], "trades": trades, "protection": life, "risk_breaches": []},
-            {"signals": signals, "refused": {"no": "spread too wide"}, "orders": orders, "executions": done, "cost_gap_ok": True})
+            with_records({"signals": signals, "refused": {"no": "spread too wide"}, "orders": orders, "executions": done, "cost_gap_ok": True}))
 
 
 def good(mean=0.0012, sd=0.005, seed=1, name="invented", n=2, half=.005):

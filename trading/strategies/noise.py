@@ -21,7 +21,8 @@ Rules, all fixed before any test on real data (one trial per symbol and side set
   a previous close, or a session that starts after ``max_open_delay``.
 
 Session VWAP comes from minute HLC3 x volume. IEX volume is partial, so VWAP is an
-approximation; with no volume yet it falls back to the last close.
+approximation. While the session has shown no volume at all there is no VWAP: nothing is entered, and an
+open position is judged by the noise area alone, so its exit never waits for a volume.
 """
 
 from __future__ import annotations
@@ -118,15 +119,15 @@ class NoiseBoundaryMomentum(Strategy):
         sig, before = sig or 0.0, d.open if d.prev_close is None else d.prev_close
         hi_ref, lo_ref = max(d.open, before), min(d.open, before)
         upper, lower = hi_ref * (1 + sig), lo_ref * (1 - sig)
-        vwap = d.pv / d.vol if d.vol > 0 else bar.close
+        vwap = d.pv / d.vol if d.vol > 0 else None
         sym, c = bar.symbol, bar.close
         if position is not None:
-            if position.side > 0 and c < max(upper, vwap):
+            if position.side > 0 and c < (upper if vwap is None else max(upper, vwap)):
                 return [Signal(sym, 0, reason="noise trail")]
-            if position.side < 0 and c > min(lower, vwap):
+            if position.side < 0 and c > (lower if vwap is None else min(lower, vwap)):
                 return [Signal(sym, 0, reason="noise trail")]
             return []
-        if closes_at.time() > self.last_check or (self.trade_from and bar.ts.date() < self.trade_from):
+        if vwap is None or closes_at.time() > self.last_check or (self.trade_from and bar.ts.date() < self.trade_from):
             return []
         if c > upper:
             return [Signal(sym, 1, stop=hi_ref, reason=f"noise up k{check}")]

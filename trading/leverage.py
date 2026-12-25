@@ -16,7 +16,14 @@ says ``"intraday": False``.
   20% / 50% drawdown and of ending the year down. The growth-optimal (Kelly) leverage is
   mean / variance of the daily return, shown for reference only: it assumes the past mean
   is the true one.
-- Not simulated here: the broker's forced sale (trading/leverage40.py does, minute by minute).
+- The broker's forced sale: the first moment equity falls under ``MAINTENANCE`` of what is held, everything
+  is sold. With only the day's low known, that is taken to happen at the low, ``LIQ_SLIP`` worse, and the day
+  ends there (``p_forced_sale``: at least one in the year). At 4x the whole equity is the maintenance: any
+  loss inside a day is a forced sale. trading/leverage40.py does it minute by minute.
+- ``one_long_halt``: the same paths with one day each on which trading is halted for a long time and
+  resumes ``HALT_GAPS`` lower. How often that happens is not in any data here: it is one event a year by
+  assumption, and the table shows what it would do.
+- Nothing is called affordable without the lows (``intraday`` false): ``verdict`` says ``not_judged``.
 
 Version note: the stored table (trials.json, run 50985188653, 2026-12-22) came from daily closes
 only, by `git show 4d10949:trading/leverage.py`. It is not a result of this code.
@@ -32,7 +39,26 @@ import json
 import numpy as np
 
 LEVELS = (1.0, 2.0, 3.0, 4.0)
+MAINTENANCE, LIQ_SLIP, HALT_GAPS = 0.25, 5e-4, (0.05, 0.10, 0.20)
 YEAR = 252
+
+
+def _paths(L: float, base: np.ndarray, dip: np.ndarray, owed: float) -> dict:
+    """One-year outcomes of the paths (days in columns) at leverage ``L``."""
+    # equity 1 + L dip against L (1 + dip) of shares: under the maintenance everything is sold at the low
+    forced = (dip < 0) & (1 + L * dip - owed < MAINTENANCE * L * (1 + dip)) if L > 1 else np.zeros(dip.shape, bool)
+    day = np.where(forced, L * (dip - LIQ_SLIP), L * base) - owed
+    low = np.where(forced, L * (dip - LIQ_SLIP), L * dip) - owed
+    gone = np.maximum.accumulate(low <= -1.0, axis=1)               # the account is empty at the low: no recovery by the close
+    eq = np.where(gone, 0.0, np.cumprod(1 + np.maximum(day, -1.0), axis=1))
+    before = np.column_stack([np.ones(len(eq)), eq[:, :-1]])
+    peak = np.maximum.accumulate(before, axis=1)                    # the account starts at 1: a loss from day one counts
+    dd = 1 - (np.maximum(before * (1 + low), 0.0) / peak).min(axis=1)
+    final = eq[:, -1] - 1
+    q = lambda v, p: round(float(np.quantile(v, p)), 4)  # noqa: E731
+    return {"annual_median": q(final, .5), "annual_p05": q(final, .05), "annual_p95": q(final, .95), "maxdd_median": q(dd, .5), "maxdd_p95": q(dd, .95),
+            "p_dd_20": round(float((dd >= 0.2).mean()), 4), "p_dd_50": round(float((dd >= 0.5).mean()), 4), "p_down_year": round(float((final < 0).mean()), 4),
+            "p_forced_sale": round(float(forced.any(axis=1).mean()), 4), "p_ruin": round(float((eq <= 0.0).any(axis=1).mean()), 4)}
 
 
 def simulate(daily_ret: np.ndarray, levels=LEVELS, paths: int = 4000, block: int = 5, seed: int = 0,
@@ -50,24 +76,17 @@ def simulate(daily_ret: np.ndarray, levels=LEVELS, paths: int = 4000, block: int
     base, dip = (v[np.clip(idx, 0, len(r) - 1)] for v in (r, low))
     out = {"days": int(len(r)), "intraday": daily_low is not None, "mean_daily_1x": float(r.mean()), "sd_daily_1x": float(r.std()),
            "kelly_leverage": round(float(r.mean() / r.var()), 2) if r.std() > 1e-9 and r.mean() > 0 else 0.0}
+    when = rng.integers(0, YEAR, paths)
     for L in levels:
         owed = overnight * (L - 1) * overnight_rate / YEAR
-        gone = np.maximum.accumulate(L * dip - owed <= -1.0, axis=1)     # the account is empty at the low: no recovery by the close
-        eq = np.where(gone, 0.0, np.cumprod(1 + np.maximum(L * base - owed, -1.0), axis=1))
-        ruined = (eq <= 0.0).any(axis=1)
-        before = np.column_stack([np.ones(len(eq)), eq[:, :-1]])
-        peak = np.maximum.accumulate(before, axis=1)               # the account starts at 1: a loss from day one counts
-        dd = 1 - (np.maximum(before * (1 + L * dip - owed), 0.0) / peak).min(axis=1)
-        final = eq[:, -1] - 1
-        out[f"{L:g}x"] = {"annual_median": round(float(np.median(final)), 4),
-                          "annual_p05": round(float(np.quantile(final, 0.05)), 4),
-                          "annual_p95": round(float(np.quantile(final, 0.95)), 4),
-                          "maxdd_median": round(float(np.median(dd)), 4),
-                          "maxdd_p95": round(float(np.quantile(dd, 0.95)), 4),
-                          "p_dd_20": round(float((dd >= 0.2).mean()), 4),
-                          "p_dd_50": round(float((dd >= 0.5).mean()), 4),
-                          "p_down_year": round(float((final < 0).mean()), 4),
-                          "p_ruin": round(float(ruined.mean()), 4)}
+        out[f"{L:g}x"] = _paths(L, base, dip, owed)
+        out[f"{L:g}x"]["one_long_halt"] = {}
+        for gap in HALT_GAPS:
+            hit_base, hit_dip = base.copy(), dip.copy()
+            hit_base[np.arange(paths), when] = hit_dip[np.arange(paths), when] = -gap      # nothing can be sold before it opens there
+            t = _paths(L, hit_base, hit_dip, owed)
+            out[f"{L:g}x"]["one_long_halt"][f"{gap:.0%}"] = {k: t[k] for k in ("annual_median", "maxdd_median", "p_dd_50", "p_ruin")}
+    out["verdict"] = {f"{L:g}x": "not_judged" if daily_low is None else "ruinous" if out[f"{L:g}x"]["p_ruin"] > 0 or out[f"{L:g}x"]["one_long_halt"]["20%"]["p_ruin"] > 0 else "survives_these_paths" for L in levels}
     return out
 
 
@@ -80,12 +99,12 @@ def report(name: str, res: dict) -> str:
              f"sd {res['sd_daily_1x'] * 1e4:.1f} bps, Kelly leverage {res['kelly_leverage']}"
              + ("" if res["intraday"] else " (daily closes only: risk is understated)"),
              f"{'lev':>4} {'median yr':>10} {'p5 yr':>8} {'p95 yr':>8} {'med DD':>7} {'p95 DD':>7} "
-             f"{'P(DD20)':>8} {'P(DD50)':>8} {'P(down)':>8}"]
+             f"{'P(DD20)':>8} {'P(DD50)':>8} {'P(down)':>8} {'P(forced)':>9} {'P(ruin), 20% halt':>18}"]
     for k, v in res.items():
         if k.endswith("x") and isinstance(v, dict):
             lines.append(f"{k:>4} {v['annual_median']:>10.2%} {v['annual_p05']:>8.2%} {v['annual_p95']:>8.2%} "
                          f"{v['maxdd_median']:>7.2%} {v['maxdd_p95']:>7.2%} {v['p_dd_20']:>8.2%} {v['p_dd_50']:>8.2%} "
-                         f"{v['p_down_year']:>8.2%}")
+                         f"{v['p_down_year']:>8.2%} {v['p_forced_sale']:>9.2%} {v['one_long_halt']['20%']['p_ruin']:>18.2%}")
     return "\n".join(lines)
 
 
@@ -106,6 +125,7 @@ def main(argv=None) -> int:
         res[p] = simulate(from_pnl(src[h]["daily_pnl_usd"][name], a.notional, a.symbols),
                           daily_low=None if low is None else np.minimum(from_pnl(low, a.notional, a.symbols), 0.0))
         print(report(p, res[p]), "\n", flush=True)
+    res["data"] = src.get("data")
     if a.out:
         with open(a.out, "w", encoding="utf-8") as f:
             json.dump(res, f, indent=1)

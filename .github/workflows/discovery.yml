@@ -10,6 +10,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   panel:
+    outputs:
+      parts: ${{ steps.plan.outputs.parts }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     steps:
@@ -20,6 +22,9 @@ jobs:
         with:
           python-version: '3.12'
       - run: echo "PANEL=$(python -c "import json;print(json.load(open('discovery/job.json'))['panel'])")" >> "$GITHUB_ENV"
+      - id: plan
+        run: |
+          python -c "import json; print('parts=' + json.dumps([f'{i}/{json.load(open(\"discovery/job.json\"))[\"parts\"]}' for i in range(json.load(open(\"discovery/job.json\"))[\"parts\"])]))" >> "$GITHUB_OUTPUT"
       - id: have
         uses: actions/cache@v4
         with:
@@ -32,3 +37,43 @@ jobs:
         run: |
           pip install -q --require-hashes --only-binary :all: -r trading/requirements-ml.lock.txt
           python -m discovery.panel --out data/panel.npz
+  search:
+    needs: panel
+    if: needs.panel.outputs.parts != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(needs.panel.outputs.parts) }}
+    env:
+      PART: ${{ matrix.part }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          python - >> "$GITHUB_ENV" <<'X'
+          import json, os
+          j = json.load(open("discovery/job.json"))
+          print("PANEL=" + j["panel"])
+          print("CMD=" + j["cmd"])
+          print("NAME=" + os.environ["PART"].replace("/", "-"))
+          X
+      - uses: actions/cache/restore@v4
+        with:
+          path: data/panel.npz
+          key: panel-${{ env.PANEL }}
+          fail-on-cache-miss: true
+      - run: |
+          pip install -q --require-hashes --only-binary :all: -r trading/requirements-ml.lock.txt
+          mkdir -p out && python -m $CMD --panel data/panel.npz --part "$PART" --out out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: search-${{ env.NAME }}
+          path: out
+          retention-days: 90

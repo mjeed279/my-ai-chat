@@ -16,7 +16,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 22.24.0
       - name: Check JavaScript
         run: |
           node --check app.js
@@ -24,7 +24,8 @@ jobs:
       - name: Build source context
         run: |
           mkdir -p bundle/guides
-          npx --yes repomix@1.19.0 --include 'index.html,src/**' --style markdown --output bundle/project.md
+          npm ci --prefix .github/locks/studio --ignore-scripts --no-audit --no-fund
+          .github/locks/studio/node_modules/.bin/repomix --include 'index.html,src/**' --style markdown --output bundle/project.md
       - name: Fetch upstream guides as plain text without running their code
         run: |
           for repo in bmad-code-org/BMAD-METHOD Fission-AI/OpenSpec automazeio/ccpm coleam00/context-engineering-intro Wirasm/prp disler/claude-code-hooks-mastery karanb192/claude-code-hooks carlrannaberg/claudekit disler/claude-code-hooks-multi-agent-observability Piebald-AI/tweakcc kbwo/ccmanager Dicklesworthstone/claude_code_agent_farm dagger/container-use ryanmac/code-conductor edspencer/herdctl yamadashy/repomix coderamp-labs/gitingest zilliztech/claude-context BeehiveInnovations/pal-mcp-server peterkrueck/Claude-Code-Development-Kit basicmachines-co/basic-memory mem0ai/mem0 zilliztech/memsearch PrefectHQ/fastmcp modelcontextprotocol/inspector hangwin/mcp-chrome d-kimuson/claude-code-viewer sugyan/claude-code-webui jhlee0409/omnilogue Owloops/claude-powerline punkpeye/awesome-mcp-servers coder/agentapi humanlayer/humanlayer giuseppe-trisciuoglio/developer-kit humanlayer/12-factor-agents; do
@@ -54,12 +55,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
-      - run: npx --yes @fission-ai/openspec@1.2.0 validate --specs --strict
+          node-version: 22.24.0
+      - run: |
+          npm ci --prefix .github/locks/studio --ignore-scripts --no-audit --no-fund
+          .github/locks/studio/node_modules/.bin/openspec validate --specs --strict
         env:
           OPENSPEC_TELEMETRY: "0"
       - run: |
-          python -m pip install playwright==1.51.0
+          python -m pip install -q --require-hashes --only-binary :all: -r .github/locks/playwright.txt
           python -m playwright install --with-deps chromium webkit
           python tests/engineering_mobile.py
           ENGINE=webkit python tests/engineering_mobile.py
@@ -73,17 +76,18 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 22.24.0
       - name: Prepare BMAD planning skills for the project
         run: |
           mkdir planning-kit
           cp -R openspec planning-kit/
           cd planning-kit
-          npx --yes bmad-method@7 install -m method -t claude-code -y
+          npm ci --prefix "$GITHUB_WORKSPACE/.github/locks/studio" --ignore-scripts --no-audit --no-fund
+          "$GITHUB_WORKSPACE/.github/locks/studio/node_modules/.bin/bmad-method" install -m method -t claude-code -y
           test -d .claude
       - name: Generate a Gitingest digest from public project files
         run: |
-          python -m pip install gitingest==0.3.1
+          python -m pip install -q --require-hashes --only-binary :all: -r .github/locks/gitingest.txt
           mkdir source
           cp -r index.html src source/
           cp -r openspec source/

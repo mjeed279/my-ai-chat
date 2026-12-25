@@ -64,7 +64,9 @@ jobs:
           case "$ALPACA_PAPER_KEY_ID" in PK*) ;; *) echo "::error::ALPACA_PAPER_KEY_ID missing or not a paper key (PK...)"; exit 1;; esac
           [ -n "$ALPACA_PAPER_SECRET" ] || { echo "::error::ALPACA_PAPER_SECRET missing"; exit 1; }
       - name: Download minute bars (not committed)
-        run: python -m trading.fetch --feed "$FEED" --symbols "$SYMBOLS" --start "$START" --end "$(date -u -d yesterday +%F)" --out data/cache
+        run: |
+          known=(); if [ "$FEED" = iex ] && [[ ! "$START" > 2025-03-10 ]]; then known=(--known-gaps 2025-03-10); fi   # IEX has no bars of that day
+          python -m trading.fetch --feed "$FEED" --symbols "$SYMBOLS" --start "$START" --end "$(date -u -d yesterday +%F)" --out data/cache "${known[@]}"
       - name: Calibrate costs on SIP national best bid/offer (free history)
         if: contains(fromJSON('["horizon","execution","ml","all"]'), inputs.study)
         run: python -m trading.calibrate --feed sip --csv-dir data/cache --symbols "$SYMBOLS" --days 30 --out sip-calibration.json

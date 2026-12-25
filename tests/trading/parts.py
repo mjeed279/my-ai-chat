@@ -1,5 +1,6 @@
 """All tests, in parts that CI runs beside each other: ``python -m tests.trading.parts rest|0|..|9``. The slow modules are
-named; ``rest`` is everything that discovery finds but them, so a new test can be slow but never forgotten."""
+named; ``rest`` is everything that discovery finds but them, so a new test can be slow but never forgotten.
+No part is green with a skipped test that is not on the list in ci.py."""
 import sys
 import unittest
 
@@ -24,9 +25,10 @@ def main(which):
     assert slow <= {n for t in found for n in name(t)}, "a slow module is gone"
     want = (lambda t: not slow & set(name(t))) if which == "rest" else (lambda t: bool(set(SLOW[int(which)]) & set(name(t))))
     r = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(t for t in found if want(t)))
-    bad = flaws(r, SKIPS if which == "rest" else {})                  # the rules of ci.py: nothing is passed over in silence
+    bad = flaws(r, SKIPS if which == "rest" else {})
     for x in bad:
-        print("::error::" + x[:500])
+        print("::error::" + x[:480])
+    print(f"part {which}: {r.testsRun} run of {len(found)} found, {len(r.skipped)} skipped, {len(r.failures)} failures, {len(r.errors)} errors")
     return not r.wasSuccessful() or bool(bad)
 
 

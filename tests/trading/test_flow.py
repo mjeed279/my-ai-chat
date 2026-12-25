@@ -157,7 +157,8 @@ class FetchLoop(unittest.TestCase):
             c = Client("PKTEST", "s", getter=tape, sleep=lambda s: None)
             n = flow.fetch(["QQQ", "SPY"], [day], tmp, c, log=lambda *a, **k: None, busy=lambda: False)
             self.assertEqual(n, 2)
-            self.assertEqual(sorted(os.listdir(tmp)), ["QQQ_2026-12-21.csv", "SPY_2026-12-21.csv"])
+            self.assertEqual(sorted(os.listdir(tmp)), ["QQQ_2026-12-21.csv", "SPY_2026-12-21.csv", "origin.json"])
+            self.assertEqual((flow.origin(tmp)["origin"], flow.origin(tmp)["missing"]), ("fetched", []))
             calls = tape.calls
             self.assertEqual(flow.fetch(["QQQ", "SPY"], [day], tmp, c, log=lambda *a, **k: None,
                                         busy=lambda: False), 0)
@@ -174,6 +175,7 @@ class FetchLoop(unittest.TestCase):
         self.assertTrue(flow.market_busy(datetime(2026, 12, 22, 14, 0, tzinfo=timezone.utc)))    # 09:00 NY
         self.assertFalse(flow.market_busy(datetime(2026, 12, 22, 21, 20, tzinfo=timezone.utc)))  # 16:20 NY
         self.assertFalse(flow.market_busy(datetime(2026, 12, 26, 15, 0, tzinfo=timezone.utc)))  # Saturday
+        self.assertFalse(flow.market_busy(datetime(2026, 12, 25, 18, 0, tzinfo=timezone.utc)))  # Christmas: no session, no reason to wait
 
     def test_rate_limit_is_shared_across_threads(self):
         import threading as th

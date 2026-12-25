@@ -2,7 +2,10 @@
 
 A file written by ``trading.fetch`` has a record next to it (``<file>.meta.json``: feed, period,
 adjustment, gaps, SHA-256). ``load_csv`` refuses the file when it is no longer the one recorded.
-A file without a record (made by hand, or joined from yearly parts) is only validated.
+Yearly parts joined into one file (``data/<year>/QQQ.csv`` -> ``data/cache/QQQ.csv``) are recognised:
+the joined file must be exactly those recorded parts. Any other file without a record was made by
+hand. It can be read, but ``provenance``, which every study writes into its result, says so, and
+``doubts`` keeps a result that rests on it, or on a file with missing sessions, from being positive.
 """
 
 from __future__ import annotations
@@ -16,7 +19,7 @@ import random
 from datetime import datetime, timedelta, time, date
 
 from .hours import close_time
-from .models import UNKNOWN, Bar
+from .models import UNKNOWN, Bar, bad_bar
 
 CALENDAR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prereg", "nyse-2016-2026.json")
 
@@ -31,13 +34,9 @@ def validate(bars: list[Bar]) -> list[Bar]:
     seen: set = set()
     last: dict[str, datetime] = {}
     for b in bars:
-        vals = (b.open, b.high, b.low, b.close)
-        if not all(math.isfinite(v) and v > 0 for v in vals):
-            raise DataError(f"non-positive or non-finite price at {b.symbol} {b.ts}")
-        if b.high < max(b.open, b.close) or b.low > min(b.open, b.close):
-            raise DataError(f"OHLC inconsistent at {b.symbol} {b.ts}")
-        if not (math.isnan(b.volume) or 0 <= b.volume < math.inf):
-            raise DataError(f"impossible volume {b.volume} at {b.symbol} {b.ts}")
+        why = bad_bar(b)
+        if why:
+            raise DataError(f"{why} at {b.symbol} {b.ts}")
         key = (b.symbol, b.ts)
         if key in seen:
             raise DataError(f"duplicate bar {b.symbol} {b.ts}")
@@ -118,6 +117,75 @@ def known_file(path: str) -> None:
     known = record(path)
     if known and known.get("sha256") != fingerprint(path):
         raise DataError(f"{path} is not the file its record describes: fetch it again")
+
+
+def _stamps(path: str) -> list[str]:
+    with open(path, newline="", encoding="utf-8") as f:
+        return [r["timestamp"] for r in csv.DictReader(f)]
+
+
+def _parts(path: str) -> list[dict] | None:
+    """The records of the yearly files that ``path`` is made of, or None. ``<root>/cache/X.csv`` is made of
+    ``<root>/<year>/X.csv`` when it holds their rows, in order, and nothing else."""
+    root, name = os.path.dirname(os.path.dirname(os.path.abspath(path))), os.path.basename(path)
+    years = sorted(y for y in (os.listdir(root) if os.path.isdir(root) else ()) if len(y) == 4 and y.isdigit() and os.path.exists(os.path.join(root, y, name)))
+    files = [os.path.join(root, y, name) for y in years]
+    known = [record(p) for p in files]
+    if not files or not all(known) or any(k["sha256"] != fingerprint(p) for k, p in zip(known, files)):
+        return None
+    rows: list[str] = []
+    for p in files:
+        with open(p, encoding="utf-8") as f:
+            rows += f.read().splitlines()[bool(rows):]
+    with open(path, encoding="utf-8") as f:
+        return known if f.read().splitlines() == rows and len({(k["feed"], k["symbol"], k["adjustment"]) for k in known}) == 1 else None
+
+
+def provenance(path: str) -> dict:
+    """Where a data file comes from and what it lacks, for the result that was made with it."""
+    known_file(path)
+    known = record(path)
+    parts = [known] if known else _parts(path) or []
+    stamps = _stamps(path)
+    if not stamps:
+        raise DataError(f"no bars in {path}")
+    bars = [Bar("X", datetime.fromisoformat(t[:19]), 1, 1, 1, 1) for t in stamps]
+    first, last = bars[0].ts.date(), bars[-1].ts.date()
+    if parts and "start" in parts[0]:                # what was asked for, so that a session lost at either end shows too
+        first = min(first, date.fromisoformat(parts[0]["start"]))
+        last = max(last, min(date.fromisoformat(parts[-1]["end"]), date.fromisoformat(parts[-1]["fetched_at"][:10]) - timedelta(days=1)))
+    g, src = gaps(bars, first, last), parts[0] if parts else {}
+    return {"file": os.path.basename(path), "origin": "fetched" if known else "joined" if parts else "made by hand", "feed": src.get("feed"), "adjustment": src.get("adjustment"), "sha256": fingerprint(path),
+            "from": str(bars[0].ts.date()), "to": str(bars[-1].ts.date()), "sessions": g["sessions"], "missing": g["missing"],
+            "known_gaps": sorted({d for k in parts for d in k.get("known_gaps", ())}),
+            "short_sessions": len(g["short"]), "missing_minutes": g["missing_minutes"]}
+
+
+MAX_LOST = 0.01           # of the sessions; more than that and what is missing may be the story
+
+
+def doubts(*files: dict) -> list[str]:
+    """Why a result made with these files (``provenance``) may not be called positive."""
+    out = []
+    for p in files:
+        if p["origin"] == "made by hand":
+            out.append(f"{p['file']}: no record of its origin")
+        if len(p["missing"]) > MAX_LOST * p["sessions"]:
+            out.append(f"{p['file']}: {len(p['missing'])} of {p['sessions']} sessions missing")
+    return out
+
+
+def separate(train, test, sessions, embargo: int = 1) -> None:
+    """Raises unless ``embargo`` whole sessions of ``sessions`` lie between the last day a model or a choice
+    learned from and the first day it is judged on. Every outcome ends in its own session (the engine
+    and ``ml.fills`` see to that), so with one session between them no training outcome touches the test.
+    Every walk-forward calls this on every fold; a test finds one that does not."""
+    a, b = max(train, default=None), min(test, default=None)
+    if a is None or b is None:
+        return
+    between = sum(a < d < b for d in set(sessions))
+    if not a < b or between < embargo:
+        raise DataError(f"training to {a} and test from {b}: {between} sessions between them, {embargo} needed")
 
 
 def load_csv(path: str, symbol: str | None = None) -> list[Bar]:

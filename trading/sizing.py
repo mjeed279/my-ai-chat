@@ -8,7 +8,11 @@ scenarios are in ``trading/prereg/batch1b.json``.
 
 Version note: the registered run (51056372366, ``prereg/batch1b.phase1.result.json``) used 20 random
 draws of missed trades and is reproduced by the code of commit e85d7a1; quarter Kelly was corrected
-in 514b99d. Changed since, without running it again: ``MISSED_DRAWS`` and the spread of the draws.
+in 514b99d. Changed since, without running it again: ``MISSED_DRAWS`` and the spread of the draws; a
+position takes at most ``PARTICIPATION`` of its entry minute, a short pays for one day of borrowed
+shares, and the loss limit and the margin are judged at the worst price of each minute. An exit larger
+than that part of its minute is counted (``beyond_volume``): the base trades end there, so the minutes
+in which the rest would have been sold are not part of the replay.
 """
 
 from __future__ import annotations
@@ -19,6 +23,8 @@ from datetime import date
 import numpy as np
 
 from . import confirm as C
+from .backtest import PARTICIPATION
+from .costs import borrow_fee
 from .opportunity import Row, joint_sharpe
 from .risk import RiskLimits
 
@@ -32,9 +38,9 @@ class Book:
     """Replays the base trades at any size. ``k`` = multiplier on the base size (1 = 25%)."""
 
     def __init__(self, rows: list[Row], good: dict, days: list[date], cfg: dict, mult: float = 1.0, extra_bps: float = 0.0,
-                 daily_limit: float | None = 0.01, margin: bool = True, interest: float = 0.0):
+                 daily_limit: float | None = 0.01, margin: bool = True, interest: float = 0.0, share: float | None = PARTICIPATION):
         self.cfg, self.costs, self.days, self.extra = cfg, C.DatedCosts(cfg["costs"], mult), days, extra_bps
-        self.daily_limit, self.margin, self.interest = daily_limit, margin, interest
+        self.daily_limit, self.margin, self.interest, self.share = daily_limit, margin, interest, share
         self.lim = RiskLimits()
         self.trades: dict[date, list] = {d: [] for d in days}
         for r in rows:
@@ -49,7 +55,8 @@ class Book:
         """One session from ``equity``: return, limit and margin events, largest exposure."""
         c, start, eq = self.costs, equity, equity
         c.day = d
-        out = {"halt": False, "liquidated": 0, "capped": 0, "exposure": 0.0, "traded": 0}
+        out = {"halt": False, "liquidated": 0, "capped": 0, "exposure": 0.0, "traded": 0, "beyond_volume": 0}
+        room = lambda b: math.inf if self.share is None or math.isnan(b.volume) else math.floor(self.share * b.volume + 1e-9)  # noqa: E731
         for i, (s, stop, why, bars, e) in enumerate(self.trades[d]):
             if out["halt"] or k <= 0:
                 break
@@ -68,10 +75,11 @@ class Book:
             if self.margin and q * px0 * MAINT[s] > eq:
                 q = math.floor(eq / MAINT[s] / px0)
                 out["capped"] += 1
+            q = min(q, room(bars[e]))
             if q <= 0:
                 continue
             entry = c.market_fill(s, bars[e].open, ref, q)
-            cash = eq - s * q * entry - (c.fees(-1, q, entry) if s < 0 else 0.0)
+            cash = eq - s * q * entry - (c.fees(-1, q, entry) + borrow_fee(q * entry) if s < 0 else 0.0)
             out["traded"] += 1
             out["exposure"] = max(out["exposure"], q * entry / eq)
             last, end = len(bars) - 1, None
@@ -81,6 +89,14 @@ class Book:
                     end = c.market_fill(-s, b.open, prev, q)
                 elif j == last and why == "stop":
                     end = c.market_fill(-s, stop, prev, q)
+                low = b.low if s > 0 else b.high
+                if end is None:                                         # inside the minute, before anybody knows its close
+                    worst = cash + s * q * low
+                    if self.daily_limit is not None and worst <= start * (1 - self.daily_limit):
+                        out["halt"], end = True, c.market_fill(-s, low, prev, q)
+                    elif self.margin and worst < MAINT[s] * q * low:
+                        out["liquidated"] += 1
+                        end = c.market_fill(-s, low, prev, q)
                 if end is None:
                     now = cash + s * q * b.close
                     if self.daily_limit is not None and now <= start * (1 - self.daily_limit):
@@ -91,6 +107,7 @@ class Book:
                     elif j == last:                                     # end of day
                         end = c.market_fill(-s, b.close, b, q)
                 if end is not None:
+                    out["beyond_volume"] += q > room(b)
                     break
             cash += s * q * end - (c.fees(-1, q, end) if s > 0 else 0.0) - self.extra / 1e4 * q * entry
             cash -= max(0.0, q * entry - eq) * self.interest / 360
@@ -130,6 +147,7 @@ def summary(h: dict, days: list[date], limits=(0.05, 0.10, 0.15, 0.20)) -> dict:
             "max_drawdown": round(float(dd.max()), 5), "worst_day": round(float(x.min()), 5), "longest_losing_run_sessions": lose,
             "mean_exposure": round(float(np.mean(ex)), 4) if ex else 0.0, "max_exposure": round(max(ex), 4) if ex else 0.0,
             "daily_limit_days": sum(r["halt"] for r in h["rows"]), "liquidations": sum(r["liquidated"] for r in h["rows"]),
+            "exits_beyond_volume": sum(r.get("beyond_volume", 0) for r in h["rows"]),
             "margin_capped_entries": sum(r["capped"] for r in h["rows"]),
             "first_day_past_drawdown": {f"{int(L * 100)}%": (str(days[int(np.argmax(dd[1:] > L))]) if (dd[1:] > L).any() else None) for L in limits}}
 

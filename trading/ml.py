@@ -20,9 +20,14 @@ return over the next h minutes well enough to beat the round-trip cost out of sa
   bar's open (at the last price if none follows), counted in ``gap_exits``.
 - Between training and test one whole session is left out (``purged``); a target never leaves
   its session, so no training outcome can touch the test.
+- Fills: a trade gets at most ``PARTICIPATION`` of the entry minute's volume; what the exit minute
+  cannot take is sold at the next opens (``executed``). A short pays for one day of borrowed shares.
+  Trades of several symbols in one minute in one direction pay their joint impact (``crowd``).
 - Verdict: the project's rule (100+ trades, deflated Sharpe >= 0.95 over every trial in
-  trading/trials.json, mean > 0, profit factor > 1.1), and the account's loss limits
-  (trading/risk.py) must leave it running. t is clustered by day (``day_t``). Compared with
+  trading/trials.json, mean > 0, profit factor > 1.1); the account's loss limits (trading/risk.py),
+  judged with the worst price of every open trade, must leave it running; a fifth of the volume and
+  doubled costs must still earn something; and the data must have a record of their origin. t is
+  clustered by day (``day_t``), the 5-95 % range of the Sharpe ratio is reported. Compared with
   the simplest predictor (the sign of the last h minutes) traded the same way.
 
 Version note: the stored study (trials.json, run 50946062605, 2026-12-22) was made
@@ -41,21 +46,26 @@ import json
 import math
 import os
 from datetime import timedelta
+from itertools import groupby
 
 import numpy as np
 import pandas as pd
 
-from .costs import DYNAMIC, CostModel
-from .data import DataError, known_file
+from .backtest import LIQUIDITY, PARTICIPATION, survives
+from .costs import BORROW_ANNUAL, DYNAMIC, CostModel
+from .data import DataError, doubts, known_file, provenance, separate
 from .horizon import FIXED, calibrated
 from .hours import close_time
-from .metrics import TRADING_DAYS, deflated_sharpe, probabilistic_sharpe
+from .metrics import TRADING_DAYS, deflated_sharpe, interval, probabilistic_sharpe
 from .research import trials_total
 from .risk import RiskLimits
 
 PARAMS = dict(iterations=300, depth=6, learning_rate=0.05, loss_function="RMSE", random_seed=0,
               verbose=False, allow_writing_files=False)
 NOTIONAL, EQUITY = 5000.0, 20000.0
+RENT_BPS = BORROW_ANNUAL / 360 * 1e4             # of a short trade: one day of borrowed shares
+THIN = PARTICIPATION * LIQUIDITY["a_fifth_of_the_volume"]["share"]
+MAX_UNREAL = 0.01                                # of the trades may have a fill that the data do not support
 FIRST_DECISION, LAST_DECISION = 15, 330          # minutes after 09:30: 09:45 .. 15:00
 FEATURES = ["ret_1", "ret_5", "ret_15", "ret_30", "ret_60", "ret_open", "gap", "prev_day", "range_5",
             "range_15", "rv_30", "vol_ratio", "vwap_dist", "minute", "dow", "noise_ratio", "symbol"]
@@ -113,6 +123,45 @@ def fills(d: pd.DataFrame, h: int, last: pd.Series) -> pd.DataFrame:
                          "ref": np.where(ok, ref, np.arange(len(d))), "late": ok & (out != pos + 1 + h)}, index=d.index)
 
 
+def executed(d: pd.DataFrame, share: float, tag: str = "", per: float = 1.0) -> pd.DataFrame:
+    """What the trades of ``fills`` really get when an order may take ``share`` of the volume of its minute
+    (``per``: minutes in a bar). ``filled``: the part of the wanted shares that was bought. ``move`` bps: to
+    the average price of the sale, which goes on at the next opens for as long as the volume does not
+    suffice; ``out``: the step of its last part. ``unreal``: sold at the end without a market, or a
+    volume nobody reported. ``low_move``/``high_move`` follow the longer stay."""
+    key, pos, op, cl, vol = (d[k].to_numpy(float) for k in ("key", "pos", "open", "close", "volume"))
+    n, sess = len(d), key // 1440
+    room = np.where(np.isnan(vol), np.inf, np.floor(share * vol / per + 1e-9))
+    end = np.searchsorted(sess, sess, side="right")
+    want, tgt = _shares(d).astype(float), d["target"].to_numpy(float)
+    ok, i, j = ~np.isnan(tgt), np.minimum(np.searchsorted(key, key + 1), n - 1), d["ref"].to_numpy() + 1
+    got = np.where(ok, np.minimum(want, room[i]), 0.0)
+    move, out, enter = tgt.copy(), d["out"].to_numpy(float).copy(), d["enter"].to_numpy(float)
+    low, high = (d[k].to_numpy(float).copy() for k in ("low_move", "high_move"))
+    unreal = ok & (np.isnan(vol[i]) | (j >= end) | np.isnan(vol[np.minimum(j, n - 1)]))
+    lows, highs = d["low"].to_numpy(float), d["high"].to_numpy(float)
+    for r in np.flatnonzero(ok & (got > 0) & (j < end) & (got > room[np.minimum(j, n - 1)])):
+        left, value, k = got[r], 0.0, j[r]
+        while left > 0 and k < end[r]:
+            q = min(left, room[k])
+            left, value, k = left - q, value + q * op[k], k + 1
+        if left > 0:                                            # the session is over: the rest at its last price
+            value, unreal[r] = value + left * cl[end[r] - 1], True
+        out[r] = pos[k - 1] + (left > 0)
+        move[r] = (value / got[r] / enter[r] - 1) * 1e4
+        low[r], high[r] = min(low[r], (lows[j[r]:k].min() / enter[r] - 1) * 1e4), max(high[r], (highs[j[r]:k].max() / enter[r] - 1) * 1e4)
+    return pd.DataFrame({"filled" + tag: got / want, "move" + tag: move, "out" + tag: out, "low_move" + tag: low, "high_move" + tag: high, "unreal" + tag: unreal}, index=d.index)
+
+
+def with_fills(d: pd.DataFrame, per: float = 1.0) -> pd.DataFrame:
+    """``d`` with the fills of the default share and, under ``_thin``, of a fifth of it; and what each leg
+    takes of its last known volume (``p_in``, ``p_out``)."""
+    a, b = executed(d, PARTICIPATION, per=per), executed(d, THIN, "_thin", per)
+    qty, vol = _shares(d), np.maximum(d["volume"].to_numpy(float) / per, 1.0)
+    part = np.where(np.isnan(vol), 1.0, qty / vol)
+    return d.drop(columns=["out", "low_move", "high_move"]).join(a).join(b).assign(p_in=part, p_out=qty / np.where(np.isnan(vol), qty, vol)[d["ref"].to_numpy()])
+
+
 def features(df: pd.DataFrame, h: int) -> pd.DataFrame:
     """One row per bar: features known at its close, the forward target (see ``fills``) and
     ``pos``, the minute of its session. ``df`` is one symbol, time-ordered, exchange-local."""
@@ -153,7 +202,7 @@ def features(df: pd.DataFrame, h: int) -> pd.DataFrame:
     ref = d["ref"].to_numpy()                    # how far the price went for and against while held
     d["low_move"] = (past(h, "low", 1).min().to_numpy()[ref] / d["enter"] - 1) * 1e4
     d["high_move"] = (past(h, "high", 1).max().to_numpy()[ref] / d["enter"] - 1) * 1e4
-    return d
+    return with_fills(d)
 
 
 class _Ref:
@@ -187,6 +236,12 @@ def cost_bps(model: CostModel, d: pd.DataFrame, h: int) -> pd.Series:
     qty = _shares(d)
     legs = _one_way(model, d, np.arange(len(d)), qty) + _one_way(model, d, d["ref"].to_numpy(), qty)
     return pd.Series(legs + _fees(model, d, qty, d["enter"] * (1 + d["target"] / 1e4)), index=d.index).where(d["target"].notna())
+
+
+def impacts(model: CostModel, d: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
+    """The part of the two legs of ``cost_bps`` that is the impact of our own size."""
+    now = _one_way(model, d, np.arange(len(d)), _shares(d)) - _one_way(model, d, np.arange(len(d)), np.zeros(len(d), int))
+    return now, now[d["ref"].to_numpy()]
 
 
 def limit_bps(model: CostModel, d: pd.DataFrame) -> pd.Series:
@@ -271,50 +326,93 @@ def day_t(x, days, lags: int = 5) -> tuple[float, float]:
 
 def simulate(rows: pd.DataFrame, signal: pd.Series, h: int, step: int = 1) -> list[dict]:
     """One position per symbol at a time, held h steps of ``step`` minutes (longer over a gap in the
-    data). ``signal`` is +1, -1 or 0. ``worst_bps``: the lowest point of the trade, costs included."""
+    data or while the volume does not suffice). ``signal`` is +1, -1 or 0. ``worst_bps``: the lowest point
+    of the trade, costs included. ``weight``: the part of the wanted size that was filled."""
     trades = []
     rows = rows.assign(sig=signal)
     plan = {"out": rows["pos"] + 1 + h, "late": False, "low_move": rows["target"], "high_move": rows["target"]}
+    plan |= {"move": rows["target"], "filled": 1.0, "unreal": False, "imp_in": 0.0, "imp_out": 0.0, "p_in": 1.0, "p_out": 1.0}
     rows = rows.assign(**{k: v for k, v in plan.items() if k not in rows})
-    cols = ["pos", "sig", "target", "cost", "ts", "out", "late", "low_move", "high_move"]
+    cols = ["pos", "sig", "move", "cost", "ts", "out", "late", "low_move", "high_move", "filled", "unreal", "imp_in", "imp_out", "p_in", "p_out"]
     for (sym, day), grp in rows.groupby(["symbol", "date"], sort=True):
         busy = -1
-        for pos, sig, tgt, cst, ts, out, late, lo, hi in zip(*(grp[c] for c in cols)):
-            if sig == 0 or pos < busy:
+        for pos, sig, tgt, cst, ts, out, late, lo, hi, part, odd, *legs in zip(*(grp[c] for c in cols)):
+            if sig == 0 or pos < busy or not part > 0:
                 continue
+            cst = cst + RENT_BPS * (sig < 0)
             net = float(sig * tgt - cst)
             trades.append({"symbol": sym, "date": day, "ts": ts, "side": int(sig), "exit_ts": ts + timedelta(minutes=int(out - pos) * step),
                            "gross_bps": float(sig * tgt), "net_bps": net, "worst_bps": min(0.0, net, float((lo if sig > 0 else -hi) - cst)),
-                           "late": bool(late)})
+                           "late": bool(late), "weight": float(part), "unreal": bool(odd), "legs": legs, "enter_ts": ts + timedelta(minutes=step)})
             busy = out                           # in at t+1, out at t+1+h
+    return crowd(trades)
+
+
+def crowd(trades: list[dict]) -> list[dict]:
+    """Orders of several symbols in one minute and one direction meet books that thin out together. With the
+    square-root model an order that takes the part p of its volume pays as if it took p plus what the
+    others take of theirs: the dearest case, all of them one book. Changes ``net_bps`` and ``worst_bps``."""
+    at_: dict = {}
+    for t in trades:
+        at_.setdefault((t["enter_ts"], t["side"]), []).append((t, t["legs"][0], t["legs"][2]))
+        at_.setdefault((t["exit_ts"], -t["side"]), []).append((t, t["legs"][1], t["legs"][3]))
+    for legs in at_.values():
+        total = sum(p for _, _, p in legs)
+        for t, impact, p in legs if len(legs) > 1 else ():
+            more = impact * (math.sqrt(total / p) - 1) if p > 0 else 0.0
+            t["net_bps"], t["worst_bps"], t["joint_bps"] = t["net_bps"] - more, t["worst_bps"] - more, t.get("joint_bps", 0.0) + more
     return trades
+
+
+def harsher(rows: pd.DataFrame, signal: pd.Series, h: int, step: int = 1) -> dict[str, list[dict]] | None:
+    """The same decisions under every case of ``backtest.LIQUIDITY``; None when the rows know no volumes."""
+    if "filled_thin" not in rows:
+        return None
+    thin = rows.drop(columns=[c[:-5] for c in rows if c.endswith("_thin") and c[:-5] in rows]).rename(columns=lambda c: c.removesuffix("_thin"))
+    dear = rows.assign(**{k: 2 * rows[k] for k in ("cost", "imp_in", "imp_out") if k in rows})
+    return dict(zip(LIQUIDITY, (simulate(thin, signal, h, step), simulate(dear, signal, h, step))))
 
 
 def limited(trades: list[dict], limits: RiskLimits = RiskLimits(), notional: float = NOTIONAL, equity: float = EQUITY) -> tuple[list[dict], str | None]:
     """(the trades the account's loss limits would have allowed, the day the drawdown halt fell).
 
-    Realised results only, each known from its exit on: after ``max_daily_loss_frac`` no entry that
-    day, after ``max_drawdown_frac`` none ever again. The real limits also see open losses."""
+    After ``max_daily_loss_frac`` no entry that day, after ``max_drawdown_frac`` none ever again. Open
+    trades count at their worst price, all of them at once: when that breaks a limit they are sold there
+    (``cut``: the result becomes ``worst_bps``). The lows need not coincide, so this errs on the dear side."""
     kept, open_, eq, peak, start, day, shut = [], [], equity, equity, equity, None, False
-    for t in sorted(trades, key=lambda t: (t["ts"], t["symbol"])):
-        for o in sorted((o for o in open_ if o["exit_ts"] <= t["ts"] or o["date"] != t["date"]), key=lambda o: o["exit_ts"]):
-            eq += notional * o["net_bps"] / 1e4
+    usd = lambda t, k: notional * t.get("weight", 1.0) * t[k] / 1e4  # noqa: E731
+
+    def settle(done) -> str | None:
+        nonlocal eq, peak
+        for o in sorted(done, key=lambda o: o["exit_ts"]):
+            eq += usd(o, "net_bps")
             peak = max(peak, eq)
             open_.remove(o)
             if eq <= peak * (1 - limits.max_drawdown_frac):
-                return kept, str(o["date"])
-        if t["date"] != day:
-            day, start, shut = t["date"], eq, False
+                return str(o["date"])
+        return None
+    for ts, batch in groupby(sorted(trades, key=lambda t: (t["ts"], t["symbol"])), key=lambda t: t["ts"]):
+        batch = list(batch)
+        gone = settle([o for o in open_ if o["exit_ts"] <= ts or o["date"] != batch[0]["date"]])
+        if gone:
+            return kept, gone
+        if batch[0]["date"] != day:
+            day, start, shut = batch[0]["date"], eq, False
         shut = shut or eq <= start * (1 - limits.max_daily_loss_frac)
-        if not shut:
-            kept.append(t)
-            open_.append(t)
-    for o in sorted(open_, key=lambda o: o["exit_ts"]):
-        eq += notional * o["net_bps"] / 1e4
-        peak = max(peak, eq)
-        if eq <= peak * (1 - limits.max_drawdown_frac):
-            return kept, str(o["date"])
-    return kept, None
+        if shut:
+            continue
+        batch = [dict(t) for t in batch]
+        kept += batch
+        open_ += batch
+        low = eq + sum(usd(o, "worst_bps") for o in open_)
+        out = low <= peak * (1 - limits.max_drawdown_frac)
+        if out or low <= start * (1 - limits.max_daily_loss_frac):
+            for o in open_:
+                o.update(net_bps=o["worst_bps"], cut=True)
+            eq, shut, open_ = low, True, []
+            if out:
+                return kept, str(day)
+    return kept, settle(list(open_))
 
 
 def day_lows(trades: list[dict], days: list, notional: float = NOTIONAL) -> dict:
@@ -325,10 +423,10 @@ def day_lows(trades: list[dict], days: list, notional: float = NOTIONAL) -> dict
         by.setdefault(t["date"], []).append(t)
     for d, ts in by.items():
         for t in ts:
-            done = sum(o["net_bps"] for o in ts if o["exit_ts"] <= t["ts"])
-            held = sum(o["worst_bps"] for o in ts if o["ts"] < t["exit_ts"] and o["exit_ts"] > t["ts"])
+            done = sum(o.get("weight", 1.0) * o["net_bps"] for o in ts if o["exit_ts"] <= t["ts"])
+            held = sum(o.get("weight", 1.0) * o["worst_bps"] for o in ts if o["ts"] < t["exit_ts"] and o["exit_ts"] > t["ts"])
             out[d] = min(out.get(d, 0.0), notional * (done + held) / 1e4)
-        out[d] = min(out[d], notional * sum(t["net_bps"] for t in ts) / 1e4)
+        out[d] = min(out[d], notional * sum(t.get("weight", 1.0) * t["net_bps"] for t in ts) / 1e4)
     return out
 
 
@@ -336,7 +434,16 @@ def _num(x, digits: int):
     return round(float(x), digits) if np.isfinite(x) else None
 
 
-def summarize(trades: list[dict], days: list, n_trials: int) -> dict:
+def earned(trades: list[dict]) -> dict:
+    """What ``backtest.survives`` asks of a harsher run."""
+    net = [t["net_bps"] for t in trades]
+    return {"trades": len(net), "avg_r": round(float(np.mean(net)), 3) if net else None,      # bps a trade: only its sign is asked
+            "total_return": round(sum(t.get("weight", 1.0) * t["net_bps"] for t in trades) * NOTIONAL / 1e4 / EQUITY, 6)}
+
+
+def summarize(trades: list[dict], days: list, n_trials: int, harsh: dict | None = None, doubt=()) -> dict:
+    """``harsh``: the trades of the same decisions under harsher assumptions (``harsher``); without them the
+    verdict is never positive. ``doubt``: reasons from ``data.doubts``."""
     if not trades:
         return {"trades": 0, "verdict": "insufficient_evidence"}
     net = np.array([t["net_bps"] for t in trades])
@@ -344,7 +451,7 @@ def summarize(trades: list[dict], days: list, n_trials: int) -> dict:
     t_stat, p_val = day_t(net, [t["date"] for t in trades])        # refuses a missing outcome
     pnl_day = {d: 0.0 for d in days}
     for t in trades:
-        pnl_day[t["date"]] = pnl_day.get(t["date"], 0.0) + NOTIONAL * t["net_bps"] / 1e4
+        pnl_day[t["date"]] = pnl_day.get(t["date"], 0.0) + NOTIONAL * t.get("weight", 1.0) * t["net_bps"] / 1e4
     rets = [pnl_day[d] / EQUITY for d in sorted(pnl_day)]
     sd = float(np.std(rets))
     wins, losses = net[net > 0].sum(), -net[net <= 0].sum()
@@ -358,28 +465,37 @@ def summarize(trades: list[dict], days: list, n_trials: int) -> dict:
          "t_stat": _num(t_stat, 2), "p_value": _num(p_val, 4),
          "sharpe": round(float(np.mean(rets) / sd * math.sqrt(TRADING_DAYS)), 3) if sd > 0 else None,
          "psr": probabilistic_sharpe(rets), "dsr": deflated_sharpe(rets, n_trials), "n_trials": n_trials,
+         **interval(rets), "partial_fills": sum(t.get("weight", 1.0) < 1 for t in trades), "unreal_fills": round(sum(t.get("unreal", False) for t in trades) / len(trades), 4),
+         "joint_impact_bps_mean": round(float(np.mean([t.get("joint_bps", 0.0) for t in trades])), 4), "borrow_bps_per_short": round(RENT_BPS, 3),
+         "bounds": None if harsh is None else {k: earned(v) for k, v in harsh.items()}, "doubts": list(doubt),
          "total_return": round(sum(rets), 4),
          "by_year_net_bps": {y: round(float(np.mean(v)), 3) for y, v in sorted(by_year.items())},
          "long_share": round(float(np.mean([t["side"] > 0 for t in trades])), 3),
          "gap_exits": sum(t.get("late", False) for t in trades),
          "with_loss_limits": {"trades": len(kept), "net_bps_mean": round(float(np.mean([t["net_bps"] for t in kept])), 3) if kept else None,
-                              "halted_on": halted}}
+                              "halted_on": halted, "cut_at_their_worst": sum(t.get("cut", False) for t in kept)}}
     s["verdict"] = judged(s, s["net_bps_mean"], s["profit_factor"])
     return s
 
 
 def judged(s: dict, net: float, pf: float | None) -> str:
-    if s["trades"] < 100:
+    if s["trades"] < 100 or (s.get("unreal_fills") or 0) > MAX_UNREAL:
         return "insufficient_evidence"
     if not ((s["dsr"] or 0) >= 0.95 and net > 0 and (pf or 0) > 1.1):
         return "no_edge_after_costs"
     lim = s["with_loss_limits"]
-    return "candidate_for_paper_trading" if lim["halted_on"] is None and (lim["net_bps_mean"] or 0) > 0 else "stopped_by_loss_limits"
+    if lim["halted_on"] is not None or not (lim["net_bps_mean"] or 0) > 0:
+        return "stopped_by_loss_limits"
+    if s.get("doubts"):
+        return "unverified_data"
+    if not s.get("bounds"):
+        return "liquidity_not_bounded"
+    return "candidate_for_paper_trading" if survives(s["bounds"]) else "not_robust_to_liquidity"
 
 
 def walk_forward(data: pd.DataFrame, h: int, models: dict[str, dict[str, CostModel]], n_trials: int,
                  refit_months: int = 3, min_train_months: int = 6, train_every: int = 5,
-                 params: dict | None = None) -> dict:
+                 params: dict | None = None, doubt=()) -> dict:
     """``data``: features for every symbol (see ``features``). ``models``: cost model name ->
     symbol -> CostModel. ``data`` holds for each of them ``limit_<name>`` (known at the decision,
     sets the entry) and ``cost_<name>`` (met by the trade, charged). Returns per cost model the
@@ -400,6 +516,7 @@ def walk_forward(data: pd.DataFrame, h: int, models: dict[str, dict[str, CostMod
         train = train[train["pos"] % train_every == 0]
         if train.empty:
             return {"verdict": "insufficient_evidence", "reason": "no training rows"}
+        separate(train["date"].unique(), test["date"].unique(), rows["date"].unique())
         y = train["target"].clip(-300, 300)
         m = CatBoostRegressor(**params, cat_features=["symbol"])
         m.fit(train[FEATURES], y)
@@ -411,12 +528,12 @@ def walk_forward(data: pd.DataFrame, h: int, models: dict[str, dict[str, CostMod
     out = {"h_min": h, "test_from": str(months[min_train_months]), "test_to": str(months[-1]),
            "train_rows_last": int(len(train)), "top_features": dict(sorted(imp.items(), key=lambda kv: -kv[1])[:8])}
     for name, by_sym in models.items():
-        tr = test_rows.assign(cost=data.loc[test_rows.index, f"cost_{name}"])
+        tr = test_rows.assign(cost=data.loc[test_rows.index, f"cost_{name}"], **{k: data.loc[test_rows.index, f"{k}_{name}"] for k in ("imp_in", "imp_out") if f"{k}_{name}" in data})
         limit = data.loc[test_rows.index, f"limit_{name}"]
-        sig = np.where(pred > limit, 1, np.where(pred < -limit, -1, 0))
+        sig = np.where(pred > limit, 1, np.where(pred < -limit - RENT_BPS, -1, 0))
         base = np.sign(tr[f"ret_{h}" if f"ret_{h}" in tr else "ret_5"].fillna(0)).astype(int)
-        out[name] = {"model": summarize(simulate(tr, pd.Series(sig, index=tr.index), h), days, n_trials),
-                     "baseline_last_move": summarize(simulate(tr, pd.Series(base, index=tr.index), h), days, n_trials)}
+        judge = lambda x: summarize(simulate(tr, x, h), days, n_trials, harsher(tr, x, h), doubt)  # noqa: E731, B023
+        out[name] = {"model": judge(pd.Series(sig, index=tr.index)), "baseline_last_move": judge(pd.Series(base, index=tr.index))}
     return out
 
 
@@ -426,6 +543,7 @@ def prepare(csv_dir: str, symbols: list[str], h: int, models: dict[str, dict[str
         f = features(load(os.path.join(csv_dir, f"{sym}.csv"), sym), h)
         for name, by_sym in models.items():
             f[f"cost_{name}"], f[f"limit_{name}"] = cost_bps(by_sym[sym], f, h), limit_bps(by_sym[sym], f)
+            f[f"imp_in_{name}"], f[f"imp_out_{name}"] = impacts(by_sym[sym], f)
         frames.append(f)
     return pd.concat(frames, ignore_index=True)
 
@@ -444,9 +562,10 @@ def main(argv=None) -> int:
     pick = {"dynamic": lambda s: DYNAMIC, "fixed": lambda s: FIXED, "calibrated": lambda s: calibrated(cal[s])}
     models = {c: {s: pick[c](s) for s in syms} for c in a.costs.split(",")}
     n_trials = trials_total()
-    res = {}
+    res = {"data": {s: provenance(os.path.join(a.csv_dir, f"{s}.csv")) for s in syms}}
+    doubt = doubts(*res["data"].values())
     for h in (int(x) for x in a.horizons.split(",")):
-        res[str(h)] = walk_forward(prepare(a.csv_dir, syms, h, models), h, models, n_trials)
+        res[str(h)] = walk_forward(prepare(a.csv_dir, syms, h, models), h, models, n_trials, doubt=doubt)
         for c in models if "test_from" in res[str(h)] else ():
             m, b = res[str(h)][c]["model"], res[str(h)][c]["baseline_last_move"]
             print(f"h={h:>2} {c:<10} model: trades {m['trades']:>6} net {m.get('net_bps_mean')} bps "

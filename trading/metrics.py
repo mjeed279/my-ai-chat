@@ -2,13 +2,20 @@
 
 Returns are in time order everywhere: ``daily_returns`` refuses a curve that goes back in time.
 PSR and DSR assume independent days unless corrected. ``variance_inflation`` widens their standard
-error for serial correlation (Newey-West) and never narrows it. It sees short dependence only and
-is itself an estimate: for a verdict, ``confirm.bootstrap`` (blocks of days) remains the test.
+error for serial correlation and never narrows it. It takes the largest of several estimates of the
+long-run variance: Newey-West with the short standard lag, with the lag the data ask for, and the
+variance that a stationary bootstrap with blocks of 5, 10, 20 and 40 days would give (in closed form, nothing
+is drawn; 40 needs 2,000 days). Taking the largest costs power when there is no dependence, and it is still an estimate:
+dependence much longer than 40 days leaves a trace that no sample of a few hundred days can show.
+For a verdict ``confirm.bootstrap`` remains the test.
+
+Every summary carries the 5-95 % range of its mean and of its Sharpe ratio (``interval``).
 """
 
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 from statistics import NormalDist, mean, pstdev
 
 TRADING_DAYS = 252
@@ -38,20 +45,64 @@ def daily_returns(equity_curve, initial_equity: float) -> list[float]:
     return out
 
 
-def variance_inflation(rets: list[float]) -> float:
-    """How much more the mean of these returns varies than that of independent ones: 1 + 2 x the
-    Bartlett-weighted autocorrelations up to lag 4 (n/100)^(2/9). At least 1, so that a chance
-    negative correlation cannot make a result look surer."""
+BLOCKS = (5, 10, 20, 40)
+_dot = getattr(math, "sumprod", None) or (lambda a, b: sum(x * y for x, y in zip(a, b)))      # Python 3.12 has it in C
+
+
+def variance_inflation(rets) -> float:
+    """See ``_inflation``; one series is asked for several times in every report."""
+    return _inflation(tuple(rets))
+
+
+@lru_cache(maxsize=256)
+def _inflation(rets: tuple) -> float:
+    """How much more the mean of these returns varies than that of independent ones: 1 + 2 x a weighted sum
+    of autocorrelations. The largest of: Bartlett weights up to lag 4 (n/100)^(2/9); the same up to the
+    lag of Newey and West (1994), which grows with the persistence found; the weights of a stationary
+    bootstrap with each block length of ``BLOCKS`` that fits fifty times into the sample (a longer one is mostly noise) (Politis and
+    Romano 1994, lemma 1). At least 1, so that a chance negative correlation cannot make a result look surer."""
     n = len(rets)
     if n < 3:
         return 1.0
     m = mean(rets)
-    d = [r - m for r in rets]
+    d = [float(r - m) for r in rets]
     s0 = sum(x * x for x in d)
     if s0 <= 0:
         return 1.0
-    lags = min(n - 2, int(4 * (n / 100) ** (2 / 9)))
-    return max(1.0, 1 + 2 * sum((1 - k / (lags + 1)) * sum(d[i] * d[i - k] for i in range(k, n)) / s0 for k in range(1, lags + 1)))
+    seen: dict[int, float] = {}
+
+    def rho(k: int) -> float:
+        if k not in seen:
+            seen[k] = _dot(d[k:], d[:n - k]) / s0
+        return seen[k]
+
+    def bartlett(lags: int) -> float:
+        return 1 + 2 * sum((1 - k / (lags + 1)) * rho(k) for k in range(1, lags + 1))
+    short = min(n - 2, int(4 * (n / 100) ** (2 / 9)))
+    level, slope = 1 + 2 * sum(rho(k) for k in range(1, short + 1)), 2 * sum(k * rho(k) for k in range(1, short + 1))
+    ask = 1.1447 * ((slope / level) ** 2) ** (1 / 3) * n ** (1 / 3) if level > 0 else 0.0
+    out = [1.0, bartlett(short), bartlett(max(1, min(n // 4, int(ask))))]
+    for block in BLOCKS:
+        if n >= 50 * block:
+            q = 1 - 1 / block                   # weights below 1 in 1,000 are left out
+            last = min(n - 1, int(math.log(1e-3) / math.log(q)))
+            out.append(1 + 2 * sum(((1 - k / n) * q ** k + k / n * q ** (n - k)) * rho(k) for k in range(1, last + 1)))
+    return max(out)
+
+
+def interval(rets: list[float], level: float = 0.90) -> dict:
+    """The central ``level`` range of the mean daily return (bps) and the yearly Sharpe ratio, with the
+    same widened error as the PSR (Mertens 2002 for skew and fat tails). None where nothing can be said."""
+    n, sd = len(rets), pstdev(rets) if len(rets) > 1 else 0.0
+    none = {"mean_daily_bps_p05": None, "mean_daily_bps_p95": None, "sharpe_p05": None, "sharpe_p95": None}
+    if n < 20 or sd == 0:
+        return none
+    m, wide, z = mean(rets), variance_inflation(rets), NormalDist().inv_cdf(0.5 + level / 2)
+    sr, year = m / sd, math.sqrt(TRADING_DAYS)
+    skew, kurt = (sum((r - m) ** k for r in rets) / n / sd ** k for k in (3, 4))
+    a, b = z * sd * math.sqrt(wide / (n - 1)), z * math.sqrt(max(1e-12, 1 - skew * sr + (kurt - 1) / 4 * sr * sr) * wide / (n - 1))
+    return {"mean_daily_bps_p05": round((m - a) * 1e4, 4), "mean_daily_bps_p95": round((m + a) * 1e4, 4),
+            "sharpe_p05": round((sr - b) * year, 3), "sharpe_p95": round((sr + b) * year, 3)}
 
 
 def max_drawdown(values: list[float]) -> float:
@@ -117,6 +168,7 @@ def summarize(res, n_trials: int = 1) -> dict:
         "total_return": total,
         "cagr": (1 + total) ** (1 / years) - 1 if years > 0 and total > -1 else None,
         "sharpe": mean(rets) / sd * math.sqrt(TRADING_DAYS) if sd > 0 else None,
+        **interval(rets),
         "sortino": mean(rets) / dsd * math.sqrt(TRADING_DAYS) if dsd > 0 else None,
         "psr": probabilistic_sharpe(rets),
         "dsr": deflated_sharpe(rets, n_trials),
@@ -134,6 +186,10 @@ def summarize(res, n_trials: int = 1) -> dict:
         "forced_exits": getattr(res, "forced_exits", 0),
         "unknown_volume_fills": getattr(res, "unknown_volume_fills", 0),
         "halted": res.halted,
+        "intrabar_halts": getattr(res, "intrabar_halts", 0),
+        "borrow": getattr(res, "borrow", 0.0),
+        "unreal_fills": res.unreal() if hasattr(res, "unreal") else None,
+        "assumed": getattr(res, "assumed", {}),
     }
 
 

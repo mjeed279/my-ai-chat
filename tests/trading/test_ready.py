@@ -3,7 +3,7 @@ import unittest
 from datetime import timedelta
 
 from tests.trading.test_network_faults import session
-from tests.trading.test_paper import calls, hold, kinds, utc
+from tests.trading.test_paper import calls, hold, kinds, make, utc
 from trading import paper
 
 
@@ -44,6 +44,29 @@ class Ready(unittest.TestCase):
             return now
         r, b, asked = self.day(answer)
         self.assertEqual(calls(b, "entry"), [])
+
+    def test_an_entry_does_not_leave_late_because_github_was_slow(self):
+        """The proof was asked for after the time had been checked: the entry left at 10:00:57 and the log said 2 s."""
+        for wait, sent in ((0, 1), (20, 1), (55, 0)):
+            r, b, clock, _ = make(utc(9, 40), today_path=hold)
+            real = r.closer_ready
+
+            def github(clock=clock, wait=wait):
+                if clock.now() >= utc(10, 0):
+                    clock.sleep(wait)
+                return clock.now() - timedelta(seconds=20)
+
+            def ready(r=r, clock=clock, real=real):
+                r.closer_beat = clock.now() - timedelta(seconds=80)
+                return real()
+            r.closer_fn, r.closer_ready = github, ready
+            r.run(max_minutes=25)
+            first = [c for c in calls(b, "entry") if c[1] < utc(10, 5)]
+            self.assertEqual(len(first), sent, wait)
+            if sent:
+                self.assertAlmostEqual(next(e["late_s"] for e in r.events if e["kind"] == "entry"), wait + 2, delta=3)
+            else:
+                self.assertIn("stale_live", [e.get("reason") for e in r.events])
 
     def test_an_old_one_is_asked_for_once_more(self):
         """It died at 9:50 and another one took over: the look right before the entry finds that one."""

@@ -9,11 +9,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from unittest import mock
 
 from tests.trading.test_network_faults import session
-from tests.trading.test_paper import FakeAlpaca, calls, first, hold, kinds, make, utc
+from tests.trading.test_paper import TODAY, FakeAlpaca, calls, first, history, hold, kinds, make, utc
 from trading import exposure, paper, public, sealed
 from trading.live_guard import BarFilter
 from trading.models import Bar, Position, Signal
@@ -349,6 +350,75 @@ class Protection(unittest.TestCase):
         now = datetime(2026, 1, 20, 11)
         self.assertEqual([len(f.take(bar(m, c), now)) for m, c in enumerate((100, 60, 60.1, 100))], [1, 0, 2, 0])
         self.assertEqual(f.jumped, datetime(2026, 1, 20, 10, 2))
+
+    def test_40_a_wick_that_no_usual_minute_has_does_not_move_the_vwap(self):
+        now = datetime(2026, 1, 20, 12)
+        bar = lambda m, c, h=None, l=None, v=100: Bar("QQQ", datetime(2026, 1, 20, 10, m), c, h or c * 1.0005, l or c * .9995, c, v)  # noqa: E731, E741
+        f, usual = BarFilter(), [bar(m, 100) for m in range(20)]
+        for b in usual:
+            self.assertEqual(f.take(b, now), [b])               # usual minutes are the same objects: nothing is computed anew
+        out, = f.take(bar(20, 100, h=104, l=96.5, v=5000), now)
+        self.assertEqual((out.open, out.close, out.volume), (100, 100, 5000))
+        self.assertAlmostEqual(out.high, 100 * (1 + 8 * .001))
+        self.assertAlmostEqual(out.low, 100 * (1 - 8 * .001))
+        self.assertEqual([(k, was) for _, k, was, _ in f.cut], [("high", 104), ("low", 96.5)])
+        wild = bar(21, 100, h=100.45)                           # under half a percent is never touched
+        self.assertIs(f.take(wild, now)[0], wild)
+        for m in range(22, 52):                                 # a day that really moves so much is believed
+            f.take(bar(m, 100, h=100.9, l=99.6), now)
+        real = bar(52, 100, h=103)
+        self.assertIs(f.take(real, now)[0], real)
+
+    def fed(self, change):
+        """A session whose feed changes at 9:58 what it had said about 9:50-9:56. Returns the runner."""
+        r, _, clock, _ = make(utc(9, 40), today_path=hold, data=history(hold))
+        real = r.bars_fn
+
+        def bars_fn(sym, s, e):
+            rows = real(sym, s, e)
+            return change(rows, clock.now() >= utc(9, 58))
+        r.bars_fn = bars_fn
+        r.run(max_minutes=25)
+        return r
+
+    def test_41_a_corrected_minute_reaches_the_state_of_the_strategy(self):
+        at = datetime(TODAY.year, TODAY.month, TODAY.day, 9, 52)
+
+        def late(rows, now):
+            return [replace(x, high=x.high + .5, volume=x.volume * 9) if x.ts == at and now else x for x in rows]
+        r, same = self.fed(late), self.fed(lambda rows, now: rows)
+        said = [e for e in r.events if e["kind"] == "bar_corrected"]
+        self.assertEqual([(e["count"], e["new"]) for e in said], [(1, 0)])                  # once, not at every look
+        want = self.fed(lambda rows, now: late(rows, True))                                 # the feed that was right from the start
+        day = lambda x: (x.strategy.today["QQQ"].pv, x.strategy.today["QQQ"].vol, x.hist)  # noqa: E731
+        self.assertEqual(day(r), day(want))
+        self.assertNotEqual(day(r)[0], day(same)[0])
+        self.assertFalse(any(e["kind"] == "bar_corrected" for e in same.events + want.events))
+
+    def test_41_a_minute_that_came_late_is_not_lost_and_trades_nothing_afterwards(self):
+        at = datetime(TODAY.year, TODAY.month, TODAY.day, 9, 52)
+        r = self.fed(lambda rows, now: rows if now else [x for x in rows if x.ts != at])
+        self.assertEqual([(e["count"], e["new"]) for e in r.events if e["kind"] == "bar_corrected"], [(1, 1)])
+        self.assertIn(at, [x.ts for x in r.hist])
+        self.assertEqual([x.ts for x in r.hist], sorted({x.ts for x in r.hist}))
+
+    def test_no_hand_over_at_a_check(self):
+        """Found by the replay of decisions (2026-12-25): the run ended seconds before 11:00, the next one read that bar as
+        history, and the exit came at 11:30. For every ending around the check, the exit is that of one single run."""
+        T = datetime(2026, 1, 20, 16, 0, tzinfo=timezone.utc)
+        at = lambda s: (paper.Runner.between_checks(T + timedelta(seconds=s)) - T).total_seconds()  # noqa: E731
+        self.assertEqual([at(x) for x in (0, 89, 90, 1559, 1560, 1799, 1800, -240)], [90, 90, 90, 1559, 1890, 1890, 1890, 90])
+        for cut in (75.9, 76, 79.2, 80, 80.1, 81.4, 82):
+            for whole in (True, False):
+                r, b, clock, data = make(utc(9, 40), avail_delay=2.8)
+                r.run(max_minutes=cut, whole=whole)
+                clock.sleep(35)
+                make(None, broker=b, data=data, avail_delay=2.8)[0].run(max_minutes=400)
+                (_, when, *_), = calls(b, "exit")
+                if whole:
+                    self.assertLess((when - utc(11, 0)).total_seconds(), 60, cut)
+                elif cut == 80:
+                    self.assertGreater((when - utc(11, 0)).total_seconds(), 1000)          # what it was like
 
     def test_2_no_session_that_nobody_can_stop(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith("GITHUB_")} | {"ALPACA_PAPER_KEY_ID": "PK-test", "ALPACA_PAPER_SECRET": "s", "MYAI_LOG_KEY": "a-key-for-tests-only-0123456789abcdef"}

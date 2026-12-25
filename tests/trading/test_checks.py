@@ -112,6 +112,7 @@ class Mutation(unittest.TestCase):
 
     def test_every_target_exists_with_its_functions_and_tests(self):
         for path, (only, names) in mutate.TARGETS.items():
+            path = path.partition(":")[0]
             self.assertTrue(mutate.mutants(path, read(path), only), path)
             self.assertLessEqual(set(only or []), set(mutate.owners(ast.parse(read(path))).values()), path)
             loader = unittest.TestLoader()

@@ -8,8 +8,10 @@ from datetime import timedelta
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 from tests.trading.stop_fake import StopAlpaca, StopWire, own
+from tests.trading.test_network_faults import FAULTS, Killed
 from tests.trading.test_paper import Clock, history, utc
 from trading import lost_probe
+from trading.bracket_probe import Foreign, Probe
 from trading.lost_probe import WANTED, LostProbe, cut, public
 from trading.paper import CALL_S, AlpacaPaper
 from trading.stop_probe import run_ok
@@ -153,6 +155,130 @@ class Lost(unittest.TestCase):
             s.shutdown()
             s.server_close()
         self.assertEqual(got, [("/v2/orders/1", "y", {"stop_price": "1.00"})])
+
+
+class Dead(unittest.TestCase):
+    """The probe itself dies, at any request. A second process ends what it left, and nothing else."""
+
+    def left(self, b, skip=()):
+        return sum((1 if o["side"] == "buy" else -1) * own(o) for o in b._all() if o["id"] not in skip)
+
+    def clean(self, b, clock, plan=None):
+        wire = StopWire(b, plan)
+        return Probe.clean_up(AlpacaPaper("PK-test", "s", http=wire, sleep=clock.sleep), "QQQ", "SPY", clock.sleep, clock.now), wire
+
+    def test_at_every_request_beside_somebody_else(self):
+        p, b, clock = probe(exit_delay=2)
+        n_all, http = [0], p.b.http
+        p.b.http = lambda *a: (n_all.__setitem__(0, n_all[0] + 1), http(*a))[1]
+        p.run()
+        some, inherited, foreign = 0, 0, 0
+        for n in range(1, n_all[0] // 3, 1):                                       # two whole rounds, every case once
+            for when in ("before", "after"):
+                for theirs in (None, "shares", "order"):
+                    if theirs and n % 5:
+                        continue
+                    p, b, clock = probe(exit_delay=2, parts=n % 2 == 0, race="part" if n % 3 == 0 else None)
+                    http, count, their = p.b.http, [0], []
+
+                    def dies(*a, http=http, count=count, n=n, when=when):
+                        count[0] += 1
+                        if count[0] == n and when == "before":
+                            raise Killed()
+                        out = http(*a)
+                        if count[0] == n:
+                            raise Killed()
+                        return out
+                    p.b.http = dies
+                    p.close = lambda: None                                          # a dead process cleans nothing
+                    with self.assertRaises(Killed):
+                        p.run()
+                    if theirs:
+                        o = b._add(dict(client_order_id="somebody", side="buy", type="limit" if theirs == "order" else "market", qty="7", filled_qty="0", status="new", limit_price="90"))
+                        if theirs == "shares":
+                            b._fill(o, 7, 100.0)
+                        their.append(o["id"])
+                    held = self.left(b, their)
+                    self.clean(b, clock)
+                    with self.subTest(n=n, when=when, theirs=theirs, held=held):
+                        self.assertEqual(self.left(b, their), 0)
+                        ours = [o for o in b._all() if o["id"] not in their]
+                        self.assertEqual([o["id"] for o in ours if o["status"] in LIVE], [])
+                        self.assertEqual((b.position("QQQ") or {}).get("qty"), "7" if theirs == "shares" else None)
+                        for o in b._all():
+                            if o["id"] in their:
+                                self.assertEqual(o["status"], "new" if theirs == "order" else "filled")
+                        some += bool(held)
+                        inherited += any(o.get("_took") for o in ours)
+                        foreign += bool(theirs) and bool(held)
+        self.assertGreater(some, 30)
+        self.assertGreater(inherited, 5)                                            # a moved stop with the fills of the one before
+        self.assertGreater(foreign, 5)
+
+    def held(self):
+        """Killed in the middle of a stop that was moved after a partial fill: 6 bought, a part sold twice over."""
+        p, b, clock = probe(exit_delay=30, race="part")
+        o = p.b.submit_entry("QQQ", 6, 1, 99.0, f"{p.tag}-e-1")
+        clock.sleep(1)
+        stop = p.b.order(o["id"])["legs"][0]
+        b.move_stop(stop["id"], 98.0, f"{p.tag}-x-1")
+        self.assertTrue(any(x.get("_took") for x in b._all()))
+        self.assertGreater(self.left(b), 0)
+        return p, b, clock
+
+    def test_the_clean_up_survives_lost_answers(self):
+        _, b, clock = self.held()
+        _, wire = self.clean(b, clock)
+        for n, method, path, _ in wire.seen:
+            for fault in ("reset", "wrong_shape", "503"):
+                for when in ("before", "after"):
+                    with self.subTest(n=n, fault=fault, when=when):
+                        _, b, clock = self.held()
+                        self.clean(b, clock, lambda i, m, p, at, n=n, fault=fault, when=when: (FAULTS[fault], when) if i == n else None)
+                        self.assertEqual((self.left(b), [o["id"] for o in b._all() if o["status"] in LIVE]), (0, []))
+
+    def test_what_is_not_explained_is_not_sold(self):
+        """Somebody sold our shares by hand, or holds more than any execution shows: said aloud, nothing sold."""
+        for qty in ("2", "-6", "60"):
+            _, b, clock = self.held()
+            for o in b._all():                                                      # the orders have ended already
+                if o["status"] in LIVE:
+                    o["status"] = "canceled"
+            n = len(list(b._all()))
+            b.position = lambda s, qty=qty: {"qty": qty}
+            with self.assertRaises(Foreign):
+                self.clean(b, clock)
+            self.assertEqual(len(list(b._all())), n)
+
+    def test_a_sale_that_ended_without_a_fill_is_sent_again(self):
+        _, b, clock = self.held()
+        send, n = b.submit_market, []
+
+        def refused_once(*a):
+            o = send(*a)
+            n.append(a[3])
+            if len(n) == 1:
+                o = next(x for x in b._all() if x["client_order_id"] == a[3])
+                o.update(status="canceled")
+                o.pop("_fill_at", None)
+            return o
+        b.submit_market = refused_once
+        self.clean(b, clock)
+        self.assertEqual((self.left(b), len(set(n))), (0, 2))
+
+    def test_two_clean_ups_at_once_sell_once(self):
+        _, b, clock = self.held()
+        send, again = b.submit_market, []
+
+        def first(*a):
+            if not again:
+                again.append(1)
+                self.clean(b, clock)                                                # the other one was a moment faster
+            return send(*a)
+        b.submit_market = first
+        self.clean(b, clock)
+        self.assertEqual(self.left(b), 0)
+        self.assertEqual(sum(o["side"] == "sell" and o["client_order_id"].startswith("myai-probe-clean") for o in b._all()), 1)
 
 
 if __name__ == "__main__":

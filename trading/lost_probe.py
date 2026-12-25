@@ -17,6 +17,7 @@ There must be one successor, always. The round then sells through the moved stop
 shows nothing about one that did. Exit code 0: clean, and all three shown. 3: clean, but not all shown. 1: not clean.
 
     python -m trading.lost_probe --send-paper-orders --out lost.json
+    python -m trading.lost_probe --send-paper-orders --clean-up          # always afterwards, from another job
 """
 
 from __future__ import annotations
@@ -29,6 +30,7 @@ import ssl
 import urllib.parse
 from datetime import datetime, timezone
 
+from .bracket_probe import Probe
 from .paper import CALL_S, EPS, FINAL, AlpacaPaper, BrokerError, _filled, _http, _num, iex_quote
 from .race_probe import MAX_USD
 from .stop_probe import NOT_SHOWN, Halt, StopProbe, brief, logged, quietly, run_ok
@@ -177,13 +179,19 @@ class LostProbe(StopProbe):
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--send-paper-orders", action="store_true")
-    ap.add_argument("--out", required=True)
+    ap.add_argument("--out")
+    ap.add_argument("--clean-up", action="store_true", help="no experiment: a job on another machine ends what a run that died left behind")
     a = ap.parse_args(argv)
     if not a.send_paper_orders:
         raise SystemExit("nothing sent: this experiment needs --send-paper-orders")
+    if not a.out and not a.clean_up:
+        raise SystemExit("--out is missing")
     key, secret = os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", "")
     with open(os.path.join(os.path.dirname(__file__), "paper.json"), encoding="utf-8") as f:
         bot = json.load(f)["symbol"]
+    if a.clean_up:
+        print("nothing was left" if Probe.clean_up(AlpacaPaper(key, secret), SYMBOL, bot) else "something was left and is closed now")
+        return 0
     requests, box = [], {}
     send = lambda m, u, h, b=None: _http(m, u, h, b, timeout=box["p"].left() if "p" in box else CALL_S)  # noqa: E731
     p = box["p"] = LostProbe(AlpacaPaper(key, secret, http=logged(send, requests, lambda: datetime.now(timezone.utc))), SYMBOL, bot, qty=QTY)

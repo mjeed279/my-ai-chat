@@ -3,13 +3,14 @@ Both processes run on one clock and one broker account; every request takes time
 at every single request around entry, partial fill, protection and exit. Judged by the broker's records."""
 import unittest
 from datetime import timedelta
+from unittest import mock
 
 from tests.trading.storm import Shared
 from tests.trading.stop_fake import StopAlpaca, StopWire, moving
 from tests.trading.test_closer import beside
 from tests.trading.test_network_faults import FAULTS, Killed, boom, ours_working, tape
 from tests.trading.test_paper import breakout, calls, hold, kinds, utc
-from trading import exposure
+from trading import closer, exposure
 
 LAG = 0.07                                          # before and after each request: 0.14 s, as measured live
 
@@ -113,6 +114,35 @@ class Dead(unittest.TestCase):
                         self.assertEqual((x["b"].position("QQQ"), ours_working(x["b"])), (None, []))
                         if lag <= LAG:
                             self.assertNotIn("closer_acting", kinds(x["cr"]))
+
+    def test_both_act_at_once_and_answers_are_lost(self):
+        """The closer waits for nothing here (no ``GRACE``), so it meets the runner inside every entry and exit. On top the
+        answer to each order, cancel or look of the one, of the other, or of both is lost, before or after it arrived."""
+        met, n_runs = 0, 0
+        with mock.patch.object(closer, "GRACE", timedelta(0)), mock.patch.multiple(closer, LOOK_S=.3, IDLE_S=.3, BARE_S=.1):
+            for mode, partial, first, last, minutes in (("cancel", 20, utc(10, 0), utc(10, 0, 12), 12), ("cancel", None, utc(11, 0), utc(11, 0, 8), 64), ("stop", None, utc(11, 0), utc(11, 0, 8), 64)):
+                kw = dict(mode=mode, partial=partial, minutes=minutes, **({"path": hold} if minutes == 12 else {}))
+                for who in ((1,), (2,), (1, 2)):
+                    for nth in range(6):
+                        for when in ("before", "after"):
+                            for writes in (True, False):
+                                hits = {1: [], 2: []}
+
+                                def lose(me, hits=hits, who=who, nth=nth, when=when, writes=writes, first=first, last=last):
+                                    def plan(i, m, p, at):
+                                        if me in who and first <= at <= last and (m != "GET") == writes:
+                                            hits[me].append(at)
+                                            if len(hits[me]) == nth + 1:
+                                                return FAULTS["reset"], when
+                                    return plan
+                                with self.subTest(mode=mode, partial=partial, who=who, nth=nth, when=when, writes=writes):
+                                    x = both(lose(1), lose(2), **kw)
+                                    self.sound(x)
+                                    self.assertLess(max((p["no_stop_s"] for p in x["rep"]["positions"]), default=0), 5)      # none: the entry never arrived
+                                    met += "closer_acting" in kinds(x["cr"])
+                                    n_runs += 1
+        self.assertEqual(n_runs, 216)
+        self.assertGreater(met, 100)                                    # they really met
 
 
 if __name__ == "__main__":

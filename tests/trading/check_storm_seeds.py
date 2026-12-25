@@ -15,7 +15,7 @@ from tests.trading.storm import flaws
 SETTINGS = {"hard": {"mode": "stop", "hard": True}, "near": {"mode": "stop", "near": True}, "stop": {"mode": "stop"}, "cancel": {"mode": "cancel"},
             "live": {"mode": "cancel", "speed": 0.35, "bold": False}}       # the runner as it is, at the speed measured live
 OUTSIDE = {("entry", "requests failed")}
-OLD_EXIT = OUTSIDE | {("exit", "slow fill"), ("exit", "requests failed"), ("exit", "runner died")}      # ``cancel`` takes the stop away: known, counted
+OLD_EXIT = OUTSIDE | {("exit", "slow fill"), ("exit", "requests failed")}      # ``cancel`` takes the stop away: known, counted
 
 
 def main(argv=None):

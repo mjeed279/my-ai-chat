@@ -310,13 +310,14 @@ class Faults(unittest.TestCase):
         for title, want in (("run", True), ("scheduled", True), ("flatten", False), ("resume", False), ("broker-check", False), (None, False)):
             self.assertEqual(ask(title), want)
         # GitHub says "in progress" in every line below: the heartbeat decides
-        self.assertTrue(ask(beats=[(7, "alive", 100)], sure=True))
-        self.assertTrue(ask(beats=[(7, "stuck", 500), (7, "alive", 100)], sure=True))
+        self.assertEqual(ask(beats=[(7, "alive", 60)], sure=True), datetime.fromisoformat(stamp(60).replace("Z", "+00:00")))      # its own time, not ours
+        self.assertTrue(ask(beats=[(7, "stuck", 500), (7, "alive", 60)], sure=True))
+        self.assertFalse(ask(beats=[(7, "alive", 100)], sure=True))   # two are missing
         self.assertTrue(ask(beats=[(7, "alive", 900)]))               # GitHub may have refused the heartbeat; the stop still works
         self.assertFalse(ask(beats=[(7, "alive", 1500)]))             # hung, or its machine is gone
         self.assertFalse(ask(beats=[(7, "alive", 400), (7, "stuck", 100)]))
-        self.assertFalse(ask(beats=[(8, "alive", 100)], sure=True))   # another run's
-        self.assertTrue(ask(started=100, sure=True))                  # it has only just begun
+        self.assertFalse(ask(beats=[(8, "alive", 10)], sure=True))   # another run's
+        self.assertFalse(ask(started=10, sure=True))                  # it has only just begun: its first heartbeat proves it
         self.assertTrue(ask())                                        # no heartbeat at all proves no absence
         self.assertFalse(ask(sure=True))                              # but nobody may rely on it either
         for bad in ((500, None), (200, None), (200, {}), (404, {"message": "x"})):

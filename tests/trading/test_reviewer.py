@@ -338,7 +338,7 @@ class Locked(unittest.TestCase):
         def http(*a, **k):
             sent.append(a)
             raise AssertionError("a request was sent")
-        env = {"ALPACA_PAPER_KEY_ID": "PK-test", "ALPACA_PAPER_SECRET": "s"}
+        env = {"ALPACA_PAPER_KEY_ID": "PK-test", "ALPACA_PAPER_SECRET": "s", "MYAI_LOG_KEY": "a-key-for-tests-only-0123456789abcdef"}
         with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, env), mock.patch("urllib.request.urlopen", http), \
                 mock.patch.object(paper, "_http", http), mock.patch.object(paper, "_order_http", http):
             for mode in ("replace", "Replace", " replace", True, None, "bracket"):

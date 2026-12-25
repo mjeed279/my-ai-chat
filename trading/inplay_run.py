@@ -40,6 +40,7 @@ import numpy as np
 
 from . import inplay as I
 from . import inplay_data as D
+from .data import fingerprint as digest
 from . import scanner_data as SD
 from .alpaca_data import next_token
 from .flow import Client, market_busy
@@ -71,11 +72,6 @@ WORKERS = 8
 
 
 # ---------------------------------------------------------------- the lock
-
-def digest(path: str) -> str:
-    with open(path, "rb") as f:
-        return hashlib.sha256(f.read()).hexdigest()
-
 
 def machine() -> dict[str, str]:
     """What the numbers may depend on below Python: the system, its C library and mathematics, the kind of

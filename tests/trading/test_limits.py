@@ -558,7 +558,7 @@ class Decisions(unittest.TestCase):
         """219: after 90 days there is nothing else."""
         from tests.trading import test_session as T
         from trading import session as S
-        with mock.patch.dict("os.environ", {"ALPACA_PAPER_SECRET": "s"}):
+        with mock.patch.dict("os.environ", {"ALPACA_PAPER_SECRET": "s", "MYAI_LOG_KEY": "a-key-for-tests-only-0123456789abcdef"}):
             file = json.loads(json.dumps(S.record(S.judge(T.DAY, (T.OPEN, T.CLOSE), T.day()), T.day())))
         self.assertTrue(file["verdict"]["eligible"])
         self.assertEqual(S.contradictions(file), [])

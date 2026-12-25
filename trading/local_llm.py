@@ -28,6 +28,8 @@ import time
 import unicodedata
 import urllib.request
 
+from .run_journal import once
+
 URL = "http://127.0.0.1:11434"
 FIXTURE = os.path.join(os.path.dirname(__file__), "fixtures", "headlines.json")
 DIRECTIONS = ("positive", "negative", "neutral")
@@ -62,12 +64,6 @@ def schema(labels: list[str]) -> dict:
     """What the server allows the model to write (Ollama structured outputs)."""
     return {"type": "object", "properties": {"event": {"type": "string", "enum": list(labels)}, "direction": {"type": "string", "enum": list(DIRECTIONS)}},
             "required": ["event", "direction"], "additionalProperties": False}
-
-
-def once(pairs: list[tuple]) -> dict:
-    if len({k for k, _ in pairs}) != len(pairs):
-        raise ValueError("a key twice")
-    return dict(pairs)
 
 
 def parse(text, labels: list[str]) -> tuple[str | None, str | None]:

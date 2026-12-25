@@ -247,7 +247,7 @@ class Collect(unittest.TestCase):
             return []
         with mock.patch.object(S, "waiting", lambda *a: days), mock.patch.object(S, "kept", lambda *a: {}), mock.patch.object(S, "hours", lambda b, d: (OPEN - timedelta(days=9), CLOSE - timedelta(days=9))), \
                 mock.patch.object(S, "collect", collect), mock.patch.object(S, "keep", lambda r, t, d, x: (kept.append(d), "kept")[1]), mock.patch("builtins.print"), \
-                mock.patch.dict("os.environ", {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "ALPACA_PAPER_KEY_ID": "PK-test", "ALPACA_PAPER_SECRET": "s"}):
+                mock.patch.dict("os.environ", {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "ALPACA_PAPER_KEY_ID": "PK-test", "ALPACA_PAPER_SECRET": "s", "MYAI_LOG_KEY": "a-key-for-tests-only-0123456789abcdef"}):
             self.assertEqual(S.main(["--keep"]), 1)
         self.assertEqual(kept, ["2026-12-28"])
 
@@ -319,7 +319,7 @@ class Late(unittest.TestCase):
                 mock.patch.object(S, "waiting", lambda b, n, old: [d for d in days if d not in old]), mock.patch("urllib.request.urlopen", urlopen), contextlib.redirect_stdout(out), \
                 mock.patch.object(S, "replayed", lambda *a: ([], 0)), \
                 mock.patch.object(S, "hours", lambda b, d: (OPEN + timedelta(days=int(d[-2:]) - 28), CLOSE + timedelta(days=int(d[-2:]) - 28))), \
-                mock.patch.dict("os.environ", {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "ALPACA_PAPER_KEY_ID": "PK-test", "ALPACA_PAPER_SECRET": "s"}):
+                mock.patch.dict("os.environ", {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "ALPACA_PAPER_KEY_ID": "PK-test", "ALPACA_PAPER_SECRET": "s", "MYAI_LOG_KEY": "a-key-for-tests-only-0123456789abcdef"}):
             return S.main(["--keep"]), out.getvalue()
 
     def counts(self, branch):
@@ -365,7 +365,7 @@ class Late(unittest.TestCase):
         self.assertEqual(self.counts(branch), [second])
 
     def sealed(self, raw):
-        with mock.patch.dict("os.environ", {"ALPACA_PAPER_SECRET": "s"}):
+        with mock.patch.dict("os.environ", {"ALPACA_PAPER_SECRET": "s", "MYAI_LOG_KEY": "a-key-for-tests-only-0123456789abcdef"}):
             return public.seal({"orders": raw})
 
     def test_a_record_of_the_broker_that_changed_takes_a_matched_day_out(self):
@@ -377,7 +377,7 @@ class Late(unittest.TestCase):
             sent = []
             with mock.patch.object(M, "datetime", mock.Mock(now=lambda tz: now)), mock.patch.object(S, "kept", lambda r, t, f, *a: dict(branch.get(f, {}))), mock.patch.object(M, "one_day", lambda *a: ({**base, **r}, {"orders": raw})), \
                     mock.patch.object(S, "keep", lambda r, t, d, x, f="sessions": (sent.append(f), branch.setdefault(f, {}).setdefault(d, x), "kept")[2]), contextlib.redirect_stdout(io.StringIO()) as out, \
-                    mock.patch.dict("os.environ", {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "ALPACA_PAPER_KEY_ID": "PK-test", "ALPACA_PAPER_SECRET": "s"}):
+                    mock.patch.dict("os.environ", {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "ALPACA_PAPER_KEY_ID": "PK-test", "ALPACA_PAPER_SECRET": "s", "MYAI_LOG_KEY": "a-key-for-tests-only-0123456789abcdef"}):
                 code = M.main(["--keep"])
             text = out.getvalue()
             return code, sent, json.loads(text[text.rindex('{\n "counted"'):])["counted"]

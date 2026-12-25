@@ -13,7 +13,7 @@ from tests.trading import test_matching as TM
 from tests.trading.test_paper import make, utc
 from trading import fills, matching as M, public, session as S
 
-ENV = {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "GITHUB_ACTIONS": "true", "ALPACA_PAPER_KEY_ID": "PK-test", "ALPACA_PAPER_SECRET": "s"}
+ENV = {"GITHUB_REPOSITORY": "o/r", "GITHUB_TOKEN": "t", "GITHUB_ACTIONS": "true", "ALPACA_PAPER_KEY_ID": "PK-test", "ALPACA_PAPER_SECRET": "s", "MYAI_LOG_KEY": "a-key-for-tests-only-0123456789abcdef"}
 SPAN = (datetime(2026, 12, 22, 14, 30, tzinfo=timezone.utc), datetime(2026, 12, 22, 21, tzinfo=timezone.utc))
 
 

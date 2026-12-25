@@ -105,11 +105,15 @@ def told_later(day: str, runs: list[dict]) -> dict[str, list[str]]:
 def changed(old: dict, runs: list[dict]) -> bool:
     """Are these other runs, or other logs, than the kept verdict was made from?"""
     key = lambda rows: sorted(json.dumps([r.get(k) for k in ("workflow", "id", "title", "conclusion")]) for r in rows)  # noqa: E731
-    return old.get("logs_hmac") != seal(runs) or key((old.get("verdict") or {}).get("runs") or []) != key(runs)
+    return not public.fits(old.get("logs_hmac"), _logs(runs)) or key((old.get("verdict") or {}).get("runs") or []) != key(runs)
 
 
 def seal(runs: list[dict]) -> dict:
-    return public.seal({"logs": [r["events"] for r in runs]})
+    return public.seal(_logs(runs))
+
+
+def _logs(runs: list[dict]) -> dict:
+    return {"logs": [r["events"] for r in runs]}
 
 
 def record(v: dict, runs: list[dict]) -> dict:

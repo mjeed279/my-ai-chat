@@ -382,7 +382,7 @@ def main(argv=None) -> int:
             data = public.check("matching", {"result": public.result(r, raw)})
             folder = "late-matching" if day in again else "matching"
             if day in again:                         # the logs may be gone by now: only other records of the broker are news
-                if r["matched"] or raw is None or data["result"]["raw_hmac"] == results[day].get("raw_hmac"):
+                if r["matched"] or raw is None or public.fits(results[day].get("raw_hmac"), raw):
                     continue
                 late_matching[day] = data
                 print(f"{day}: it matched, and the broker's records of today do not")

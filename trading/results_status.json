@@ -1,5 +1,5 @@
 {
- "rule": "Which stored studies were computed before which repair of the code. Nothing here changes a study: trials.json, prereg/ and returns/ stay as they were judged. What was computed again is an entry of its own (the last ten). A repair is listed with a study only when that study's own run went through the repaired code. ``effect``: what is known about the size, never a guess. A study may be cited again as current when its line lists no repair, or after a new run under a new trial entry.",
+ "rule": "Which stored studies were computed before which repair of the code. Nothing here changes a study: trials.json, prereg/ and returns/ stay as they were judged. What was computed again is an entry of its own (the last eleven). A repair is listed with a study only when that study's own run went through the repaired code. ``effect``: what is known about the size, never a guess. A study may be cited again as current when its line lists no repair, or after a new run under a new trial entry.",
  "repairs": {
   "half-days": {"commit": "f2d0ceb", "date": "2026-12-24", "what": "Prints after a 13:00 close (about 3 sessions a year) were read as part of the session, up to 16:00; since then trading/hours.py drops them."},
   "fixed-cost-verdict": {"commit": "f2d0ceb", "date": "2026-12-24", "what": "A result at fixed or zero costs could be named a candidate for paper trading; since then only calibrated costs can."},
@@ -48,6 +48,7 @@
   {"study": "trials.json: ml_catboost walk-forward with the final simulators", "run": "51824389085", "date": "2026-12-25", "before": [], "effect": "computed with every repair up to 2026-12-25"},
   {"study": "trials.json: regime-based dynamic strategy selection with the final simulators", "run": "51824389085", "date": "2026-12-25", "before": [], "effect": "computed with every repair up to 2026-12-25"},
   {"study": "trials.json: MLForecast and tsfresh vs simple statistical models with the final simulators", "run": "51824389085", "date": "2026-12-25", "before": [], "effect": "computed with every repair up to 2026-12-25"},
-  {"study": "trials.json: order-flow models on the SIP tape with the final simulators", "run": "51826499911", "date": "2026-12-25", "before": [], "effect": "computed with every repair up to 2026-12-25"}
+  {"study": "trials.json: order-flow models on the SIP tape with the final simulators", "run": "51826499911", "date": "2026-12-25", "before": [], "effect": "computed with every repair up to 2026-12-25"},
+  {"study": "trials.json: order-flow models on the SIP tape with the final simulators, 118 sessions", "run": "51829359471", "date": "2026-12-25", "before": [], "effect": "computed with every repair up to 2026-12-25"}
  ]
 }

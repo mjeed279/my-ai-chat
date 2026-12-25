@@ -120,6 +120,11 @@
       "trial": "order flow, 61 sessions, final simulators",
       "raw_trials": 72,
       "why": "can be regenerated: trading/flow.py; the summaries are in coordination/results/recalc-20261225-*"
+    },
+    {
+      "trial": "order flow, 118 sessions, final simulators",
+      "raw_trials": 72,
+      "why": "can be regenerated: trading/flow.py; the summaries are in coordination/results/recalc-20261225-*"
     }
   ]
 }

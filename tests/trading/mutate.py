@@ -38,9 +38,16 @@ BASELINE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mutants.jso
 T = "tests.trading."
 # file -> (functions looked at, or None for all; tests that must notice, the quick ones first)
 TARGETS = {
-    "trading/risk.py": (None, ["test_risk", "test_risk_edges", "test_live_guard.Risk", "test_live_guard.Filter"]),
-    "trading/live_guard.py": (None, ["test_live_guard.Risk", "test_live_guard.Filter", "test_mutants.Filter", "test_risk", "test_risk_edges"]),
+    "trading/risk.py": (None, ["test_risk", "test_risk_edges", "test_mutants.Limits", "test_repairs.Risk", "test_live_guard.Risk", "test_live_guard.Filter"]),
+    "trading/live_guard.py": (None, ["test_live_guard.Risk", "test_live_guard.Filter", "test_mutants.Filter", "test_repairs.Risk", "test_risk", "test_risk_edges"]),
+    "trading/exposure.py": (None, ["test_repairs.Exposure", "test_repairs.Answers", "test_bracket_exit.Exposure", "test_mutants.Exposure", "test_matching.Edges", "test_matching.Matching", "test_bundle.RealRecords", "test_stop_exit.Records",
+                                   "test_matching.Independent"]),
     "trading/matching.py": (["ts", "num", "way", "recount", "match", "counted"], ["test_matching.Matching", "test_matching.Counted", "test_matching.Edges", "test_matching.Independent"]),
+    "trading/closer.py": (["runner_at_work", "Closer.reason", "coverage"], ["test_mutants.Closer", "test_closer.Judgement", "test_closer.Coverage", "test_closer.SetUp", "test_session.Verdict", "test_closer.OnlyOurs"]),
+    # what decides about protection; the long sessions around it have their own tests (storm.py)
+    "trading/paper.py": (["_num", "flag", "way", "AlpacaPaper.slow", "AlpacaPaper.cancel", "Runner._wait", "build_book", "own_fills", "Runner.owns", "Runner.covered", "Runner.cancel_and_settle", "Runner.wrong_price", "Runner.not_ours_to_protect",
+                          "Runner.ensure_protection", "Runner.cover_part", "Runner._flatten"],
+                         ["test_mutants.PaperHelpers", "test_mutants.Protect", "test_repairs.Answers", "test_repairs.Protection", "test_bundle.Ownership", "test_paper.Races"]),
 }
 CMP = {ast.Lt: ast.LtE, ast.LtE: ast.Lt, ast.Gt: ast.GtE, ast.GtE: ast.Gt, ast.Eq: ast.NotEq, ast.NotEq: ast.Eq,
        ast.In: ast.NotIn, ast.NotIn: ast.In, ast.Is: ast.IsNot, ast.IsNot: ast.Is}
@@ -150,7 +157,7 @@ class Result(unittest.TestResult):
         running = isinstance(test, unittest.TestCase) and not isinstance(test, unittest.loader._FailedTest) and not issubclass(kind, (ImportError, SyntaxError))
         self.say("crashed" if inside and running else "broken", name)
         self.bad += 1
-        if self.bad >= 5:
+        if self.bad >= 40:
             self.stop()
 
     def addFailure(self, test, err):

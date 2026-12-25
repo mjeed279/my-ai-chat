@@ -162,6 +162,14 @@ class Volume(unittest.TestCase):
         self.assertAlmostEqual(res.equity_curve[-1][1], 100_000 + t.net_pnl)
         self.assertEqual((res.partial_fills, res.forced_exits), (2, 0))
 
+    def test_the_rest_of_a_gap_leaves_at_the_next_open_though_the_price_has_come_back(self):
+        """Real IEX bars of 2024-2026 ended the engine here: the stop was no longer hit, so there was no price for the rest."""
+        for side, stop, low in ((1, 99, 98), (-1, 101, 102)):
+            rows = [(100,) * 4, (100,) * 4, (low,) * 4, (100,) * 4, (100,) * 4]
+            res = self.go([5000, 5000, 200, 5000, 5000], {0: Signal("T", side, stop=stop)}, rows)
+            self.assertEqual([(abs(t.qty), t.exit_reason, t.exit_ts.minute) for t in res.trades], [(1000, "stop_gap", 43)])
+            self.assertAlmostEqual(res.trades[0].exit_price, (200 * low + 800 * 100) / 1000)
+
     def test_the_rest_of_a_target_keeps_resting(self):
         rows = [(100,) * 4, (100,) * 4, (100, 103, 100, 101), (101,) * 4, (101, 103, 101, 102), (102,) * 4]
         res = self.go([5000, 5000, 400, 5000, 5000, 5000], {0: Signal("T", 1, stop=99, target=102)}, rows)

@@ -153,8 +153,7 @@ class Backtester:
                         self._join(self._pos[sym])
             for sym, (bar, why) in leaving.items():     # everybody who leaves now is known: each pays for the crowd
                 p = self._pos[sym]
-                price = self._fill(-p.side, bar.open, sym, p.qty) if not why.endswith("_gap") else self._exit_hit(p, bar, self._prev.get(sym))[0]
-                self._exit(sym, price, ts, why, res)
+                self._exit(sym, self._fill(-p.side, bar.open, sym, p.qty), ts, why, res)      # a gap fills at the open too, and so does its rest a minute later
             if pending:
                 risk.update(self._equity())             # a loss just taken counts before the next entry
             for bar in group:

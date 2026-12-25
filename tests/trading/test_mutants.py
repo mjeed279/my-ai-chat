@@ -526,8 +526,11 @@ class Protect(unittest.TestCase):
         leg = {"id": "l", "client_order_id": "leg", "type": "stop", "status": "canceled"}
         entry = {"id": "e", "client_order_id": "t-e-k", "type": "market", "status": "filled", "legs": [leg]}
         for o, gone, why in (([stop], (), "stop_cancelled_elsewhere"), ([entry], (), "stop_cancelled_elsewhere"), ([{**stop, "status": "pending_cancel"}], (), "stop_cancelled_elsewhere"), ([stop], ("s",), None), ([entry], ("l",), None),
-                             ([entry], ("e",), None), ([{**entry, "status": "canceled"}], (), None), ([{**stop, "status": "expired"}], (), None), ([{**stop, "client_order_id": "t-s-old-0"}], (), None), ([{**stop, "type": "market"}], (), None)):
+                             ([entry], ("e",), "stop_cancelled_elsewhere"), ([{**entry, "status": "canceled"}], (), None), ([{**stop, "status": "expired"}], (), None), ([{**stop, "client_order_id": "t-s-old-0"}], (), None), ([{**stop, "type": "market"}], (), None)):
             self.assertEqual(ask(o, cancelled=set(gone))[0], why, (o, gone))
+        ago = lambda n, **k: {**stop, **k, "canceled_at": (t0 - timedelta(seconds=n)).astimezone(timezone.utc).isoformat().replace("+00:00", "Z")}  # noqa: E731
+        self.assertEqual([ask([ago(n)])[0] for n in (-6, -1, 0, paper.SETTLE_S - .1, paper.SETTLE_S, 60)], ["stop_cancelled_elsewhere"] + ["unknown"] * 3 + ["stop_cancelled_elsewhere"] * 2)
+        self.assertEqual(ask([{**ago(0), "status": "pending_cancel", "canceled_at": None, "updated_at": ago(1)["canceled_at"]}])[0], "unknown")
         self.assertIsNone(ask([stop], open_=False)[0])
         s = lambda x: timedelta(seconds=x)  # noqa: E731
         bare = lambda n, **k: {"status": "ok", "positions": [{"bare_now_s": 99}, {"bare_now_s": n, "still_open": True, **k}, {"bare_now_s": 0, "still_open": True}]}  # noqa: E731

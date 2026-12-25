@@ -67,8 +67,9 @@ def on_sale(b, own=lambda o: int(o.get("filled_qty") or 0)) -> int:
     """By how many shares our working stops and exits together exceed the position: were they all to fill, it would turn."""
     q = sum((1 if o["side"] == "buy" else -1) * own(o) for o in b._all())
     asleep = {x["id"] for o in b.orders_ if o["status"] != "filled" for x in o.get("legs") or []}
+    mine = {x["id"] for o in b.orders_ if str(o["client_order_id"]).startswith("t-") for x in (o, *(o.get("legs") or []))}
     out = sum(int(float(o["qty"])) - int(o.get("filled_qty") or 0) for o in b._all() if o["status"] in ("new", "accepted", "partially_filled", "pending_new") and o["id"] not in asleep
-              and o["type"] in ("stop", "market") and str(o["client_order_id"]).startswith("t-") and o["client_order_id"].split("-")[1:2] != ["e"] and (o["side"] == "sell") == (q >= 0))
+              and o["type"] in ("stop", "market") and o["id"] in mine and o["client_order_id"].split("-")[1:2] != ["e"] and (o["side"] == "sell") == (q >= 0))
     return int(out - abs(q))
 
 

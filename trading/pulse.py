@@ -66,6 +66,7 @@ class Pulse:
         """Whether the process can do its work (the closer: can it read the broker?). A change is sent at once."""
         if sees != self.sees:
             self.sees = sees
+            self.touch()
             self._now.set()
 
     def touch(self) -> None:

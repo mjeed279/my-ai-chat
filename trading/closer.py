@@ -117,6 +117,7 @@ class Closer:
         self.fine_at: datetime | None = None         # the last look that showed nothing held, or all of it covered
         self.acted = False
         self.unknown = False
+        self.ended: dict = {}                        # leftovers whose end was asked for, and when
 
     def reason(self, b, close: datetime) -> str | None:
         """Why our position must be closed now, or None."""
@@ -172,14 +173,21 @@ class Closer:
             out += sum(float(x["qty"]) - float(x.get("filled_qty") or 0) for x in stops if x.get("type") == "stop" and x.get("status") in STOPPING and (x.get("side") == "buy") == (qty < 0))
         return "covered" if abs(out - abs(qty)) < EPS and abs(qty - last.qty) < EPS else "look"
 
-    def tidy(self, b) -> None:
+    def tidy(self, b) -> bool:
         """Nothing is held, and a stop or an exit of ours still works: with the runner dead nobody else ends it, and when
-        it sells, the position turns. An entry that is on its way is left alone, with its sleeping stop."""
+        it sells, the position turns. An entry that is on its way is left alone, with its sleeping stop. True when it acted."""
         if b.qty or b.working_entries(self.r.prefix):
-            return
+            return False
+        did = False
         for o in b.open_ours:
-            if self.r.cancel(o["id"]):
+            last = self.ended.get(o["id"])
+            if last is not None and self.r.now() - last < timedelta(seconds=5):
+                continue                             # asked already: the broker takes its time
+            self.ended[o["id"]] = self.r.now()
+            did = True
+            if self.r.cancel(o["id"]) and last is None:
                 self.r.log("closer_cancelled_leftover", order=o.get("client_order_id"))
+        return did
 
     def help(self, b) -> None:
         """A bare position, for ``GRACE``: the stop that is missing, or the exit that was begun."""
@@ -208,9 +216,9 @@ class Closer:
     def pace(self) -> float:
         """How soon to look again at a bare position: at once in the seconds that count, then slower. Runner and closer
         together may ask 200 times a minute, and a broker that has said "too many" gets a pause."""
-        if self.r.broker.told_off is not None and self.r.mono() - self.r.broker.told_off < 20:
-            return 5.0
-        return BARE_S if self.r.now() - self.bare_since < 3 * GRACE + timedelta(seconds=9) else LOOK_S
+        if self.r.now() - self.bare_since < 3 * GRACE + timedelta(seconds=9):
+            return BARE_S                            # whatever the broker says of the number of requests: these are the ones that matter
+        return 5.0 if self.r.broker.told_off is not None and self.r.mono() - self.r.broker.told_off < 20 else LOOK_S
 
     def cause(self) -> str:
         """Whose fault: told apart, because one is ours and the other is not."""
@@ -274,7 +282,7 @@ class Closer:
                 ok, blind = False, True
                 r.log("closer_blind", since=seen.strftime("%Y-%m-%dT%H:%M:%SZ"), cause="broker", note="the broker's history cannot be read")
             if b is not None and not b.qty and b.open_ours:
-                r.guarded(self.tidy, b)
+                ok = not r.guarded(self.tidy, b) and ok
             why = self.reason(b, close) if b is not None else None
             if why == "bare" and not b.pending_exit and r.now() - self.bare_since < WAITS:       # later it is closed, or refused aloud
                 sent = len(r.confirmed)

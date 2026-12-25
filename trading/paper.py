@@ -160,6 +160,7 @@ SLOW_S, HUNG_S = 0.3, 1.5                 # a broker slower than this in the med
 RESTORE_S = 20.0                          # a position bare for longer is closed, not protected again: the closer acts from 45 s on, and
 #                                           a stop placed while somebody else sells would turn the position round
 DOUBT = 0.03                              # the broker's price of the position this far from a fresh bar: one of them is wrong
+SETTLE_S = 2.0                            # a stop cancelled by the other process so lately may be on its way to being replaced
 PULSE_S = 480.0                           # a heartbeat comes every three minutes; two may be lost
 CLOSER_PULSE_S = 150.0                    # the closer's comes every minute; no entry once two are missing
 LATE_BARS = timedelta(minutes=10)          # so far back the feed is asked again every minute for corrections
@@ -1163,6 +1164,9 @@ class Runner:
         if not b.qty:
             self.safe_at = self.now()
             return True
+        if b.entry_side and b.qty * b.entry_side < 0:
+            self.exposed = self.failed = True        # turned: to be closed, never protected
+            return False
         need = abs(b.qty)
         side = -1 if b.qty > 0 else 1
         stops = [o for o in b.stops() if _side(o) == side]
@@ -1284,7 +1288,10 @@ class Runner:
                     mine = str(o.get("client_order_id", "")) == f"{self.prefix}-e-{b.key}" or str(x.get("client_order_id", "")).startswith(f"{self.prefix}-s-{b.key}-")
                     if x is not o and o.get("status") != "filled":
                         continue                     # the sleeping stop of an entry that ended in part: ended with it, not by a seller
-                    if mine and x.get("type") == "stop" and x.get("status") in ("canceled", "pending_cancel") and not {x["id"], o["id"]} & self.cancelled:      # (a parent that we cancelled takes its stop along)
+                    if mine and x.get("type") == "stop" and x.get("status") in ("canceled", "pending_cancel") and x["id"] not in self.cancelled:
+                        at = x.get("canceled_at") or (x.get("updated_at") if x.get("status") == "pending_cancel" else None)
+                        if at and -5 < (self.now() - datetime.fromisoformat(at.replace("Z", "+00:00"))).total_seconds() < SETTLE_S:
+                            return "unknown"         # the other process may be putting a better one in its place this moment
                         why = "stop_cancelled_elsewhere"
         if why is None:
             if covered:
@@ -1901,19 +1908,25 @@ class Runner:
     def corrected(self, new: list[Bar], cut: datetime) -> bool:
         """The feed changed a minute that we had already used (a late trade), or sent one that was missing. The state of
         the strategy is computed again from all the bars. What was decided then was decided with what was known then:
-        nothing is sent for it now, and the next check sees the right day."""
+        nothing is sent for it now, and the next check sees the right day. What the strategy has not seen yet (a minute that
+        was held or refused) is not replayed: it is judged live, or its signal would be used up unseen."""
         late = [b for b in new if self.last_ts is not None and b.ts <= self.last_ts and b != self.came.get(b.ts)]
         if not late:
             return False
         self.log("bar_corrected", count=len(late), bars=[str(b.ts) for b in late[:5]], new=sum(b.ts not in self.came for b in late))
-        self.came |= {b.ts: b for b in late}
+        came, used = {**self.came, **{b.ts: b for b in late}}, self.hist[-1].ts if self.hist else self.last_ts
         flt, strategy, done = BarFilter(), self.new_strategy(), []
-        for b in sorted(self.came.values(), key=lambda b: b.ts):
+        for b in sorted((b for b in came.values() if b.ts <= used), key=lambda b: b.ts):
             good = flt.take(b, cut)
             done += good
             for x in good:
                 strategy.on_bar(x, None)
-        self.filter, self.strategy, self.hist, self._replay = flt, strategy, done, None
+        if not done or done[-1].ts != used:
+            self.came = came                     # as corrected, the last minute used is impossible: its check would come twice
+            self.log("bar_correction_refused", last_used=str(used))
+            return False
+        self.came = {t: b for t, b in came.items() if t <= used}
+        self.filter, self.strategy, self.hist, self._replay, self.last_ts = flt, strategy, done, None, used
         return True
 
     def persist(self, fn, what: str, until: datetime, protect: bool = True):
@@ -2053,11 +2066,12 @@ class Runner:
                     new = []
                     self.log("data_error", error=str(e)[:200])
                 cut = self._local(now)
+                if any((self.last_ts is None or x.ts > self.last_ts) and x.ts + timedelta(minutes=1) <= cut for x in new):
+                    self.guarded(self.corrected, new, cut)         # before the new bar is judged; when it fails, the old state stays
                 fresh = [x for x in sorted(new, key=lambda x: x.ts)
                          if (self.last_ts is None or x.ts > self.last_ts) and x.ts + timedelta(minutes=1) <= cut]
                 if fresh:
                     got_any = True
-                    self.corrected(new, cut)               # before the new bar is judged
                     good, seen, cuts = [], len(self.filter.dropped), len(self.filter.cut)
                     for x in fresh:
                         self.came[x.ts] = x
@@ -2102,7 +2116,8 @@ def at_work(repo: str, token: str, workflow: str, sure: bool, http=_http, now=No
             raise RuntimeError(f"heartbeat of {workflow} -> {status}")
         words = [(*x["description"].split(" ", 1), x.get("created_at")) for x in rows if x.get("context") == f"pulse/{workflow.removesuffix('.yml')}/{r['id']}" and x["description"].count(" ") == 1]
         # Both the job's own clock and GitHub's (when it received the word): a clock that is ahead keeps nobody alive.
-        beats = sorted((min(datetime.fromisoformat(t.replace("Z", "+00:00")) for t in (own, got or own)), w) for w, own, got in words)
+        words = words[::-1]                  # GitHub lists the newest first; of two in one second the later one counts
+        beats = sorted(((min(datetime.fromisoformat(t.replace("Z", "+00:00")) for t in (own, got or own)), w) for w, own, got in words), key=lambda x: x[0])
         if beats:                          # an old one may mean only that the heartbeat could not be written: no proof of absence for longer
             if beats[-1][1] == "alive" and (now - beats[-1][0]).total_seconds() < (CLOSER_PULSE_S if sure else 3 * PULSE_S):
                 return True

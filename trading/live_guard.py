@@ -116,6 +116,7 @@ class BarFilter:
             held, self.held = self.held, None
             moved, still = held.close / self.last.close - 1, b.close / self.last.close - 1
             if abs(b.close / held.close - 1) <= self.confirm or (moved * still > 0 and abs(still) > self.limit(held)):
+                held = self.trim(held)
                 self.last, self.jumped = self.trim(b), b.ts
                 return [held, self.last]
             self.dropped.append((held.ts, "unconfirmed_extreme"))

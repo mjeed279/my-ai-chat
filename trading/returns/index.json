@@ -89,37 +89,37 @@
     {
       "trial": "noise_momentum, final simulators, SIP",
       "raw_trials": 6,
-      "why": "can be regenerated: trading/strategies/evaluate.py; the summaries are in coordination/results/recalc-20261225/"
+      "why": "can be regenerated: trading/strategies/evaluate.py; the summaries are in coordination/results/recalc-20261225-*"
     },
     {
       "trial": "orb, final simulators, SIP",
       "raw_trials": 36,
-      "why": "can be regenerated: trading/research.py; the summaries are in coordination/results/recalc-20261225/"
+      "why": "can be regenerated: trading/research.py; the summaries are in coordination/results/recalc-20261225-*"
     },
     {
       "trial": "orb, final simulators, IEX",
       "raw_trials": 36,
-      "why": "can be regenerated: trading/research.py; the summaries are in coordination/results/recalc-20261225/"
+      "why": "can be regenerated: trading/research.py; the summaries are in coordination/results/recalc-20261225-*"
     },
     {
       "trial": "ml_catboost, final simulators",
       "raw_trials": 24,
-      "why": "can be regenerated: trading/ml.py; the summaries are in coordination/results/recalc-20261225/"
+      "why": "can be regenerated: trading/ml.py; the summaries are in coordination/results/recalc-20261225-*"
     },
     {
       "trial": "regime selection, final simulators",
       "raw_trials": 42,
-      "why": "can be regenerated: trading/regime.py; the summaries are in coordination/results/recalc-20261225/"
+      "why": "can be regenerated: trading/regime.py; the summaries are in coordination/results/recalc-20261225-*"
     },
     {
       "trial": "MLForecast and tsfresh, final simulators",
       "raw_trials": 48,
-      "why": "can be regenerated: trading/forecast.py; the summaries are in coordination/results/recalc-20261225/"
+      "why": "can be regenerated: trading/forecast.py; the summaries are in coordination/results/recalc-20261225-*"
     },
     {
       "trial": "order flow, 61 sessions, final simulators",
       "raw_trials": 72,
-      "why": "can be regenerated: trading/flow.py; the summaries are in coordination/results/recalc-20261225/"
+      "why": "can be regenerated: trading/flow.py; the summaries are in coordination/results/recalc-20261225-*"
     }
   ]
 }

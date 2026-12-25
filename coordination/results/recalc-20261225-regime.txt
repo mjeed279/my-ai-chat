@@ -1,0 +1,34 @@
+h = 15 min, test 2024-07..2026-12; regime share {'calm-range': 0.25, 'calm-trend': 0.239, 'wild-trend': 0.211, 'wild-range': 0.201, 'unknown': 0.099}
+config        trades  net bps   gross    hit     PF    DSR  verdict
+momentum       29670    -2.32  -0.024 0.4284  0.675      0  no_edge_after_costs
+reversal       29603   -2.395  -0.075 0.4173  0.667      0  no_edge_after_costs
+vwap_revert    26498   -2.595  -0.288 0.4039  0.644      0  no_edge_after_costs
+vwap_trend     26498   -1.936   0.288 0.4408  0.719      0  no_edge_after_costs
+orb            19616   -1.945   0.296 0.4372  0.716      0  no_edge_after_costs
+select_t1          0                                     0  insufficient_evidence
+select_any        89   -7.764  -4.957 0.4157  0.427    0.0  insufficient_evidence
+net bps per decision by regime (test months):
+  momentum     calm-range -1.97  calm-trend -1.85  unknown -2.38  wild-range -2.70  wild-trend -2.44
+  reversal     calm-range -1.89  calm-trend -2.01  unknown -3.32  wild-range -2.43  wild-trend -2.29
+  vwap_revert  calm-range -2.14  calm-trend -2.19  unknown -3.37  wild-range -2.63  wild-trend -3.07
+  vwap_trend   calm-range -1.72  calm-trend -1.71  unknown -1.81  wild-range -2.22  wild-trend -1.96
+  orb          calm-range -1.74  calm-trend -1.62  unknown -1.63  wild-range -2.10  wild-trend -2.04
+families picked (month x regime): {'orb': 55, 'vwap_trend': 45, 'reversal': 24, 'vwap_revert': 18, 'momentum': 8}
+
+h = 30 min, test 2024-07..2026-12; regime share {'calm-range': 0.25, 'calm-trend': 0.239, 'wild-trend': 0.211, 'wild-range': 0.201, 'unknown': 0.099}
+config        trades  net bps   gross    hit     PF    DSR  verdict
+momentum       16779   -2.329  -0.015  0.453  0.758    0.0  no_edge_after_costs
+reversal       16779   -2.317   0.025 0.4404   0.76      0  no_edge_after_costs
+vwap_revert    15985   -2.677  -0.364  0.426  0.725      0  no_edge_after_costs
+vwap_trend     15985   -1.868   0.364 0.4698  0.798      0  no_edge_after_costs
+orb            12073   -1.624   0.621 0.4699  0.821    0.0  no_edge_after_costs
+select_t1          0                                     0  insufficient_evidence
+select_any      1503   -3.755  -1.175 0.4717  0.704    0.0  no_edge_after_costs
+net bps per decision by regime (test months):
+  momentum     calm-range -2.05  calm-trend -1.94  unknown -2.01  wild-range -2.61  wild-trend -2.19
+  reversal     calm-range -1.84  calm-trend -1.96  unknown -3.60  wild-range -2.32  wild-trend -2.39
+  vwap_revert  calm-range -2.18  calm-trend -2.25  unknown -3.85  wild-range -3.26  wild-trend -3.33
+  vwap_trend   calm-range -1.69  calm-trend -1.65  unknown -1.26  wild-range -1.56  wild-trend -1.68
+  orb          calm-range -1.72  calm-trend -1.40  unknown -0.87  wild-range -1.40  wild-trend -1.86
+families picked (month x regime): {'orb': 65, 'vwap_trend': 35, 'vwap_revert': 21, 'momentum': 15, 'reversal': 14}
+

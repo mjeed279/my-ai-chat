@@ -41,13 +41,13 @@ plus ``fills``: one entry per trade {entry, exit: [[seconds after 09:30, shares,
 entry_from, exit_from: the moment each decision was made}, and ``variants`` {name: record} when
 the registration judges the same orders under more than one assumption: then every reading names its
 ``assumption`` and ``order_of`` (for each trade its place in the one list ``orders``: [[id, day, shares, limit,
-was there a long silence]]).
+was there a long silence]], the id being "<day> <symbol>").
 A price of zero exists only as
 the exit of a trade whose reason is ``worthless``. Later evidence:
 ``recomputed_by`` {agent, comment, numbers, variants: {name: numbers}}; the comment is the line
 ``RECOMPUTED <id> <statement>`` (``statement`` below);
 ``portfolio`` {members: [{weight, record}]} (the record itself is "self");
-``match`` {signals: [{id, strategy, side, time}], refused: {signal: reason}, orders: [{id, signal, role: entry|exit}],
+``match`` {signals: [{id, strategy, symbol, side, time}], refused: {signal: reason}, orders: [{id, signal, role: entry|exit}],
 executions: [{id, order, time, shares, price, mid, half_spread}]};
 ``paper`` {equity, equity_basis, daily: {day: return}, not_counted: [day], trades: [{id: signal, strategy, pnl}],
 protection: {trade: {start, end, no_stop_s}} (trading/exposure.py), risk_breaches: [...]};
@@ -89,6 +89,7 @@ LEAST_HALF = .0025                # dollars: half of the smallest tick a price o
 WIDEST_HALF = .01                 # of the price: a stated half spread excuses no more than this
 DEVELOPERS, REVIEWERS = ("claude", "chatgpt"), ("chatgpt",)
 BASES = ("compounding", "constant")
+SYMBOL = "[A-Z][A-Z0-9./-]{0,9}"
 WORTHLESS = "worthless"
 LATER = ("timing", "recomputed_by", "portfolio", "paper", "match", "paper_signed_by", "paper_fees_signed_by")       # may be added after the registered result
 CLAIMS = {"sessions": 0, "trades": 0, "mean_daily_bps": 4, "sharpe": 3, "total_return": 5, "max_drawdown": 5, "profit_factor": 3}     # decimals a headline is rounded to
@@ -104,8 +105,8 @@ DEPENDS = (*(f"trading/{x}.py" for x in ("__init__", "alpaca_data", "atomic", "b
 # ``equity``: of the record and of the paper account. ``paper_from``: the first paper session. It is set here
 # before the lock, so that the approval covers it, and must lie after the approval; until then there is no paper log to accept.
 # ``paper_to``: the last one, set together with it: an end chosen later is chosen by the result.
-# ``max_weight``: the most of the equity one position may cost. ``strategies``: the names its paper signals may carry (the id itself by default). ``tests``: how many the study adds to trials.json.
-PERIODS = {"qqq-2016-2023": {"first": "2016-02-02", "last": "2023-12-29", "excluded": ("2016-02-22",), "equity": 100_000.0, "equity_basis": "compounding", "lock": "qqq-2016-2023.lock.json", "max_weight": .25, "one_symbol": True, "tests": 1, "paper_from": None, "paper_to": None},
+# ``max_weight``: the most of the equity one position may cost. ``symbol``: the only one it trades; without it every order and signal names its own. ``strategies``: the names its paper signals may carry (the id itself by default). ``tests``: how many the study adds to trials.json.
+PERIODS = {"qqq-2016-2023": {"first": "2016-02-02", "last": "2023-12-29", "excluded": ("2016-02-22",), "equity": 100_000.0, "equity_basis": "compounding", "lock": "qqq-2016-2023.lock.json", "max_weight": .25, "symbol": "QQQ", "tests": 1, "paper_from": None, "paper_to": None},
            **{f"stocks-in-play:{v}": {"first": "2024-01-02", "last": "2026-12-21", "assumption": "halt", "variants": ("quiet",), "equity": 100_000.0, "equity_basis": "constant", "lock": "stocks-in-play.lock.json",
                                       "registration": "stocks-in-play", "max_weight": .05, "tests": 16, "paper_from": None, "paper_to": None} for v in "BC"}}
 BOOT = {"block": 10, "draws": 10_000, "seed": 20261222}
@@ -379,33 +380,36 @@ def trade_faults(rec: dict) -> list[str]:
     return bad
 
 
-def borrowed(values: dict, trades: list, equity: float, compounding: bool, most: float | None, one: bool = False) -> list[str]:
+def borrowed(values: dict, trades: list, equity: float, compounding: bool, most: float | None, names: list[str] | None) -> list[str]:
     """Days on which the positions held at one moment cost more than there was, and positions larger than
     the registered share of it. No leverage: a member of a book may not hide what the weights of the book
     are refused. ``trades``: rows of a record; a carried position still weighs on the next session.
-    ``one``: the study trades a single symbol, so several rows at one moment are one position."""
+    ``names``: the symbol of each row; several rows of one symbol at one moment are one position."""
     eq, moves, bad = equity_on(values, equity, compounding), {}, []
-    for t in trades:
+    if names is None or len(names) != len(trades) or not all(isinstance(x, str) and re.fullmatch(SYMBOL, x) for x in names):
+        return ["the symbol of a position is not known"]
+    for t, sym in zip(trades, names):
         a, b, size = t[0][:10], t[1][:10], t[3] * t[4]
         have = eq.get(a, 0.0)
         if most is None:
             bad.append("no registered largest position")
         elif size > most * have * 1.001:                        # the price moves between the size and the fill
             bad.append(f"{a}: a position of {size:.0f} dollars with {have:.0f}, at most {most:.0%}")
-        moves.setdefault(a, []).append((t[0], 1, size))
+        moves.setdefault(a, []).append((t[0], 1, sym, size))
         if b != a:
             size = min(size, t[3] * t[5])                       # what is left of it the next morning
-            moves.setdefault(b, []).append((b, 1, size))
-        moves.setdefault(b, []).append((t[1], 0, -size))
+            moves.setdefault(b, []).append((b, 1, sym, size))
+        moves.setdefault(b, []).append((t[1], 0, sym, -size))
     for d, rows in sorted(moves.items()):
-        held = 0.0
-        for *_, size in sorted(rows):
+        held, each = 0.0, Counter()
+        for *_, sym, size in sorted(rows):
             held += size
+            each[sym] += size
             if d in eq and held > eq[d] * (1 + 1e-6):
                 bad.append(f"{d}: {held:.0f} dollars held with {eq[d]:.0f}")
                 break
-            if one and most is not None and d in eq and held > most * eq[d] * 1.001:
-                bad.append(f"{d}: rows of one symbol for {held:.0f} dollars with {eq[d]:.0f}, at most {most:.0%}")
+            if most is not None and d in eq and each[sym] > most * eq[d] * 1.001:
+                bad.append(f"{d}: {each[sym]:.0f} dollars of {sym} with {eq[d]:.0f}, at most {most:.0%}")
                 break
     return bad
 
@@ -510,6 +514,18 @@ def paper_fees(rec: dict) -> tuple[dict | None, str]:
     return (table, "") if table.get("verified") is True else (None, "paper-fees.json is not verified")
 
 
+def symbols(rec: dict) -> list[str] | None:
+    """The symbol of each trade: the registered one, or that of its order, whose id is "<day> <symbol>"."""
+    one = PERIODS.get(rec["id"], {}).get("symbol")
+    if one is not None:
+        return [one] * len(rec["trades"])
+    orders, at = rec.get("orders"), rec.get("order_of")
+    try:
+        return [orders[i][0].split(" ")[1] for i in at]
+    except (TypeError, IndexError, AttributeError, KeyError):
+        return None
+
+
 def faults(rec: dict, equity: float, table: dict | None) -> tuple[list[float] | None, list[str], bool]:
     """``from_fills``, with every other contradiction inside the raw record."""
     extra, wrong, late = from_fills(rec, table)
@@ -520,7 +536,7 @@ def faults(rec: dict, equity: float, table: dict | None) -> tuple[list[float] | 
         wrong = [f"equity_basis {basis!r} is not the registered one", *wrong]
     if equity != PERIODS.get(rec["id"], {}).get("equity", equity):
         wrong = [f"an equity of {equity} is not the registered one", *wrong]
-    return extra, wrong + trade_faults(rec) + borrowed(rec["daily_returns"]["values"], rec["trades"], equity, basis != "constant", PERIODS.get(rec["id"], {}).get("max_weight"), PERIODS.get(rec["id"], {}).get("one_symbol", False)) + consistent(rec["daily_returns"]["values"], rec["trades"], equity, compounding=basis != "constant"), late
+    return extra, wrong + trade_faults(rec) + borrowed(rec["daily_returns"]["values"], rec["trades"], equity, basis != "constant", PERIODS.get(rec["id"], {}).get("max_weight"), symbols(rec)) + consistent(rec["daily_returns"]["values"], rec["trades"], equity, compounding=basis != "constant"), late
 
 
 def attached(rec: dict, name: str, key: str) -> tuple[float | None, list[str]]:
@@ -750,7 +766,7 @@ def readings(rec: dict, v: dict, name: str) -> dict:
     need, period, bad = "the same orders, each reading under its own assumption, different only where the tape was silent, and different somewhere", PERIODS[rec["id"]], []
     said = "computed; where the tape was silent: the runner's word"
     orders = rec.get("orders")
-    if not isinstance(orders, list) or not orders or any(not isinstance(o, (list, tuple)) or len(o) != 5 or not isinstance(o[0], str) or not is_real(o[2]) or not is_real(o[3]) or type(o[4]) is not bool for o in orders) \
+    if not isinstance(orders, list) or not orders or any(not isinstance(o, (list, tuple)) or len(o) != 5 or not isinstance(o[0], str) or not re.fullmatch(re.escape(str(o[1])) + " " + SYMBOL, o[0]) or not is_real(o[2]) or not is_real(o[3]) or type(o[4]) is not bool for o in orders) \
             or len({o[0] for o in orders}) != len(orders):
         return gate("no list of orders", False, need, said)
     if "orders" in v and v["orders"] != orders:
@@ -797,7 +813,7 @@ def judged(rec: dict, equity: float, n_trials: int, book: bool) -> tuple[dict, d
             continue
         if not isinstance(v, dict):
             raise Invalid(f"variant {name}: not a record")
-        v = {**v, "id": rec["id"], "portfolio": rec.get("portfolio")}
+        v = {"orders": rec.get("orders"), **v, "id": rec["id"], "portfolio": rec.get("portfolio")}
         said = by.get("variants")
         h = own_gates(v, equity, n_trials, tie, word, said.get(name) if isinstance(said, dict) else None)[0] | (book_gates(v, equity, n_trials) if book else {})
         h["readings"] = readings(rec, v, name)
@@ -862,10 +878,12 @@ def rebuilt(k: dict, table: dict | None) -> tuple[dict[str, dict], list[str], li
     for i, s in signals.items():
         if not isinstance(s.get("strategy"), str) or not s["strategy"] or type(s.get("side")) is not int or s["side"] not in (1, -1):
             raise Invalid(f"signal {i}: no strategy or no side")
+        if not isinstance(s.get("symbol"), str) or not re.fullmatch(SYMBOL, s["symbol"]):
+            raise Invalid(f"signal {i}: no symbol")
         s_at, why = moment(s.get("time"), f"signal {i}"), refused.get(i)
         if (i in refused) == bool(entries[i]) or i in refused and not (isinstance(why, str) and why.strip()):
             bad.append(f"signal {i}: {'refused and ordered' if entries[i] else 'neither ordered nor refused with a reason'}")
-        lots[i] = {"side": s["side"], "strategy": s["strategy"], "at": s_at, "entry": [], "exit": []}
+        lots[i] = {"side": s["side"], "strategy": s["strategy"], "symbol": s["symbol"], "at": s_at, "entry": [], "exit": []}
     bad += [f"refusal of {i}: no such signal" for i in refused if i not in signals]
     for i, x in done.items():
         o = orders.get(x.get("order"))
@@ -896,7 +914,7 @@ def rebuilt(k: dict, table: dict | None) -> tuple[dict[str, dict], list[str], li
             sold = b if q["side"] > 0 else a
             size = sum(x[1] for x in a)
             mean = lambda lots: sum(x[1] * x[2] for x in lots) / size  # noqa: E731, B023
-            held[i] = {"strategy": q["strategy"], "start": a[0][0], "end": b[-1][0], "day": b[-1][0].astimezone(NY).date().isoformat(), "row": [ny(a[0][0]).isoformat(), ny(b[-1][0]).isoformat(), q["side"], size, mean(a), mean(b)],
+            held[i] = {"strategy": q["strategy"], "symbol": q["symbol"], "start": a[0][0], "end": b[-1][0], "day": b[-1][0].astimezone(NY).date().isoformat(), "row": [ny(a[0][0]).isoformat(), ny(b[-1][0]).isoformat(), q["side"], size, mean(a), mean(b)],
                        "pnl": q["side"] * (sum(x[1] * x[2] for x in b) - sum(x[1] * x[2] for x in a)) - sale_fee(table, sold[-1][0].astimezone(NY).date().isoformat(), sold)}
     return held, bad, twice, over, paid
 
@@ -998,7 +1016,8 @@ def paper_gates(rec: dict, put) -> None:
     bad += [f"trade {i}: executions give {held[i]['pnl']:.2f}, record says {pnl[i]:.2f}" for i in held if i in trades and abs(held[i]["pnl"] - pnl[i]) > .02]
     bad += [f"trade {i}: of another strategy" for i in held if i in trades and trades[i].get("strategy") != held[i]["strategy"]]
     bad += consistent(daily, [[h["day"], 0, 0, 0, 0, 0, h["pnl"]] for h in held.values()], equity, compounding=basis == "compounding")
-    bad += borrowed(daily, [h["row"] for h in held.values()], equity, basis == "compounding", period.get("max_weight"), period.get("one_symbol", False))
+    bad += borrowed(daily, [h["row"] for h in held.values()], equity, basis == "compounding", period.get("max_weight"), [h["symbol"] for h in held.values()])
+    bad += [f"signal {i}: {h['symbol']}, not {period['symbol']}" for i, h in held.items() if h["symbol"] != period.get("symbol", h["symbol"])]
     put("record_agrees_with_its_executions", bad[:5], not bad)
     if not held:
         return

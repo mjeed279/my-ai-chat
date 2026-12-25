@@ -62,7 +62,7 @@ def setUpModule():
     path = os.path.join(folder.name, "lock.json")
     with open(path, "w", encoding="utf-8") as f:
         f.write(LOCK)
-    period = {"first": DAYS[0], "last": DAYS[-1], "lock": path, "registration": "invented", "equity": 1e5, "strategies": ("a", "b"), "paper_from": PAPER_DAYS[0], "paper_to": PAPER_DAYS[209], "max_weight": .6}
+    period = {"first": DAYS[0], "last": DAYS[-1], "lock": path, "registration": "invented", "equity": 1e5, "strategies": ("a", "b"), "paper_from": PAPER_DAYS[0], "paper_to": PAPER_DAYS[209], "max_weight": .6, "symbol": "XYZ"}
     comment(1, APPROVAL, at="2020-05-25T10:00:00Z")
     trials = os.path.join(folder.name, "trials.json")
     with open(trials, "w", encoding="utf-8") as f:
@@ -124,7 +124,7 @@ def log(days, each=3):
             i, k = f"s{k}", k + 1
             at = lambda m, i=0: (datetime.fromisoformat(f"{d}T15:00:00+00:00") + timedelta(minutes=m, seconds=i)).isoformat()  # noqa: E731, B023
             out = round(100.6 + math.sin(k * k) * .9, 2)
-            signals.append({"id": i, "strategy": "ab"[k % 2], "side": 1, "time": at(10 * k % 60)})
+            signals.append({"id": i, "strategy": "ab"[k % 2], "symbol": "XYZ", "side": 1, "time": at(10 * k % 60)})
             t0, t1 = at(10 * k % 60, 1), at(10 * k % 60 + 5)
             orders += [{"id": f"{i}-e", "signal": i, "role": "entry"}, {"id": f"{i}-x", "signal": i, "role": "exit"}]
             done += [{"id": f"{i}-e1", "order": f"{i}-e", "time": t0, "shares": 100, "price": 100.0, "mid": 99.99, "half_spread": .01},
@@ -133,7 +133,7 @@ def log(days, each=3):
             trades.append({"id": i, "strategy": "ab"[k % 2], "pnl": pnl})
             life[i] = {"start": t0, "end": t1, "no_stop_s": .4}
             by[d] += pnl
-    signals.append({"id": "no", "strategy": "a", "side": 1, "time": f"{days[0]}T15:00:00+00:00"})
+    signals.append({"id": "no", "strategy": "a", "symbol": "XYZ", "side": 1, "time": f"{days[0]}T15:00:00+00:00"})
     return ({"equity": 1e5, "equity_basis": "constant", "daily": {d: by[d] / 1e5 for d in days}, "not_counted": [], "trades": trades, "protection": life, "risk_breaches": []},
             {"signals": signals, "refused": {"no": "spread too wide"}, "orders": orders, "executions": done, "cost_gap_ok": True})
 
@@ -341,7 +341,7 @@ class Gates(unittest.TestCase):
     def test_two_assumptions_must_both_pass(self):
         with mock.patch.dict(E.PERIODS, {"invented": {**E.PERIODS["invented"], "variants": ("b",), "assumption": "a"}}):
             def both(r, v):
-                same = [[f"o{i}", t[0][:10], t[3], 100.0, True] for i, t in enumerate(r["trades"])]
+                same = [[f"{t[0][:10]} S{i}", t[0][:10], t[3], 100.0, True] for i, t in enumerate(r["trades"])]
                 r.update(assumption="a", orders=same, order_of=list(range(len(same))))
                 return {**v, "assumption": "b", "order_of": list(range(len(same)))}
 
@@ -621,7 +621,7 @@ class Coordinated(unittest.TestCase):
         def record(change=lambda r, v: None):
             """The second reading met one order two cents of spread wider, after a silence."""
             r = copy.deepcopy(GOOD)
-            r.update(assumption="halt", order_of=list(range(len(r["trades"]))), orders=[[f"o{i}", t[0][:10], t[3], 100.0, True] for i, t in enumerate(r["trades"])])
+            r.update(assumption="halt", order_of=list(range(len(r["trades"]))), orders=[[f"{t[0][:10]} S{i}", t[0][:10], t[3], 100.0, True] for i, t in enumerate(r["trades"])])
             v = {k: copy.deepcopy(r[k]) for k in ("trades", "fills", "main", "daily_returns", "equity_basis", "order_of")} | {"assumption": "quiet"}
             v["fills"][0]["exit"][0][3] = .025
             r["variants"] = {"quiet": v}
@@ -644,7 +644,7 @@ class Coordinated(unittest.TestCase):
             for change in (lambda v: v["trades"][0].__setitem__(8, "x "), lambda v: v["trades"][0].__setitem__(7, .51), later, lambda v: v["fills"][0]["entry"][0].__setitem__(3, .0051)):
                 self.assertEqual(record(reworded(change))["gates"]["also_quiet"]["value"], {"readings": "missing"})
             for change in (lambda r, v: v.update(assumption="halt"), lambda r, v: r.pop("assumption"), lambda r, v: r.pop("orders"), lambda r, v: v["order_of"].reverse(), lambda r, v: v["order_of"].__setitem__(1, 0),
-                           lambda r, v: v.update(orders=[]), lambda r, v: r["orders"][0].__setitem__(2, 1), lambda r, v: r["orders"][0].__setitem__(3, 90.0), lambda r, v: r["orders"][1].__setitem__(0, "o0"),
+                           lambda r, v: v.update(orders=[]), lambda r, v: r["orders"][0].__setitem__(2, 1), lambda r, v: r["orders"][0].__setitem__(3, 90.0), lambda r, v: r["orders"][1].__setitem__(0, r["orders"][0][0]), lambda r, v: r["orders"][0].__setitem__(0, "o0"),
                            lambda r, v: r["orders"][0].__setitem__(4, False), lambda r, v: r["orders"][0].__setitem__(4, 1), lambda r, v: v.pop("fills")):
                 self.assertEqual(record(change)["gates"]["also_quiet"]["value"]["readings"], "fail")
 
@@ -661,9 +661,42 @@ class Coordinated(unittest.TestCase):
 
     def test_n5_rows_of_one_symbol_are_one_position(self):
         rows = [["2018-01-02T10:00:00", "2018-01-02T11:00:00", 1, 50, 100.0, 100.0, 0.0]] * 10
-        ask = lambda n, one: len(E.borrowed({"2018-01-02": 0.0}, rows[:n], 1e5, False, .05, one))  # noqa: E731
-        self.assertEqual((ask(1, True), ask(2, True), ask(10, True), ask(10, False)), (0, 1, 1, 0))
-        self.assertTrue(E.PERIODS["qqq-2016-2023"]["one_symbol"])
+        ask = lambda names: len(E.borrowed({"2018-01-02": 0.0}, rows[:len(names)], 1e5, False, .05, names))  # noqa: E731
+        self.assertEqual((ask(["A"]), ask(["A"] * 2), ask(["A"] * 10), ask(list("ABCDEFGHIJ")), ask(["A", "a"]), ask(["A", None])), (0, 1, 1, 0, 1, 1))
+        self.assertEqual({p.get("symbol") for p in E.PERIODS.values()}, {"QQQ", "XYZ", None})
+        many = {k: v for k, v in E.PERIODS["invented"].items() if k != "symbol"} | {"max_weight": .1}
+
+        def split(names):                                       # each position as ten signals of a tenth
+            def f(r):
+                k, p = r["match"], r["paper"]
+                for rows, key in ((k["signals"], ()), (k["orders"], ("signal",)), (k["executions"], ("order",)), (p["trades"], ())):
+                    old = [x for x in rows if x["id"] != "no"]
+                    rows[:] = [x for x in rows if x["id"] == "no"] + [{**x, "id": f"{x['id']}~{n}", **{q: f"{x[q]}~{n}" for q in key}} for x in old for n in range(10)]
+                for x in k["executions"]:
+                    x["shares"] = x["shares"] / 10
+                for x in p["trades"]:
+                    x["pnl"] = x["pnl"] / 10
+                for x in k["signals"]:
+                    x["symbol"] = names(x["id"])
+                p["protection"] = {f"{i}~{n}": v for i, v in p["protection"].items() for n in range(10)}
+            return f
+        for limit, names, ok in ((.1, lambda i: "AAA", True), (.05, lambda i: "AAA", False), (.05, lambda i: "ABCDEFGHIJ"[int(i[-1])] if "~" in i else "A", True), (.05, lambda i: "a", False), (.05, lambda i: None, False)):
+            r = copy.deepcopy(GOOD)
+            split(names)(r)
+            with mock.patch.dict(E.PERIODS, {"invented": {**many, "max_weight": limit}}), mock.patch.object(E, "sale_fee", lambda *a: 0.0):
+                p = r["paper"]
+                ex = {x["id"]: x for x in r["match"]["executions"]}
+                by = defaultdict(float)
+                for t in p["trades"]:
+                    i, n = t["id"].split("~")
+                    a, b = ex[f"{i}-e1~{n}"], ex[f"{i}-x1~{n}"]
+                    t["pnl"] = b["shares"] * (b["price"] - a["price"])
+                    by[p["protection"][t["id"]]["end"][:10]] += t["pnl"]
+                p["daily"] = {d: by[d] / 1e5 for d in p["daily"]}
+                resign(r)
+                self.assertEqual(E.paper(r)["record_agrees_with_its_executions"]["result"] == "pass", ok, (limit, names("s0~3")))
+        self.closes(lambda r: r["match"]["signals"][0].update(symbol="ABC"), "paper", "record_agrees_with_its_executions")
+        resign(GOOD)
 
     def test_n2_no_position_larger_than_registered_and_none_on_credit(self):
         def larger(n):
@@ -682,10 +715,10 @@ class Coordinated(unittest.TestCase):
         for n in (5000, 700):                                   # 500 % of the capital, and 70 % where 60 % is registered
             self.closes(larger(n), "paper", "record_agrees_with_its_executions")
         row = lambda a, b, n: [a, b, 1, n, 100.0, 100.0, 0.0]  # noqa: E731
-        ask = lambda *rows, most=.6: E.borrowed({"2018-01-02": 0.0, "2018-01-03": 0.0}, list(rows), 1e5, False, most)  # noqa: E731
+        ask = lambda *rows, most=.6: E.borrowed({"2018-01-02": 0.0, "2018-01-03": 0.0}, list(rows), 1e5, False, most, [chr(65 + i) for i in range(len(rows))])  # noqa: E731
         one, two, night = row("2018-01-02T10:00:00", "2018-01-02T11:00:00", 550), row("2018-01-02T10:30:00", "2018-01-02T12:00:00", 550), row("2018-01-02T15:00:00", "2018-01-03T11:00:00", 550)
         self.assertEqual((ask(one, night), len(ask(one, two)), len(ask(night, row("2018-01-03T10:00:00", "2018-01-03T12:00:00", 550)))), ([], 1, 1))
-        self.assertEqual((len(ask(one, most=.5)), len(ask(one, most=None))), (1, 1))
+        self.assertTrue(ask(one, most=.5) and ask(one, most=None))
         with mock.patch.dict(E.PERIODS, {"invented": {**E.PERIODS["invented"], "max_weight": .4}}):
             self.closes(lambda r: None, "profitability", "record_agrees_with_its_trades")
         self.assertEqual({k: p["max_weight"] for k, p in E.PERIODS.items() if k not in ("invented", "other")}, {"qqq-2016-2023": .25, "stocks-in-play:B": .05, "stocks-in-play:C": .05})

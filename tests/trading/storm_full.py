@@ -13,7 +13,7 @@ import os
 import statistics
 import sys
 
-from tests.trading.check_storm_seeds import OLD_EXIT, OUTSIDE, SETTINGS
+from tests.trading.check_storm_seeds import ALLOWED, SETTINGS
 from tests.trading.storm import flaws
 
 RUNS = [(name, name, range(330)) for name in SETTINGS] + [("live, seeds 330-699", "live", range(330, 700))]
@@ -53,7 +53,7 @@ def main(argv=None):
         long = [max(o["s"] for o in r["over"]) for r in over] or [0]
         print(f"| {run} | {len(x)} | {sum(bool(r['entries']) for r in x)} | {len(x) - len(over)} | {part('entry')} | {part('exit')} | {part('other')} | {len(seen)}/{len(over)} | {len(ended)}/{len(over)} | {max(long)} | {statistics.median(long)} |")
         bad += [f"{run} {r['seed']}: {w}" for r in x for w in r["flaws"]] + [f"{run} {r['seed']}: a breach that nobody noticed" for r in over if r not in seen]
-        bad += [f"{run} {r['seed']}: {o}" for r in over for o in r["over"] if (o["part"], o["why"]) not in (OLD_EXIT if setting in ("cancel", "live") else OUTSIDE)]
+        bad += [f"{run} {r['seed']}: {o}" for r in over for o in r["over"] if (o["part"], o["why"]) not in ALLOWED[setting]]
     print()
     for r in rows:
         for o in r["over"]:

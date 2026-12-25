@@ -89,13 +89,18 @@ class Storm(unittest.TestCase):
         self.assertLess(b.facts["exit"], 5)
 
     def test_the_runner_dies_beside_a_nearly_perfect_broker(self):
-        """Seeds never used before 2026-12-25: with the closer of #148 the entry was bare for 55.4, 9.6 and 54.0 s."""
-        for seed in (340, 509, 581):
+        """Seeds never used before 2026-12-25: with the closer of #148 the entry was bare for 55.4 and 54.0 s."""
+        for seed in (340, 581):
             with self.subTest(seed=seed):
                 out, _, b, _ = flaws(seed, closer=True, mode="cancel")
                 self.assertEqual(out, [])
                 self.assertGreater(b.facts["entries"], 0)
                 self.assertLess(b.facts["entry"], 5)
+
+    def test_a_broker_that_loses_too_many_answers_gets_no_entry(self):
+        """Seed 509, 15 % of all requests fail: 9.6 s. Prevented, not repaired: entered by force it is still 6.7 s."""
+        out, _, b, status = flaws(509, closer=True, mode="cancel")
+        self.assertEqual((out, b.facts["entries"], status), ([], 0, "ok"))
 
     def test_a_failed_look_after_an_entry_is_repeated_in_seconds(self):
         looks, sent = [], []

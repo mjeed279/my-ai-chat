@@ -15,7 +15,10 @@ from tests.trading.storm import flaws
 SETTINGS = {"hard": {"mode": "stop", "hard": True}, "near": {"mode": "stop", "near": True}, "stop": {"mode": "stop"}, "cancel": {"mode": "cancel"},
             "live": {"mode": "cancel", "speed": 0.35, "bold": False}}       # the runner as it is, at the speed measured live
 OUTSIDE = {("entry", "requests failed")}
-OLD_EXIT = OUTSIDE | {("exit", "slow fill"), ("exit", "requests failed")}      # ``cancel`` takes the stop away: known, counted
+OLD_EXIT = {("exit", "slow fill")}      # ``cancel`` takes the stop away: known, counted
+
+
+ALLOWED = {"hard": OUTSIDE, "near": OUTSIDE, "stop": OUTSIDE, "cancel": OUTSIDE | OLD_EXIT, "live": OLD_EXIT}      # live: no entry may be over, for no reason
 
 
 def main(argv=None):
@@ -31,7 +34,7 @@ def main(argv=None):
         out, runs, b, status = flaws(seed, True, kw.pop("mode"), **{"speed": 1, "bold": True, **kw})
         over = b.facts["over"]
         wrong = list(out)
-        wrong += [f"{o['part']} {o['s']} s: {o['why']}" for o in over if (o["part"], o["why"]) not in (OLD_EXIT if name in ("cancel", "live") else OUTSIDE)]
+        wrong += [f"{o['part']} {o['s']} s: {o['why']}" for o in over if (o["part"], o["why"]) not in ALLOWED[name]]
         if over and not want["now"]:
             wrong.append(f"was within the limit, now {[(o['part'], o['s']) for o in over]}")
         if over and not (status == "breach" and b.facts["red"]):

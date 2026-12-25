@@ -86,6 +86,7 @@ jobs:
       - run: mkdir out && python -m tests.trading.storm_full --part ${{ matrix.part }} --out out
       - run: echo "NAME=$(echo '${{ matrix.part }}' | tr / -)" >> "$GITHUB_ENV"
       - uses: actions/upload-artifact@v4
+        if: always()
         with:
           name: storm-part-${{ env.NAME }}
           path: out
@@ -110,5 +111,6 @@ jobs:
           set -o pipefail
           echo "commit $(git rev-parse HEAD)"
           python -m tests.trading.storm_full --sum parts | tee sum.txt
-      - if: always()
+      - name: Summary, also of a run that failed
+        if: always()
         run: head -c 200000 sum.txt >> "$GITHUB_STEP_SUMMARY"

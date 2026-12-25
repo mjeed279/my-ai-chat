@@ -3,6 +3,8 @@ named; ``rest`` is everything that discovery finds but them, so a new test can b
 import sys
 import unittest
 
+from tests.trading.ci import SKIPS, flaws
+
 SLOW = (("test_closer", "test_part_together"), ("test_dead_runner", "test_reviewer_e5"), ("test_stop_exit", "test_storm"))
 
 
@@ -20,7 +22,11 @@ def main(which):
     name = lambda t: (t.id() if "_FailedTest" not in t.id() else "failed").split(".")  # noqa: E731 a module that cannot be read belongs to "rest"
     assert slow <= {n for t in found for n in name(t)}, "a slow module is gone"
     want = (lambda t: not slow & set(name(t))) if which == "rest" else (lambda t: bool(set(SLOW[int(which)]) & set(name(t))))
-    return not unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(t for t in found if want(t))).wasSuccessful()
+    r = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(t for t in found if want(t)))
+    bad = flaws(r, SKIPS if which == "rest" else {})                  # the rules of ci.py: nothing is passed over in silence
+    for x in bad:
+        print("::error::" + x[:500])
+    return not r.wasSuccessful() or bool(bad)
 
 
 if __name__ == "__main__":

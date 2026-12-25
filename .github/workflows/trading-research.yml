@@ -53,15 +53,15 @@ jobs:
       - name: Calibrate costs from IEX quotes (sampled minutes)
         if: steps.keys.outputs.ready == 'true'
         continue-on-error: true   # evidence only; research must still run
-        run: python -m trading.calibrate --csv-dir data/cache --symbols "$SYMBOLS" --days 15 | tee calibration.json
+        run: python -m trading.calibrate --csv-dir data/cache --symbols "$SYMBOLS" --days 15 --out calibration.json
       - name: Walk-forward research (fixed costs)
         if: steps.keys.outputs.ready == 'true'
         run: python -m trading.research --csv-dir data/cache --symbols "$SYMBOLS" --costs fixed --out research-fixed.json
       - name: Walk-forward research (dynamic costs)
-        if: steps.keys.outputs.ready == 'true'
+        if: always() && steps.keys.outputs.ready == 'true'
         run: python -m trading.research --csv-dir data/cache --symbols "$SYMBOLS" --costs dynamic --out research-report.json
       - uses: actions/upload-artifact@v4
-        if: steps.keys.outputs.ready == 'true'
+        if: always() && steps.keys.outputs.ready == 'true'
         with:
           name: research-report
           path: |

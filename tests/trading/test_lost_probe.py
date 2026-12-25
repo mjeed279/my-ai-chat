@@ -61,6 +61,32 @@ class Lost(unittest.TestCase):
         self.assertEqual((run_ok(out), out["not_shown"], out["shown"]["cut and never arrived"]), (True, [WANTED[1]], 2))
         self.ended(b)
 
+    def test_a_connection_that_fails_while_it_is_cut_may_have_arrived(self):
+        for arrives in (True, False):
+            p, b, _ = probe(arrives=lambda n: arrives)
+            real = p.cutter
+
+            def cutter(*a):
+                real(*a)
+                raise ConnectionResetError("in the middle")
+            p.cutter = cutter
+            out = p.run()
+            self.assertEqual((out.get("halted"), out["rounds"][1]["cut_failed"], out["rounds"][1]["arrived"]), (None, "ConnectionResetError", arrives))
+            self.ended(b)
+
+    def test_whatever_breaks_the_shares_are_sold_and_the_evidence_is_kept(self):
+        for error in (ValueError("a defect of ours"), KeyboardInterrupt(), AttributeError("x")):
+            p, b, _ = probe()
+
+            def cutter(*a, error=error):
+                raise error
+            p.cutter = cutter
+            out = p.run()
+            self.assertIn(type(error).__name__, out["halted"])
+            self.assertTrue(out["orders"] and out["executions"])
+            self.assertFalse(run_ok(out))
+            self.ended(b)
+
     def test_a_request_that_arrives_after_everything_was_looked_up(self):
         """Late by 4, 12 or 14 s: found in the search, or refused behind the one that was sent again. One successor."""
         for late in (4, 9.9, 12, 14):

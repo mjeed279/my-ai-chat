@@ -116,7 +116,7 @@ def storm(seed, closer=False, mode=None, near=False, family=False, speed=0.35, c
         dark = sorted(utc(9, 40) + timedelta(minutes=h.uniform(0, 330)) for _ in range(3))
         kw.update(race=h.choice(("full", "part", "part_shown", "rest")), late=h.choice((None, .3, 1, 4, 15)), exec_lag=h.choice((0, 1, 3)), parts=h.random() < .5,
                   quote_age=lambda now: None if any(d <= now < d + timedelta(seconds=90) for d in dark) else 0.5)
-    old, clock, fake, runs, sides = [], Shared(utc(9, 31)) if closer else None, None, [], []
+    old, clock, fake, runs, sides, overs = [], Shared(utc(9, 31)) if closer else None, None, [], [], []
     state = {"working": False, "watch": None}
     deaths, failed = [], []                                       # when the runner died; when a request failed
     lag = random.Random(seed + 1)
@@ -148,6 +148,7 @@ def storm(seed, closer=False, mode=None, near=False, family=False, speed=0.35, c
         cr.broker.http = slow(wire)
         state["watch"] = c.run(max_minutes=400)
         sides.extend(wire.signs)
+        overs.append(wire.over)
         state["closer"] = cr
 
     def alive():
@@ -219,6 +220,7 @@ def storm(seed, closer=False, mode=None, near=False, family=False, speed=0.35, c
             return False
         finally:
             sides.extend(wire.signs)
+            overs.append(wire.over)
     if closer:
         fake = (StopAlpaca if mode else FakeAlpaca)(clock, data, **kw)
         clock.together(runner, watcher)
@@ -228,7 +230,7 @@ def storm(seed, closer=False, mode=None, near=False, family=False, speed=0.35, c
     else:
         runner()
     fake.faults = {"rate": p, "kinds": names, "kills": n_kills, "exit_delay": kw["exit_delay"], "partial": kw["partial"]}
-    fake.deaths, fake.failed = deaths, failed
+    fake.deaths, fake.failed, fake.over = deaths, failed, max(overs)
     return fake, runs, sides
 
 
@@ -260,6 +262,8 @@ def flaws(seed, closer=False, mode=None, **more):
         if q * last < 0 or abs(q) > abs(last):
             out.append(f"position {q} after an entry of {last} at {t}")
             break
+    if b.over > 0:                                                # two sales for the same shares worked at once, filled or not
+        out.append(f"{b.over} shares more on sale than were held")
     if any(b.held_at_entry):
         out.append("an entry on top of a position")
     if b.position("QQQ") is not None:

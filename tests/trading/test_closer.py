@@ -9,7 +9,7 @@ from unittest import mock
 from tests.trading import test_paper as P
 from tests.trading.test_network_faults import FAULTS, Killed, Wire, boom, ours_working, session, tape
 from tests.trading.test_paper import CFG, Clock, FakeAlpaca, breakout, calls, hold, iso, kinds, utc
-from trading import closer, run_journal
+from trading import closer, pulse, run_journal
 from trading import paper
 from trading.closer import Closer, every, runner_at_work
 from trading.paper import AlpacaPaper, Runner
@@ -316,13 +316,30 @@ class Faults(unittest.TestCase):
         self.assertFalse(ask(beats=[(7, "alive", 1500)]))             # hung, or its machine is gone
         self.assertFalse(ask(beats=[(7, "alive", 400), (7, "stuck", 100)]))
         self.assertFalse(ask(beats=[(8, "alive", 100)], sure=True))   # another run's
-        self.assertTrue(ask(started=100, sure=True))                  # it has only just begun
+        self.assertFalse(ask(started=100, sure=True))                 # it has only just begun: it may still be installing, or never look at all
+        self.assertTrue(ask(started=100))                             # which proves no absence
+        self.assertFalse(ask(beats=[(7, "alive", 160)], sure=True))
+        ahead = [{"context": "pulse/paper-trading/7", "description": f"alive {stamp(-600)}", "created_at": stamp(700)}]
+        run = {"workflow_runs": [{"display_title": "run", "id": 7, "head_sha": "c", "run_started_at": stamp(3000)}]}
+        for age, want in ((700, False), (30, True)):                  # its clock is ten minutes ahead: GitHub's own time counts
+            ahead[0]["created_at"] = stamp(age)
+            self.assertEqual(paper.at_work("o/r", "t", "paper-trading.yml", True, lambda m, u, h, b=None: (200, ahead if "/statuses" in u else run)), want)
         self.assertTrue(ask())                                        # no heartbeat at all proves no absence
         self.assertFalse(ask(sure=True))                              # but nobody may rely on it either
         for bad in ((500, None), (200, None), (200, {}), (404, {"message": "x"})):
             with self.assertRaises(RuntimeError):
                 ask(answer=bad)
         self.assertTrue(runner_at_work("o/r", "t", lambda m, u, h, b=None: (200, [] if "/statuses" in u else {"workflow_runs": [{"display_title": "run", "id": 1, "head_sha": "c", "run_started_at": stamp(9)}]})))
+
+    def test_its_heartbeat_promises_nothing_before_the_first_look(self):
+        clock = Clock(utc(10, 0))
+        b, said = FakeAlpaca(clock, tape(P.quiet)), []
+        c, cr, wire = beside(b, clock, plan=lambda i, m, p, at: (FAULTS["timeout"], "before") if at < utc(10, 0, 20) and "clock" not in p else None)
+        c.fit_fn = lambda fit: said.append((clock.now(), fit))
+        c.run(max_minutes=2)
+        self.assertEqual((said[0][1], said[-1][1]), (False, True))
+        self.assertFalse(any(fit for at, fit in said if at < utc(10, 0, 20)))
+        self.assertEqual(pulse.Pulse("paper-closer", sees=False).status()["description"].split()[0], "blind")
 
     def test_github_is_not_asked_at_every_look_not_even_after_an_error(self):
         t, n = [0.0], []

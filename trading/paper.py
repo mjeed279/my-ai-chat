@@ -161,7 +161,7 @@ RESTORE_S = 20.0                          # a position bare for longer is closed
 #                                           a stop placed while somebody else sells would turn the position round
 DOUBT = 0.03                              # the broker's price of the position this far from a fresh bar: one of them is wrong
 PULSE_S = 480.0                           # a heartbeat comes every three minutes; two may be lost
-CLOSER_PULSE_S = 200.0                    # the closer's comes every minute; no entry once three are missing
+CLOSER_PULSE_S = 150.0                    # the closer's comes every minute; no entry once two are missing
 LATE_BARS = timedelta(minutes=10)          # so far back the feed is asked again every minute for corrections
 JUMP_WAIT = timedelta(minutes=5)           # after a confirmed jump of the price: exits only
 RISK_SLACK = 1.1                          # what the real fill may risk, as a multiple of what the size was computed for
@@ -230,6 +230,7 @@ class AlpacaPaper:
         self.mono = _time.monotonic            # the runner puts its own clock here
         self.took: deque = deque(maxlen=20)    # seconds of the last requests
         self.lame: deque = deque(maxlen=20)    # which of them had no usable answer
+        self.told_off: float | None = None     # when it last said "too many requests"
         self.replaced: dict[str, dict] = {}    # orders that a move took the place of: they do not change any more
 
     def _once(self, method, path, body=None):
@@ -239,6 +240,8 @@ class AlpacaPaper:
         try:
             got = self.http(method, self.base + path, self.h, body)
             lame = got[0] in TRANSIENT
+            if got[0] == 429:
+                self.told_off = self.mono()
             return got
         except PermissionError:              # a read-only wrapper refusing a write
             raise
@@ -1215,8 +1218,8 @@ class Runner:
                 self.log("stop_cancel_pending", note="replacement waits; checked again in seconds")
                 return False
             nb = self.safe_book()
-            if nb is None or nb.pending_exit or nb.qty * b.qty <= 0:
-                return False                 # changed meanwhile: the next check decides
+            if nb is None or nb.pending_exit or nb.qty * b.qty <= 0 or nb.n_stops != b.n_stops or self.covered(nb):
+                return False                 # changed meanwhile, or the other process has placed its stop: the next number would be a second one
             b, need = nb, abs(nb.qty)
         cid = f"{self.prefix}-s-{b.key or 'none'}-{b.n_stops}"
         try:
@@ -1237,6 +1240,10 @@ class Runner:
         except RuntimeError as e:
             if is_duplicate(e):              # another process restored it with the same id: looked at in seconds
                 return False
+            nb = None if self._flattening else self.safe_book()      # "insufficient quantity" may mean that a stop of the other process holds the shares
+            if nb is not None and (self.covered(nb) or abs(nb.qty - b.qty) > EPS):
+                self.log("protected_by_the_other", qty=nb.qty, error=str(e)[:100])
+                return False                 # looked at again within a second
             self.failed = True
             self.log("protection_failed", error=str(e)[:160], qty=need)
             self.block("protection_failed")
@@ -1362,14 +1369,16 @@ class Runner:
             self.exit_due = self.exit_due or why   # retried every minute, or every second while exposed
         return ok
 
-    def close_out(self, why: str, until: datetime) -> bool:
-        """Flatten, and keep trying until it is done or time is up."""
+    def close_out(self, why: str, until: datetime, pause: float = 5.0) -> bool:
+        """Flatten, and keep trying until it is done or time is up. ``pause`` between two rounds of attempts: the closer
+        takes a longer one, because the runner may be asking at the same time and the account has 200 requests a minute."""
         self.until = until
         try:
             while self.now() < until:
                 if self.flatten(why):
                     return True
-                self.sleep(5)
+                told = getattr(self.broker, "told_off", None)
+                self.sleep(max(pause, 15.0) if told is not None and self.mono() - told < 60 else pause)
             return False
         finally:
             self.until = None
@@ -2079,7 +2088,7 @@ def at_work(repo: str, token: str, workflow: str, sure: bool, http=_http, now=No
     """Is a run of that workflow at work? "in progress" says only that GitHub has not ended the job: a hung one
     looks the same. So its heartbeat (``pulse.py``) is asked for too. A run whose loop is reported stuck, or
     whose heartbeat is older than ``CLOSER_PULSE_S`` (three times ``PULSE_S`` without ``sure``), does not work, nor does one that says "blind". One without any heartbeat: with ``sure`` (may we
-    rely on it?) it counts in its first ten minutes only; without (is it proved to be absent?) it counts.
+    rely on it?) it does not count, because the first word comes only after the first look; without (is it proved to be absent?) it counts.
     Raises when GitHub does not say."""
     h, now = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}, now or datetime.now(timezone.utc)
     status, data = http("GET", f"https://api.github.com/repos/{repo}/actions/workflows/{workflow}/runs?status=in_progress&per_page=20", h, None)
@@ -2091,12 +2100,13 @@ def at_work(repo: str, token: str, workflow: str, sure: bool, http=_http, now=No
         status, rows = http("GET", f"https://api.github.com/repos/{repo}/commits/{r['head_sha']}/statuses?per_page=100", h, None)
         if status != 200 or not isinstance(rows, list):
             raise RuntimeError(f"heartbeat of {workflow} -> {status}")
-        words = [x["description"].split(" ", 1) for x in rows if x.get("context") == f"pulse/{workflow.removesuffix('.yml')}/{r['id']}"]
-        beats = sorted((datetime.fromisoformat(t.replace("Z", "+00:00")), w) for w, t in (x for x in words if len(x) == 2))
+        words = [(*x["description"].split(" ", 1), x.get("created_at")) for x in rows if x.get("context") == f"pulse/{workflow.removesuffix('.yml')}/{r['id']}" and x["description"].count(" ") == 1]
+        # Both the job's own clock and GitHub's (when it received the word): a clock that is ahead keeps nobody alive.
+        beats = sorted((min(datetime.fromisoformat(t.replace("Z", "+00:00")) for t in (own, got or own)), w) for w, own, got in words)
         if beats:                          # an old one may mean only that the heartbeat could not be written: no proof of absence for longer
             if beats[-1][1] == "alive" and (now - beats[-1][0]).total_seconds() < (CLOSER_PULSE_S if sure else 3 * PULSE_S):
                 return True
-        elif not sure or now - datetime.fromisoformat(r["run_started_at"].replace("Z", "+00:00")) < timedelta(minutes=10):
+        elif not sure:
             return True
     return False
 

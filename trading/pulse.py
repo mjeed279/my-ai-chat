@@ -50,7 +50,7 @@ def _post(url: str, headers: dict, body: bytes) -> int:
 
 
 class Pulse:
-    def __init__(self, workflow: str, env=None, post=_post, clock=_time.time, sleep_fn=_time.sleep, every: float | None = None):
+    def __init__(self, workflow: str, env=None, post=_post, clock=_time.time, sleep_fn=_time.sleep, every: float | None = None, sees: bool = True):
         env = os.environ if env is None else env
         self.post, self.clock, self.sleep_fn = post, clock, sleep_fn
         repo, sha, run, self.token = (env.get(k) or "" for k in ("GITHUB_REPOSITORY", "GITHUB_SHA", "GITHUB_RUN_ID", "GITHUB_TOKEN"))
@@ -59,7 +59,7 @@ class Pulse:
         self.context = f"pulse/{workflow}/{run}"
         self.turned = clock()
         self.failing = False
-        self.every, self.sees = every, True
+        self.every, self.sees = every, sees
         self._end, self._now = threading.Event(), threading.Event()
 
     def fit(self, sees: bool) -> None:

@@ -63,8 +63,19 @@ def cost(fault, method):
     return min(s, CANCEL_S) if method == "DELETE" else s
 
 
+def on_sale(b, own=lambda o: int(o.get("filled_qty") or 0)) -> int:
+    """By how many shares our working stops and exits together exceed the position: were they all to fill, it would turn."""
+    q = sum((1 if o["side"] == "buy" else -1) * own(o) for o in b._all())
+    asleep = {x["id"] for o in b.orders_ if o["status"] != "filled" for x in o.get("legs") or []}
+    out = sum(int(float(o["qty"])) - int(o.get("filled_qty") or 0) for o in b._all() if o["status"] in ("new", "accepted", "partially_filled", "pending_new") and o["id"] not in asleep
+              and o["type"] in ("stop", "market") and str(o["client_order_id"]).startswith("t-") and o["client_order_id"].split("-")[1:2] != ["e"] and (o["side"] == "sell") == (q >= 0))
+    return int(out - abs(q))
+
+
 class Wire:
-    """HTTP in, FakeAlpaca out. ``plan(n, method, path, at)`` -> None or (fault, "before"|"after")."""
+    """HTTP in, FakeAlpaca out. ``plan(n, method, path, at)`` -> None or (fault, "before"|"after").
+    ``over``: the most that ``on_sale`` ever was after a request of this process."""
+    over, own = -10 ** 9, staticmethod(lambda o: int(o.get("filled_qty") or 0))
 
     def __init__(self, fake, plan=None):
         self.b, self.plan, self.n, self.seen, self.signs, self.hits = fake, plan, 0, [], [], []
@@ -103,7 +114,13 @@ class Wire:
             head, _, msg = str(e).partition(": ")
             return int(head.rsplit(" ", 1)[1]), {"message": msg}
 
-    def __call__(self, method, url, headers, body=None):
+    def __call__(self, *a, **kw):
+        try:
+            return self.send(*a, **kw)
+        finally:
+            self.over = max(self.over, on_sale(self.b, self.own))
+
+    def send(self, method, url, headers, body=None):
         self.n += 1
         path = url[len(BASE):]
         self.seen.append((self.n, method, path.split("?")[0], self.b.c.t))
@@ -302,13 +319,19 @@ class Client(unittest.TestCase):
 class OwnDefect(unittest.TestCase):
     def test_a_crash_in_the_strategy_blocks_entries_and_still_ends_flat(self):
         r, b, wire, _ = session(path=hold)
-        original = r.strategy.on_bar
+        make = r.new_strategy
 
-        def broken(bar, pos):
-            if bar.ts.date() == utc(10, 5).astimezone(ET).date() and bar.ts.hour == 10 and bar.ts.minute == 5:
-                raise KeyError("defect")
-            return original(bar, pos)
-        r.strategy.on_bar = broken
+        def defective():
+            s = make()
+            original = s.on_bar
+
+            def broken(bar, pos):
+                if bar.ts.date() == utc(10, 5).astimezone(ET).date() and bar.ts.hour == 10 and bar.ts.minute == 5:
+                    raise KeyError("defect")
+                return original(bar, pos)
+            s.on_bar = broken
+            return s
+        r.new_strategy = defective
         r.run(max_minutes=400)
         self.assertIn("internal_error", r.blocks)
         self.assertTrue(r.failed)

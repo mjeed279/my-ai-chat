@@ -177,8 +177,11 @@ def paper_trades(orders: list[dict], prefix: str) -> tuple[dict, set, int]:
             bad += 1
             continue
         away = {x.get("id"): x for x in [*(o.get("legs") or []), *(y for x in mine if x["client_order_id"].startswith((f"{prefix}-x-{key}-", f"{prefix}-s-{key}-")) for y in (x, *(x.get("legs") or [])))]}
-        parts = [(_num(x["filled_qty"], "filled qty"), _num(x.get("filled_avg_price"), "fill price"), to_local(x.get("filled_at") or x["updated_at"]))
-                 for x in away.values() if _num(x.get("filled_qty") or 0, "filled qty") > EPS]
+        gone = [x for x in away.values() if _num(x.get("filled_qty") or 0, "filled qty") > EPS]
+        if any(x.get("side") != ("sell" if k[1] > 0 else "buy") for x in gone):          # a fill the same way closes nothing
+            bad += 1
+            continue
+        parts = [(_num(x["filled_qty"], "filled qty"), _num(x.get("filled_avg_price"), "fill price"), to_local(x.get("filled_at") or x["updated_at"])) for x in gone]
         n = sum(q for q, _, _ in parts)
         out[k] = {"qty": qty, "entry_price": _num(o.get("filled_avg_price"), "fill price"), "exit_qty": n,
                   "exit_price": sum(q * p for q, p, _ in parts) / n if n else None, "exit": max((t for _, _, t in parts), default=None)}

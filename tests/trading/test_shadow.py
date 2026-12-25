@@ -102,7 +102,8 @@ class Shadow(unittest.TestCase):
         for qty in ("0", None):
             c = S.compare_paper(self.book["ledger"], self.paper(ex[0], filled_qty=qty, filled_avg_price=None)[:1], "myai-noise")
             self.assertEqual((c["both"], len(c["not_filled"]), len(c["replay_only"])), ([], 1, len(ex)))
-        for bad in ({"client_order_id": "myai-noise-e-2026"}, {"side": "x"}):
+        same_way = "buy" if ex[0]["side"] > 0 else "sell"
+        for bad in ({"client_order_id": "myai-noise-e-2026"}, {"side": "x"}, {"exit_side": same_way}, {"exit_side": None}):
             c = S.compare_paper(self.book["ledger"], self.paper(ex[0], **bad), "myai-noise")
             self.assertEqual((c["both"], c["unreadable"]), ([], 1))
 

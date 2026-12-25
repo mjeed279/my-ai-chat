@@ -150,7 +150,7 @@ class Locks(unittest.TestCase):
                 continue
             for line in text.splitlines():
                 if re.search(r"\bpip install\b", line) and "python -m pip install playwright" not in line and "gitingest" not in line:
-                    self.assertRegex(line, r"--require-hashes .*-r trading/requirements-[a-z]+\.lock\.txt", os.path.basename(path))
+                    self.assertRegex(line, r"--require-hashes --only-binary :all: .*-r trading/requirements-[a-z]+\.lock\.txt", os.path.basename(path))
 
 
 class Workflows(unittest.TestCase):
@@ -187,7 +187,7 @@ class Workflows(unittest.TestCase):
 
     def test_what_reads_the_account_goes_through_the_guard(self):
         """Every tool that gets the paper keys and prints in public ends an error without its text."""
-        for tool in ("fills", "session", "matching", "shadow", "sip_delay"):
+        for tool in ("fills", "session", "matching", "shadow", "sip_delay", "bracket_probe", "race_probe"):
             self.assertIn("public.guard(main)", read("trading", tool + ".py"), tool)
 
 

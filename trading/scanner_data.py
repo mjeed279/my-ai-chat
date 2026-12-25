@@ -32,7 +32,7 @@ ACTIONS_URL = "https://data.alpaca.markets/v1/corporate-actions"
 GONE = "cash_merger,stock_merger,stock_and_cash_merger,name_change,worthless_removal,reorganization"
 OLD_SYMBOL = ("acquiree_symbol", "old_symbol", "symbol")
 SPLITS = "forward_split,reverse_split,stock_dividend"
-FUND = re.compile(r"\b(ETFS?|ETNS?|FUNDS?|TRUST SERIES|ISHARES|PROSHARES|DIREXION|SPDR|INVESCO QQQ|GRAYSCALE|21SHARES|VANECK|WISDOMTREE TRUST|(BITCOIN|ETHEREUM|ETHER) TRUST|"
+FUND = re.compile(r"\b(ETFS?|ETNS?|FUNDS?|TRUST SERIES|ISHARES|PROSHARES|DIREXION|SPDR|INVESCO QQQ|GRAYSCALE|21SHARES|VANECK|WISDOMTREE TRUST|(BITCOIN|ETHEREUM|ETHER) TRUST|PHYSICAL (GOLD|SILVER|PLATINUM)|GOLD SHARES|"
                   r"DAILY (TARGET|BULL|BEAR|LEVERAGED)|[23]X|ULTRA(PRO|SHORT)|WARRANTS?|WTS?|(?<!COMMON )UNITS?(?! CORP)|RIGHTS?|PFD|PREFERRED|NOTES?)\b", re.I)
 SYMBOL = re.compile(r"^[A-Z]{1,5}$")
 LOOKBACK, MIN_PRICE, MIN_VOLUME, MIN_ATR = 14, 5.0, 1_000_000, 0.50
@@ -220,11 +220,14 @@ def candidates(assets: list[dict], gone: dict[str, str]) -> tuple[set[str], set[
     """(tickers of ordinary shares, those of them whose name nobody gave us).
 
     The unnamed ones may hide a closed fund. They are listed in the result and sorted by hand
-    in ``prereg/unnamed.json`` before any strategy sees the universe."""
+    in ``prereg/unnamed.json`` before any strategy sees the universe.
+
+    The exchange on file is today's. A company that is on OTC now was listed before, and the check
+    against FINRA (2026-12-24) found hundreds of them missing: leaving them out keeps the survivors.
+    Only NYSE Arca, where funds are listed, is left out. OTC trades are not on the tape we read."""
     by = {a["symbol"]: a for a in assets}
-    keep = {s for s, a in by.items() if SYMBOL.match(s) and (a["exchange"] in ("NYSE", "NASDAQ", "AMEX") or (a["exchange"] == "OTC" and s in gone))
-            and not FUND.search(a["name"] or "")}
-    unnamed = {s for s in gone if not (by.get(s, {}).get("name") or "").strip()}
+    keep = {s for s, a in by.items() if SYMBOL.match(s) and a["exchange"] != "ARCA" and not FUND.search(a["name"] or "")}
+    unnamed = {s for s in keep | set(gone) if not (by.get(s, {}).get("name") or "").strip()}
     return keep | unnamed, unnamed
 
 

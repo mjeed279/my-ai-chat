@@ -6,21 +6,58 @@ on:
     inputs:
       study:
         type: choice
-        options: [leverage]
+        options: [leverage, inplay-probe, inplay-dry, inplay-coverage, inplay-quote-age, inplay-halts]
         default: leverage
+      days:
+        description: Sessions (inplay-probe), or first,last (inplay-dry)
+        default: '2017-03-15,2021-02-10,2024-05-15,2026-12-16'
 permissions:
   contents: read
 concurrency:
-  group: confirm
+  group: ${{ inputs.study == 'inplay-halts' && 'halts' || 'confirm' }}   # the halt list needs no quota of ours
   cancel-in-progress: false
 jobs:
+  halts:              # one request a minute, as the source asks: parts of under six hours, one after another
+    if: inputs.study == 'inplay-halts'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 358
+    strategy:
+      max-parallel: 1
+      fail-fast: false
+      matrix:
+        part: ${{ fromJSON(inputs.days == 'try' && '["2020-08-17,2020-08-18"]' || inputs.days == 'extra' && '["2020-07-20,2020-08-14", "2024-05-22,2024-05-22"]' || '["2024-01-02,2025-04-15", "2025-04-16,2026-07-31", "2026-08-03,2026-12-21", "2020-08-17,2021-11-30", "2021-12-01,2023-03-15", "2023-03-16,2023-12-29"]') }}
+    env:
+      PART: ${{ matrix.part }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          pip install -q --require-hashes --only-binary :all: -r trading/requirements-ml.lock.txt
+          set -o pipefail
+          python -m trading.halts --first "${PART%,*}" --last "${PART#*,}" --out result.json | tee result.txt
+      - name: Summary, also of a run that failed
+        if: always()
+        run: |
+          for f in result.txt; do [ ! -s "$f" ] || { echo '```'; tail -c 200000 "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: halts-${{ matrix.part }}
+          path: result.*
+          retention-days: 90
   study:
+    if: inputs.study != 'inplay-halts'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
       ALPACA_PAPER_KEY_ID: ${{ secrets.ALPACA_PAPER_KEY_ID }}
       ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
       STUDY: ${{ inputs.study }}
+      DAYS: ${{ inputs.days }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -33,6 +70,7 @@ jobs:
           pip install -q --require-hashes --only-binary :all: -r trading/requirements-ml.lock.txt
           python -c "import sys; from trading.flow import market_busy; sys.exit('market hours: the paper session keeps its quota' if market_busy() else 0)"
       - name: Download SIP minute bars, one year at a time (not committed)
+        if: inputs.study == 'leverage'
         run: |
           python - <<'PY'
           import os, subprocess, sys
@@ -47,7 +85,15 @@ jobs:
       - name: Study
         run: |
           set -o pipefail
-          python -m trading.batch2 "$STUDY" --csv data/cache/QQQ.csv --out result.json | tee result.txt
+          if [ "$STUDY" = inplay-probe ]; then
+            python -m trading.inplay_data probe --days "$DAYS" --out result.json | tee result.txt
+          elif [ "$STUDY" = inplay-coverage ] || [ "$STUDY" = inplay-quote-age ]; then
+            python -m trading.inplay_checks "${STUDY#inplay-}" --out result.json | tee result.txt
+          elif [ "$STUDY" = inplay-dry ]; then
+            python -m trading.inplay_run dry --first "${DAYS%,*}" --last "${DAYS#*,}" --out result.json | tee result.txt
+          else
+            python -m trading.batch2 "$STUDY" --csv data/cache/QQQ.csv --out result.json | tee result.txt
+          fi
       - name: Summary, also of a run that failed
         if: always()
         run: |

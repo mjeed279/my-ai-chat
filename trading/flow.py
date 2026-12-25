@@ -370,10 +370,11 @@ def trading_days(end: date, n: int) -> list[date]:
 
 
 def market_busy(now: datetime | None = None) -> bool:
-    """09:00-16:15 New York on a weekday: the paper runner needs the same key's request
+    """09:00-16:15 New York on a session day: the paper runner needs the same key's request
     budget, so research downloads stand aside."""
     t = (now or datetime.now(timezone.utc)).astimezone(NY)
-    return t.weekday() < 5 and (9 * 60) <= t.hour * 60 + t.minute < (16 * 60 + 15)
+    from .data import trading_days as sessions
+    return (9 * 60) <= t.hour * 60 + t.minute < (16 * 60 + 15) and bool(sessions(t.date(), t.date()))
 
 
 def fetch(symbols: list[str], days: list[date], out_dir: str, client: Client, log=print,

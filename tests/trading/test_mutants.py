@@ -130,6 +130,8 @@ class Exposure(unittest.TestCase):
         self.assertEqual((r["worst_no_stop_s"], [x["no_stop_s"] for x in r["positions"]], r["status"]), (3.0, [2.0, 3.0, 1.0], "ok"))
         with self.assertRaises(exposure.Unknown):
             exposure.positions([], "p", t(0), (), {"lost": [(t(0), 1)]})
+        (x,) = exposure.positions([], "p", t(9), [(t(0), 1), (t(5), -1)], {})       # shares that no entry of ours brought
+        self.assertTrue(x["flipped"])
 
     def one(self, *orders, now=900):
         """``orders``: (tag, type, side, qty, status, {field: second}, [(second, qty), ...])."""
@@ -263,6 +265,29 @@ class PaperHelpers(unittest.TestCase):
         self.assertEqual((b.qty, b.cuts), (5, []))
 
 
+    def test_the_book_beside_others_and_with_parts_of_a_share(self):
+        T0, day = "2026-01-20T1{}:00:00Z", date(2026, 1, 20)
+        b = paper.build_book([self.order("z", "z", "sell", 4, 4, at=T0.format(4)), self.order("e", "t-e-k", "buy", 5, 5, at=T0.format(5)), self.order("z1", "z1", "buy", 1, 1, at=T0.format(6))], "t", day)
+        self.assertEqual((b.qty, b.total, b.cuts), (5, 2, []))                    # they buy back what they were short: nothing of ours is closed
+        b = paper.build_book([self.order("e", "t-e-k", "buy", .5, .5, at=T0.format(5)), self.order("z", "z", "sell", .3, .3, at=T0.format(6))], "t", day)
+        self.assertEqual((round(b.qty, 6), [round(q, 6) for _, q in b.cuts]), (.2, [-.3]))
+        b = paper.build_book([self.order("e", "t-e-k", "buy", 5, 5, at=T0.format(5), legs=[self.order("l", "leg", "sell", 5, 0, kind="stop", stop_price=None)]), self.order("x", "t-x-k-odd", "sell", 5, 0)], "t", day)
+        self.assertEqual((b.last_stop, b.n_exits), (None, 1))
+
+    def test_parts_of_a_share_are_owned_and_priced_like_whole_ones(self):
+        r = object.__new__(paper.Runner)
+        self.assertTrue(r.owns(paper.Book(qty=.4, total=.5), .5))
+        self.assertFalse(r.owns(paper.Book(qty=.4, total=-.5), -.5))
+        r.__dict__.update(prefix="t", planned={})
+        self.assertEqual(r.wrong_price(paper.Book(qty=5, entry_price=100.33, key="k"), [{"client_order_id": "x", "stop_price": "50"}]), 99.33)
+
+    def test_how_long_an_order_is_waited_for(self):
+        r, asked = object.__new__(paper.Runner), []
+        r.__dict__.update(cancel=lambda i: None, _wait=lambda i, seconds=None, **k: asked.append(seconds) or {"status": "canceled"})
+        self.assertTrue(r.cancel_and_settle([{"id": "a"}]))
+        self.assertEqual(asked, [10])
+
+
 class Protect(unittest.TestCase):
     """``ensure_protection`` and ``cover_part`` beside a broker of a few lines: what is sent, what is claimed."""
 
@@ -343,6 +368,27 @@ class Protect(unittest.TestCase):
             r.safe_book = lambda nb=nb: nb
             r.ensure_protection(self.book(5, {"qty": "7"}))
             self.assertEqual([x[0] for x in self.sent], [nb.qty] if sends else [])
+
+    def test_a_stop_without_a_size_in_the_answer_protects_nothing(self):
+        self.assertFalse(self.runner().covered(self.book(1, {"qty": None})))
+        for orders in (({"qty": None},), ({"qty": None}, {"qty": None, "client_order_id": "other"})):
+            r = self.runner(wrong_price=lambda b, s: None, cancel_and_settle=lambda o: True)
+            r.safe_book = lambda: self.book(1)
+            r.ensure_protection(self.book(1, *orders))
+            self.assertEqual([x[0] for x in self.sent], [1])
+
+    def test_less_than_a_share_and_a_stop_that_sells_at_once(self):
+        r, waits = self.runner(wrong_price=lambda b, s: None, cancel_and_settle=lambda o: True), []
+        real = r._wait
+        r._wait = lambda oid, **k: waits.append(k["seconds"]) or real(oid, **k)
+        r.safe_book = lambda: self.book(.5)
+        r.ensure_protection(self.book(.5, {"qty": "7"}))
+        self.assertEqual(([x[0] for x in self.sent], waits), ([.5], [3]))
+        r = self.runner()
+        r.ensure_protection(self.book(.5, last_stop=None))
+        self.assertEqual(self.sent[0][2], 99.0)
+        r = self.runner({"qty": "6", "filled_qty": "1"})                          # five still work, which is what is needed
+        self.assertTrue(r.ensure_protection(self.book(5)))
 
     def test_when_it_must_not_be_placed(self):
         for why, red in (("unknown", False), ("bare_too_long", True)):

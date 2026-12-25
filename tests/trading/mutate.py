@@ -36,7 +36,7 @@ from collections import Counter
 
 BASELINE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mutants.json")
 T = "tests.trading."
-# file -> (functions looked at, or None for all; tests that must notice, the quick ones first)
+# file[:part] -> (functions looked at, or None for all; tests that must notice, the quick ones first)
 TARGETS = {
     "trading/risk.py": (None, ["test_risk", "test_risk_edges", "test_mutants.Limits", "test_repairs.Risk", "test_live_guard.Risk", "test_live_guard.Filter"]),
     "trading/live_guard.py": (None, ["test_live_guard.Risk", "test_live_guard.Filter", "test_mutants.Filter", "test_repairs.Risk", "test_risk", "test_risk_edges"]),
@@ -46,8 +46,11 @@ TARGETS = {
     "trading/closer.py": (["runner_at_work", "Closer.reason", "coverage"], ["test_mutants.Closer", "test_closer.Judgement", "test_closer.Coverage", "test_closer.SetUp", "test_session.Verdict", "test_closer.OnlyOurs"]),
     # what decides about protection; the long sessions around it have their own tests (storm.py)
     "trading/paper.py": (["_num", "flag", "way", "AlpacaPaper.slow", "AlpacaPaper.cancel", "Runner._wait", "build_book", "own_fills", "Runner.owns", "Runner.covered", "Runner.cancel_and_settle", "Runner.wrong_price", "Runner.not_ours_to_protect",
-                          "Runner.ensure_protection", "Runner.cover_part", "Runner._flatten"],
+                          "Runner.ensure_protection", "Runner.cover_part"],
                          ["test_mutants.PaperHelpers", "test_mutants.Protect", "test_repairs.Answers", "test_repairs.Protection", "test_bundle.Ownership", "test_paper.Races"]),
+    # closing, in all three ways: the tests of the two that are not in use take a minute, so this is a part of its own
+    "trading/paper.py:exits": (["Runner._flatten"], ["test_repairs.Answers", "test_repairs.Protection", "test_bundle.Ownership", "test_paper.Races", "test_bracket_exit.Normal", "test_bracket_exit.BadAnswers",
+                                                     "test_stop_exit.Moving", "test_stop_exit.Compound"]),
 }
 CMP = {ast.Lt: ast.LtE, ast.LtE: ast.Lt, ast.Gt: ast.GtE, ast.GtE: ast.Gt, ast.Eq: ast.NotEq, ast.NotEq: ast.Eq,
        ast.In: ast.NotIn, ast.NotIn: ast.In, ast.Is: ast.IsNot, ast.IsNot: ast.Is}
@@ -256,6 +259,7 @@ def baseline(path=BASELINE) -> dict:
 
 def check(path, budget, seed, jobs, known, target=None, out=print) -> dict:
     only, names = target or (TARGETS[path][0], [T + n for n in TARGETS[path][1]])
+    path = path.partition(":")[0]
     start = time.monotonic()
     with open(path, encoding="utf-8") as f:
         src = f.read()
@@ -288,7 +292,7 @@ def check(path, budget, seed, jobs, known, target=None, out=print) -> dict:
         f"{count['reviewed']} reviewed ({count['gap']} of them a missing test), {len(new)} open")
     for line, (where, text, what, nth), r in sorted(new):
         out(f"   line {line:<5} {r['outcome']:<8} {what:<24} {f'(#{nth}) ' if nth > 1 else ''}{where}: {text}" + (f"   [{r['told']}]" if r["told"] else ""))
-    stale = [k for k in known if k[0] == path and total == done and k[1:] not in {m[0] for m in todo}]
+    stale = [k for k in known if k[0] == path and total == done and (only is None or any(k[1] == f or k[1].startswith(f + ".") for f in only)) and k[1:] not in {m[0] for m in todo}]
     for k in stale:
         out(f"   not in the code any more: {k[1:]}")
     return {"open": new, "done": done, "total": total, "count": count}
@@ -305,7 +309,7 @@ def main(argv=None):
     paths, known, start, rows = a.paths or list(TARGETS), baseline(), time.monotonic(), []
     for i, p in enumerate(paths):
         left = None if a.budget is None else max(0.0, a.budget - (time.monotonic() - start)) / (len(paths) - i)      # an even share of what is left
-        rows += [{"file": p, "in": k[0], "line": k[1], "change": k[2], "nth": k[3], "kind": "", "why": r["outcome"]} for _, k, r in check(p, left, a.seed, a.jobs, known)["open"]]
+        rows += [{"file": p.partition(":")[0], "in": k[0], "line": k[1], "change": k[2], "nth": k[3], "kind": "", "why": r["outcome"]} for _, k, r in check(p, left, a.seed, a.jobs, known)["open"]]
     if a.json:
         with open(a.json, "w", encoding="utf-8") as f:
             json.dump(rows, f, indent=1)

@@ -1,1 +1,1 @@
-{"panel": "d1", "note": "first panel"}
+{"panel": "d1", "half": "h1", "parts": 16, "cmd": "discovery.screen --n 6400 --seed 1 --last 2021-12-31", "note": "round 1: 6400 signals, training years only"}

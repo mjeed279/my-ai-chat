@@ -17,6 +17,8 @@ import os
 import re
 import sys
 
+from .sealed import log_key
+
 # lines of our own logs: when, what, and why; no order id, amount or price
 EVENT = frozenset(("t", "kind", "reason", "status", "no_stop_s", "bare_s", "seconds", "from", "to", "bars", "bars_live", "bars_over_45s", "bar_delay_s_p50", "bar_delay_s_p90",
                    "bar_delay_s_max", "sessions", "blocked", "blind"))
@@ -91,11 +93,21 @@ def result(r: dict, raw=None) -> dict:
 
 
 def seal(raw) -> dict[str, str]:
-    """{part: HMAC-SHA256 of it}. The key is the paper secret, which only the owner and the job have. Parts
-    apart, because the logs are gone after 90 days and the broker's records are not. After a new paper secret the old seals need the old one."""
-    key = os.environ.get("ALPACA_PAPER_SECRET", "")
-    if not key:
-        raise Private("no key to seal the records with")
+    """{part: HMAC-SHA256 of it}. The key is ``MYAI_LOG_KEY``, which only the owner and the job have and which opens
+    nothing at the broker. Parts apart, because the logs are gone after 90 days and the broker's records are not."""
+    try:
+        return _seal(raw, log_key())
+    except ValueError as e:
+        raise Private(f"no key to seal the records with: {e}") from None
+
+
+def fits(seals: dict | None, raw) -> bool:
+    """Are these the records that were sealed? Also with the paper secret, which was the key until 2026-12-25."""
+    old = os.environ.get("ALPACA_PAPER_SECRET", "")
+    return bool(seals) and (seals == seal(raw) or bool(old) and seals == _seal(raw, old))
+
+
+def _seal(raw, key: str) -> dict[str, str]:
     return {k: hmac.new(key.encode(), json.dumps(v, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode(), hashlib.sha256).hexdigest() for k, v in sorted(raw.items())}
 
 

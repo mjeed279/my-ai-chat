@@ -21,6 +21,7 @@ jobs:
     env:
       ALPACA_PAPER_KEY_ID: ${{ secrets.ALPACA_PAPER_KEY_ID }}
       ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
+      MYAI_LOG_KEY: ${{ secrets.MYAI_LOG_KEY }}
       GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4

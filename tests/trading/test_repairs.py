@@ -1,6 +1,8 @@
 """The repairs of 2026-12-24 (audit of 280 notes): each test fails on the version before it. The number is the note's."""
 import contextlib
+import hashlib
 import io
+import hmac
 import json
 import os
 import subprocess
@@ -419,7 +421,7 @@ class Protection(unittest.TestCase):
                     self.assertGreater((when - utc(11, 0)).total_seconds(), 1000)          # what it was like
 
     def test_2_no_session_that_nobody_can_stop(self):
-        env = {k: v for k, v in os.environ.items() if not k.startswith("GITHUB_")} | {"ALPACA_PAPER_KEY_ID": "PK-test", "ALPACA_PAPER_SECRET": "s"}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("GITHUB_")} | {"ALPACA_PAPER_KEY_ID": "PK-test", "ALPACA_PAPER_SECRET": "s", "MYAI_LOG_KEY": "a-key-for-tests-only-0123456789abcdef"}
         with tempfile.TemporaryDirectory() as d:
             p = subprocess.run([sys.executable, "-m", "trading.paper", "--log", os.path.join(d, "l")], env=env, capture_output=True, text=True, timeout=60)
         self.assertNotEqual(p.returncode, 0)
@@ -527,6 +529,45 @@ class Sealed(unittest.TestCase):
                 sealed.unseal(bad, key)
         self.assertEqual(sealed.read({"a.jsonl.sealed": blob, "x.txt": b"no"}, "secret"), text.decode())
         self.assertEqual(sealed.read({"a.jsonl": text}, ""), text.decode())        # the logs from before
+
+    def test_the_log_key_is_its_own(self):
+        """ChatGPT's review of 2026-12-25: no secret of the broker is a key for a log or a fingerprint."""
+        good, broker = "k3Y-" + "0123456789abcdefghijklmnopqrstuv", "PaperSecret0123456789abcdefghijklmnopqrs"
+        env = {"ALPACA_PAPER_KEY_ID": "PKTESTTESTTEST12", "ALPACA_PAPER_SECRET": broker}
+        self.assertEqual(sealed.log_key({**env, "MYAI_LOG_KEY": good}), good)
+        for bad in ("", "tiny", "a" * 64, broker, broker[:36], broker + "x", "x" * 20 + "PKTESTTESTTEST12" + "abcdefghijk"):
+            with self.assertRaises(ValueError) as e:
+                sealed.log_key({**env, "MYAI_LOG_KEY": bad})
+            self.assertFalse(bad and bad in str(e.exception))                        # it never repeats the key
+        old_text, old_proof = (hmac.new(broker.encode(), b"myai log " + w, hashlib.sha256).digest() for w in (b"text", b"proof"))
+        body = bytes(16) + sealed._xor(b"old", sealed._stream(old_text, bytes(16), 3))
+        old = sealed.OLD + hmac.new(old_proof, sealed.OLD + body, hashlib.sha256).digest() + body
+        with mock.patch.dict("os.environ", {**env, "MYAI_LOG_KEY": good}):
+            new = sealed.seal(b"new", sealed.log_key())
+            self.assertEqual(sealed.read({"1.sealed": old, "2.sealed": new}), "oldnew")
+            self.assertEqual(public.seal({"a": 1}), public._seal({"a": 1}, good))
+            self.assertEqual([public.fits(x, {"a": 1}) for x in (public._seal({"a": 1}, good), public._seal({"a": 1}, broker), public._seal({"a": 2}, broker), None, {})], [True, True, False, False, False])
+        with self.assertRaises(ValueError):
+            sealed.unseal(new, broker)
+        with mock.patch.dict("os.environ", {**env, "MYAI_LOG_KEY": ""}), tempfile.TemporaryDirectory() as d:
+            with self.assertRaises(public.Private):
+                public.seal({"a": 1})
+            path = os.path.join(d, "log.jsonl")
+            with open(path, "w") as f:
+                f.write("{}")
+            with self.assertRaises(ValueError):
+                sealed.main([path])
+            self.assertEqual(os.listdir(d), ["log.jsonl"])                            # nothing to upload
+
+    def test_without_a_log_key_nothing_is_entered_and_a_position_is_still_protected(self):
+        r, b, _, _ = make(utc(9, 55), today_path=hold)
+
+        def earlier(day):
+            sealed.log_key({})
+        r.earlier_fn, r.earlier_read = earlier, False
+        r.run(max_minutes=20)
+        self.assertIn("earlier_run_unknown", r.blocks)
+        self.assertFalse([o for o in b.orders_ if "-e-" in o["client_order_id"]])
 
     def test_208_the_output_of_the_runner_says_how_it_runs_and_not_what_it_trades(self):
         r, _, _, _ = make(utc(9, 40))

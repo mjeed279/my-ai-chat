@@ -471,7 +471,7 @@ class SetUp(unittest.TestCase):
         self.assertNotIn("inputs", text)
 
     def test_it_refuses_replace_and_a_missing_view_of_the_runner(self):
-        env = {"ALPACA_PAPER_KEY_ID": "PK-t", "ALPACA_PAPER_SECRET": "s"}
+        env = {"ALPACA_PAPER_KEY_ID": "PK-t", "ALPACA_PAPER_SECRET": "s", "MYAI_LOG_KEY": "a-key-for-tests-only-0123456789abcdef"}
         with mock.patch.dict(os.environ, env):
             os.environ.pop("GITHUB_TOKEN", None)
             with self.assertRaises(SystemExit):

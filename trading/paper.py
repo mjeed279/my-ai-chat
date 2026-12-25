@@ -78,7 +78,7 @@ from dataclasses import dataclass, field
 from datetime import date, datetime, time, timedelta, timezone
 
 from .alpaca_data import NY, _get, fetch_bars, to_session_rows
-from . import exposure, public, pulse, run_journal
+from . import exposure, public, pulse, run_journal, sealed
 from .guard import assert_paper
 from .hours import close_time, regular
 from .models import Bar, Position, Signal
@@ -2307,7 +2307,10 @@ def main(argv=None) -> int:
     bars = lambda s, start, end: live_bars(s, start, end, key, secret, getter=_bars_http)
     closer = (lambda: at_work(repo, token, "paper-closer.yml", True)) if repo and token else None
     run_id = os.environ.get("GITHUB_RUN_ID", "")
-    earlier = (lambda day: run_journal.unresolved(repo, token, run_id, day, attempt=int(os.environ.get("GITHUB_RUN_ATTEMPT") or 1))) if repo and token else None
+    def earlier(day):
+        sealed.log_key()                       # no key: this log could not be kept, so nothing may be entered (it blocks, it does not end the session)
+        return run_journal.unresolved(repo, token, run_id, day, attempt=int(os.environ.get("GITHUB_RUN_ATTEMPT") or 1))
+    earlier = earlier if repo and token else None
     raw = lambda s, start, end: live_bars(s, start, end, key, secret, getter=_bars_http, raw=True)
     beat = pulse.Pulse("paper-trading")            # what the watchdog outside can read of a running job
     if a.action == "run":

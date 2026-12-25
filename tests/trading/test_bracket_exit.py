@@ -554,7 +554,7 @@ class Experiment(unittest.TestCase):
             type(x).quote = property(lambda s: lambda sym: b._last().close, lambda s, v: None)
             return x
         out, old = io.StringIO(), signal.getsignal(signal.SIGTERM)
-        with tempfile.TemporaryDirectory() as d, mock.patch.object(module, name, make), mock.patch.dict("os.environ", {"GITHUB_ACTIONS": "true" if github else "", "ALPACA_PAPER_KEY_ID": "PK-test", "ALPACA_PAPER_SECRET": "s"}), contextlib.redirect_stdout(out):
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(module, name, make), mock.patch.dict("os.environ", {"GITHUB_ACTIONS": "true" if github else "", "ALPACA_PAPER_KEY_ID": "PK-test", "ALPACA_PAPER_SECRET": "s", "MYAI_LOG_KEY": "a-key-for-tests-only-0123456789abcdef"}), contextlib.redirect_stdout(out):
             path = os.path.join(d, "o.json")
             try:
                 code = module.main([*argv, "--send-paper-orders", "--out", path])

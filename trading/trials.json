@@ -339,6 +339,20 @@
       "note": "Recalculation with the final simulators (#156), not new evidence: the period had been seen by earlier trials. Counted as trials to be on the dear side.",
       "result": "no_edge_after_costs for every model, horizon and slippage judged",
       "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/51826499911"
+    },
+    {
+      "date": "2026-12-25",
+      "strategy": "order-flow models on the SIP tape with the final simulators, 118 sessions",
+      "configs": 24,
+      "symbols": [
+        "SPY",
+        "QQQ",
+        "IWM"
+      ],
+      "period": "118 sessions to 2026-12-24 (120 asked for)",
+      "note": "Recalculation with the final simulators (#156), not new evidence: the period had been seen by earlier trials. Counted as trials to be on the dear side.",
+      "result": "no_edge_after_costs for every model, horizon and slippage judged",
+      "evidence": "https://github.com/mjeed279/my-ai-chat/actions/runs/51829359471"
     }
   ]
 }

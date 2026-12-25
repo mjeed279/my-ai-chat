@@ -31,7 +31,7 @@ import urllib.parse
 from datetime import datetime, timezone
 
 from .bracket_probe import Probe
-from .paper import CALL_S, EPS, FINAL, AlpacaPaper, BrokerError, _filled, _http, _num, iex_quote
+from .paper import CALL_S, FINAL, AlpacaPaper, BrokerError, _filled, _http, _num, iex_quote
 from .race_probe import MAX_USD
 from .stop_probe import NOT_SHOWN, Halt, StopProbe, brief, logged, quietly, run_ok
 

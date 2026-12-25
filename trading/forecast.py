@@ -38,7 +38,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import math
 import os
 import re
 
@@ -52,7 +51,6 @@ from .ml import RENT_BPS, _fees, _one_way, _shares, corr, fills, harsher, load, 
 
 COST_BPS = 2 * (0.37 + 0.25) + 0.28       # a quiet bar; used only for rows that bring no cost of their own
 HORIZONS = (1, 3, 6)                        # 5-minute bars: 5, 15, 30 minutes
-BARS_PER_DAY = 78
 TS_EVERY = 6                                # tsfresh decisions every 30 minutes
 TS_WINDOW = 60                              # one-minute returns per tsfresh window
 TS_PARAMS = {

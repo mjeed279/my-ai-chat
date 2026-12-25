@@ -30,6 +30,8 @@ import math
 
 import numpy as np
 
+from .opportunity import ranks
+
 # measures that are price levels relative to a point of the same day: never judge them vs 0
 LEVELS = ("ret_open", "vwap_dist", "poc_dist")
 # the order-flow study's published 5-minute ICs (trials.json): run -> days, IC by measure
@@ -38,17 +40,12 @@ PUBLISHED = {"40-day run 50964901940": (39, {"ret_open": -0.16, "vwap_dist": -0.
 FIRST, LAST, STEP, SESSION = 15, 380, 5, 390
 
 
-def _rank(x: np.ndarray) -> np.ndarray:
-    _, inv, cnt = np.unique(x, return_inverse=True, return_counts=True)
-    return (np.cumsum(cnt) - (cnt + 1) / 2)[inv]
-
-
 def rank_ic(x, y) -> float:
     """Rank correlation; NaN when a side is constant. Missing values are refused."""
     x, y = np.asarray(x, float), np.asarray(y, float)
     if not (np.isfinite(x).all() and np.isfinite(y).all()):
         raise ValueError("missing values in a rank correlation")
-    a, b = _rank(x), _rank(y)
+    a, b = ranks(x), ranks(y)
     if len(x) < 2 or np.ptp(a) == 0 or np.ptp(b) == 0:
         return float("nan")
     return float(np.corrcoef(a, b)[0, 1])

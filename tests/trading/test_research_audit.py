@@ -202,7 +202,8 @@ class Ml(unittest.TestCase):
     def test_a_candidate_must_survive_the_loss_limits(self):
         rng = np.random.default_rng(0)
         good = [trade(v, d) for d, v in zip(DAYS, 60 + 20 * rng.normal(size=400))]
-        self.assertEqual(self.ml.summarize(good, DAYS, 1)["verdict"], "candidate_for_paper_trading")
+        fine = {k: good for k in self.ml.LIQUIDITY}
+        self.assertEqual(self.ml.summarize(good, DAYS, 1, fine)["verdict"], "candidate_for_paper_trading")
         crash = [trade(-450, d) for d in DAYS[:5]] + good[5:]
         s = self.ml.summarize(crash, DAYS, 1)
         self.assertEqual((s["verdict"], s["with_loss_limits"]["halted_on"]), ("stopped_by_loss_limits", str(DAYS[4])))
@@ -301,7 +302,7 @@ class Flow(unittest.TestCase):
     def test_the_decision_does_not_know_the_exit_spread(self):
         """Exits of the test days get a spread of 1,000 bps: the same trades are entered, and lose it."""
         f = self.flow
-        d = f.add_targets_and_cross(self.load(self.rows(25)), (5,))       # one fold: no altered day is ever trained on
+        d = f.add_targets_and_cross(self.load(self.rows(25, touch_size=6000.0, depth_imb=0.0)), (5,))       # one fold: no altered day is ever trained on
         dear = d.copy()
         late = dear["date"] >= sorted(d["date"].unique())[20]
         dear.loc[late, "exit_half_5"] = 1000.0
@@ -327,7 +328,7 @@ class Flow(unittest.TestCase):
     def test_orders_larger_than_the_touch_are_reported(self):
         f = self.flow
         for size, share in ((60.0, 0.0), (20.0, 1.0)):
-            x = f.add_targets_and_cross(self.load(self.rows(1).assign(touch_size=size)), (5,))
+            x = f.add_targets_and_cross(self.load(self.rows(1).assign(touch_size=size, depth_imb=0.0)), (5,))
             trades, lost = f._trade(x, np.ones(len(x), int), 5, 0.0)
             self.assertAlmostEqual(f._summary(trades, lost, sorted(x["date"].unique()), 1)["beyond_touch"], share, delta=.35 if share else 0)
 
@@ -454,7 +455,8 @@ class Statistics(unittest.TestCase):
         from tests.trading.test_batch1b import group
         bars = synthetic(60, symbol="QQQ", seed=5, start=date(2019, 1, 7), daily_vol=.02)
         _, cfg, _ = B.config("phase1")
-        silent = [SimpleNamespace(**{**b.__dict__, "volume": float("nan")}) for b in bars]
+        # One known volume a day: without any the strategy enters nothing (note 124).
+        silent = [SimpleNamespace(**{**b.__dict__, "volume": b.volume if b.ts.time() == time(9, 30) else float("nan")}) for b in bars]
         rows, *_ = O.base_run(group(silent), cfg)
         self.assertTrue(rows)
         self.assertTrue(all(np.isnan(r.x[0]) for r in rows))
@@ -546,9 +548,9 @@ class LeverageRisk(unittest.TestCase):
         r = np.full(300, 0.001)
         a, b = simulate(r, paths=20), simulate(r, paths=20, daily_low=np.full(300, -0.03))
         self.assertEqual((a["intraday"], b["intraday"]), (False, True))
-        self.assertEqual(a["4x"]["maxdd_median"], 0.0)
-        self.assertAlmostEqual(b["4x"]["maxdd_median"], 0.12, places=4)
-        self.assertEqual(a["4x"]["annual_median"], b["4x"]["annual_median"])
+        self.assertEqual(a["2x"]["maxdd_median"], 0.0)                                     # 2x: at 4x such a low is a forced sale (test_limits)
+        self.assertAlmostEqual(b["2x"]["maxdd_median"], 0.06, places=4)
+        self.assertEqual(a["2x"]["annual_median"], b["2x"]["annual_median"])
         c = simulate(r, paths=20, daily_low=np.full(300, -0.25))["4x"]                     # empty before the close came back
         self.assertEqual((c["p_ruin"], c["maxdd_median"], c["annual_median"]), (1.0, 1.0, -1.0))
         for bad in (dict(daily_ret=np.array([])), dict(daily_ret=np.array([.1, np.nan])), dict(daily_ret=r, daily_low=r)):

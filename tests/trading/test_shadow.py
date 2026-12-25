@@ -24,9 +24,8 @@ class Shadow(unittest.TestCase):
     def test_book_equals_the_engine(self):
         """Recording must not change a single trade."""
         from trading.backtest import Backtester
-        from trading.costs import NBBO
         from trading.strategies.noise import NoiseBoundaryMomentum
-        res = Backtester(NoiseBoundaryMomentum(allow_short=True, trade_from=DAYS[20]), RiskLimits(allow_short=True), NBBO, 20000).run(BARS)
+        res = Backtester(NoiseBoundaryMomentum(allow_short=True, trade_from=DAYS[20]), RiskLimits(allow_short=True), S.COSTS, 20000, **S.AS_LIVE).run(BARS)
         self.assertGreater(len(res.trades), 10)
         got = [r["outcome"]["net_usd"] for r in self.book["ledger"] if r["decision"] == "executed"]
         self.assertEqual(got, [round(t.net_pnl, 2) for t in res.trades])

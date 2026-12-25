@@ -301,16 +301,17 @@ def activities(broker: AlpacaPaper, day: str) -> list[dict]:
     """Every raw execution of the account on that New York day."""
     d = date.fromisoformat(day)
     a, b = (datetime(x.year, x.month, x.day, tzinfo=NY).astimezone(timezone.utc) for x in (d, d + timedelta(days=1)))
-    out, token = [], None
+    out, token, seen = [], None, set()
     for _ in range(200):
         q = urllib.parse.urlencode({"after": a.strftime("%Y-%m-%dT%H:%M:%SZ"), "until": b.strftime("%Y-%m-%dT%H:%M:%SZ"), "direction": "asc", "page_size": 100, **({"page_token": token} if token else {})})
         page = broker._call("GET", f"/v2/account/activities/FILL?{q}", shape=(list, ()))
         out += [{k: x.get(k) for k in FILL} for x in page]
         if len(page) < 100:
             return out
-        if page[-1]["id"] == token:
-            raise RuntimeError("executions: no progress between pages")
         token = page[-1]["id"]
+        if token in seen:
+            raise RuntimeError("executions: no progress between pages")
+        seen.add(token)
     raise RuntimeError("too many executions")
 
 

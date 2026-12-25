@@ -1,9 +1,10 @@
 """Plain data types shared by the engine. Times are exchange-local and naive.
 
 ``Bar`` and ``Signal`` carry what a feed or a strategy said, right or wrong: ``live_guard`` has to
-hold a broken bar to name what is wrong with it. They are therefore checked where they enter
-(``data.validate`` in the loader and the backtester, ``live_guard.BarFilter`` live, ``bad_signal``
-and ``RiskManager.size`` for signals). ``Trade`` is a fact the engine produced: it refuses nonsense.
+hold a broken bar to name what is wrong with it. What "wrong" means stands here once: ``bad_bar`` and
+``bad_signal``. Every way into an engine asks them (``data.validate`` in the loaders and the backtester,
+``live_guard.BarFilter`` live, the backtester and ``RiskManager.size`` for signals), and a test walks the
+source for a ``Bar(`` made anywhere else. ``Trade`` is a fact the engine produced: it refuses nonsense.
 """
 
 from __future__ import annotations
@@ -41,6 +42,22 @@ class Signal:
     stop: float | None = None
     target: float | None = None
     reason: str = ""
+
+
+def bad_bar(b) -> str | None:
+    """What makes this bar impossible, or None. An unknown volume (NaN) is no fault: it is known to be unknown."""
+    px = (b.open, b.high, b.low, b.close)
+    if any(isinstance(x, bool) or not isinstance(x, (int, float)) for x in (*px, b.volume)):
+        return "a field that is not a number"
+    if not all(math.isfinite(x) and x > 0 for x in px):
+        return "non-positive or non-finite price"
+    if b.high < max(b.open, b.close) or b.low > min(b.open, b.close):
+        return "OHLC inconsistent"
+    if not (math.isnan(b.volume) or 0 <= b.volume < math.inf):
+        return f"impossible volume {b.volume}"
+    if not isinstance(b.symbol, str) or not b.symbol or not isinstance(b.ts, datetime) or b.ts.tzinfo is not None:
+        return "no symbol, or a time that is not exchange-local"
+    return None
 
 
 def bad_signal(s: Signal) -> bool:

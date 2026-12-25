@@ -133,7 +133,7 @@ class Measures(unittest.TestCase):
         self.assertIsNone(r["latency_s"])                    # updated_at is the cancel, not the fill
 
     def test_only_calibrated_costs_can_name_a_candidate(self):
-        good = {"trades": 200, "dsr": .99, "avg_r": .1, "profit_factor": 1.5}
+        good = {"trades": 200, "dsr": .99, "avg_r": .1, "profit_factor": 1.5, "total_return": .1}
         with mock.patch.object(ev, "summarize", lambda *a, **k: good):
             said = [ev.evaluate(synthetic(25), costs=c, from_day=22)["verdict"] for c in (DYNAMIC, NBBO, CostModel(), None, ev.ZERO)]
         self.assertEqual(said, ["candidate_for_paper_trading"] * 2 + ["fixed_costs_only"] * 3)

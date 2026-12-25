@@ -26,7 +26,8 @@ Caveat: a bar only says that the price went below the limit, not how far it was 
 order filled, so a passive fill is charged the move to the bar's close: pessimistic by
 about one tick on real bars (0.15 bps on QQQ), more on coarse synthetic bars.
 
-Every filled entry exits with a market order h minutes after the fill (same session).
+Every filled entry exits with a market order h minutes after the fill (same session). Fees and borrowed
+shares are the same for every order type and are not charged: this compares orders, it does not earn.
 Reported per order type, h and window: fill rate, mean net bps per filled trade, net bps
 per decision (missed = 0), and for missed decisions what a market order would have made.
 
@@ -40,7 +41,8 @@ import json
 import os
 
 from .atomic import write_json
-from .data import load_csv
+from .costs import BORROW_ANNUAL
+from .data import load_csv, provenance
 from .hours import regular
 from .horizon import NBBO_SLIPPAGE_BPS, sessions
 from .models import Bar
@@ -145,7 +147,7 @@ def main(argv=None) -> int:
         q, frac = cal[sym]["half_spread_bps"], cal[sym]["spread_over_range"]["p50"]
         bars = regular(load_csv(os.path.join(a.csv_dir, f"{sym}.csv"), sym))
         cases = {"rows": q["p50"], "range": by_range(q["p50"], frac), "p90": q["p90"]}
-        res[sym] = {"half_spread_bps_p50": q["p50"], "half_spread_bps_p90": q["p90"], "spread_over_range_p50": frac,
+        res[sym] = {"data": provenance(os.path.join(a.csv_dir, f"{sym}.csv")), "borrow_bps_per_short_not_charged": round(BORROW_ANNUAL / 360 * 1e4, 3), "half_spread_bps_p50": q["p50"], "half_spread_bps_p90": q["p90"], "spread_over_range_p50": frac,
                     **{k: study(bars, hs) for k, hs in cases.items()}}
         for k, what in (("rows", f"p50 {q['p50']} bps"), ("range", f"{frac} of the last bar's range, at least p50"), ("p90", f"p90 {q['p90']} bps")):
             print(f"\n## {sym}: national half-spread {what} (+{NBBO_SLIPPAGE_BPS} bps slippage on market fills)")

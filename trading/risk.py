@@ -75,6 +75,15 @@ class RiskManager:
             self.day_halted = True
         return self.halted or self.day_halted
 
+    def dip(self, equity: float) -> bool:
+        """``update`` for a point inside a bar that may have been touched: it can stop trading, but a
+        low, or a guess of one, never becomes the peak or the equity of record."""
+        if not math.isfinite(equity) or equity <= self.day_start * (1 - self.limits.max_daily_loss_frac):
+            self.day_halted = True
+        if equity <= self.peak * (1 - self.limits.max_drawdown_frac):
+            self.halted = True
+        return self.halted or self.day_halted
+
     def size(
         self,
         signal: Signal,

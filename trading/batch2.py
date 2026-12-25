@@ -17,7 +17,7 @@ from . import leverage40 as V
 from . import opportunity as O
 from . import sizing as S
 from .batch1b import config
-from .data import load_csv
+from .data import load_csv, provenance
 
 
 def leverage(csv: str) -> dict:
@@ -29,7 +29,7 @@ def leverage(csv: str) -> dict:
     net = sum(r.trade.net_pnl for r in rows) / sum(r.trade.qty * r.trade.entry_price for r in rows)
     out = V.study(paths, net)
     out["volatility"] = V.volatility_forecasts(good)
-    return {"study": "leverage to 40x", "trades": len(rows), "sessions": len(paths), "net_bps": round(net * 1e4, 3), "data_sha256": C.sha256(csv), **out}
+    return {"study": "leverage to 40x", "data": provenance(csv), "trades": len(rows), "sessions": len(paths), "net_bps": round(net * 1e4, 3), "data_sha256": C.sha256(csv), **out}
 
 
 def main(argv=None) -> int:

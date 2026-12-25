@@ -1,6 +1,7 @@
 import copy
 import os
 import unittest
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 from types import SimpleNamespace
 
@@ -29,6 +30,11 @@ def group(bars):
     return out
 
 
+def liquid(bars):
+    """QQQ trades about this much; the synthetic 1,000-5,000 shares a minute would split the exits of these books."""
+    return [replace(b, volume=b.volume * 100) for b in bars]
+
+
 def flat_day(prices, d=D0, vol=1e6):
     """Bars with open=high=low=close, one minute apart from 09:30."""
     t = datetime.combine(d, time(9, 30))
@@ -39,7 +45,7 @@ def flat_day(prices, d=D0, vol=1e6):
 class Batch1b(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.bars = synthetic(120, symbol="QQQ", seed=5, start=D0, daily_vol=0.02)
+        cls.bars = liquid(synthetic(120, symbol="QQQ", seed=5, start=D0, daily_vol=0.02))
         cls.reg, cls.cfg, _ = B.config("phase1")
         cls.good = group(cls.bars)
         cls.rows, cls.rets, cls.eq = O.base_run(cls.good, cls.cfg)
@@ -136,7 +142,7 @@ class Batch1b(unittest.TestCase):
             c = C.DatedCosts(self.cfg["costs"])
             lim = RiskLimits(allow_short=True, max_drawdown_frac=1.0, risk_per_trade=.0025 * k, max_position_frac=.25 * k, max_gross_frac=100)
             res = Backtester(C.Dated(O.Signals(allow_short=True, trade_from=sorted(self.good)[20]), c), lim, c, 100_000.0, max_participation=None).run(self.bars)
-            h = S.Book(self.rows, self.good, sorted(self.eq), self.cfg, margin=False).history(float(k))
+            h = S.Book(self.rows, self.good, sorted(self.eq), self.cfg, margin=False, share=None).history(float(k))
             self.assertAlmostEqual(1e5 * np.prod(1 + h["rets"]), res.equity_curve[-1][1], places=4)
             if k == 16:
                 self.assertGreater(sum(r["halt"] for r in h["rows"]), 5)

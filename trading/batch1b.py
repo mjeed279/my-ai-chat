@@ -22,7 +22,7 @@ import numpy as np
 from . import confirm as C
 from . import opportunity as O
 from . import sizing as S
-from .data import load_csv
+from .data import load_csv, provenance
 
 REG = os.path.join(C.PREREG, "batch1b.json")
 LOCK = os.path.join(C.PREREG, "batch1b.lock.json")
@@ -47,6 +47,7 @@ def config(phase: str) -> tuple[dict, dict, dict]:
     with open(REG, encoding="utf-8") as f:
         reg = json.load(f)
     cfg = copy.deepcopy(C.load_prereg("qqq-2016-2023"))
+    cfg["costs"]["taf_max"] = 8.3               # the frozen registration names no cap: only its own code runs without one
     cfg["costs"]["sec_fee_usd_per_million"] += reg["sec_fee_usd_per_million_after_2023"]
     if phase == "phase2":
         cfg["data"].update(start=reg["data"]["confirm_download_from"], end=reg["data"]["confirm"][1])
@@ -110,7 +111,7 @@ def main(argv=None) -> int:
             p1 = json.load(f)
         ex = [r for r in p1["rows"] if r[0][:10] <= reg["data"]["explore"][1]]
         res = O.phase2(good, cfg, reg["data"]["confirm"][0], ex, p1["passing"], cfg["test"])
-    res = {"id": "batch1b", "phase": a.cmd, "data_sha256": C.sha256(a.csv), "lock_sha256": C.sha256(LOCK), "python": platform.python_version(),
+    res = {"id": "batch1b", "data": provenance(a.csv), "phase": a.cmd, "data_sha256": C.sha256(a.csv), "lock_sha256": C.sha256(LOCK), "python": platform.python_version(),
            "numpy": np.__version__, "commit": os.environ.get("GITHUB_SHA"), "run": os.environ.get("GITHUB_RUN_ID"),
            "missing": C.missing_report(expected, good, bad), **res}
     with open(a.out, "w", encoding="utf-8") as f:

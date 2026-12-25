@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "description": "The tools of engineering-studio.yml. Renew: npm install --package-lock-only --ignore-scripts, and read the difference.",
+  "dependencies": {"repomix": "1.19.0", "@fission-ai/openspec": "1.2.0", "bmad-method": "7.3.0"}
+}

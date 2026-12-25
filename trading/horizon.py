@@ -6,7 +6,8 @@ For each holding period h (minutes) and time of day, with fills as in the backte
 - move_bps: mean |return| over the holding period, the most any signal could earn
   per trade if it always knew the direction;
 - cost_bps: round trip from the cost model (entry and exit, each priced from the bar
-  before the fill, size = ``notional`` dollars) plus sell-side fees;
+  before the fill, size = ``notional`` dollars) plus sell-side fees of the day. A short would pay
+  ``borrow_bps_per_short_not_charged`` more: the study asks about both directions together;
 - oracle_bps = move - cost: negative means even perfect direction loses;
 - need_hit: directional accuracy needed to break even when wins and losses have the
   mean size, (1 + cost/move) / 2;
@@ -29,8 +30,8 @@ from collections import defaultdict
 from datetime import time
 
 from .atomic import write_json
-from .costs import DYNAMIC, CostModel
-from .data import load_csv
+from .costs import BORROW_ANNUAL, DYNAMIC, CostModel
+from .data import load_csv, provenance
 from .hours import regular
 from .models import Bar
 
@@ -76,6 +77,7 @@ def study(bars: list[Bar], cost: CostModel, horizons=HORIZONS, notional: float =
     acc = defaultdict(lambda: {"n": 0, "move": 0.0, "cost": 0.0, "hit": 0, "hit_n": 0})
     r1_pairs = [0.0, 0.0, 0.0, 0]          # sum x*y, sum x^2, sum y^2, n (one-minute returns)
     for s in sessions(bars):
+        today = cost.on(s[0].ts.date()) if hasattr(cost, "on") else cost         # the fees of that day
         opens = [b.open for b in s]
         for i in range(1, len(s)):
             if s[i - 1].close > 0 and s[i].close > 0 and i >= 2:
@@ -92,7 +94,7 @@ def study(bars: list[Bar], cost: CostModel, horizons=HORIZONS, notional: float =
                     continue
                 move = abs(opens[x] / opens[e] - 1) * 1e4
                 qty = max(1, math.floor(notional / opens[e]))
-                c = cost.cost_bps(s[t], qty) + cost.cost_bps(s[x - 1], qty) + _fee_bps(cost, qty, opens[x])
+                c = today.cost_bps(s[t], qty) + today.cost_bps(s[x - 1], qty) + _fee_bps(today, qty, opens[x])
                 for key in ((h, "all"), (h, bucket(s[e].ts.time()))):
                     a = acc[key]
                     a["n"] += 1
@@ -146,7 +148,7 @@ def main(argv=None) -> int:
     for sym in a.symbols.split(","):
         cost = calibrated(cal[sym]) if a.costs == "calibrated" else (DYNAMIC if a.costs == "dynamic" else FIXED)
         bars = regular(load_csv(os.path.join(a.csv_dir, f"{sym}.csv"), sym))
-        res[sym] = study(bars, cost, notional=a.notional)
+        res[sym] = {"data": provenance(os.path.join(a.csv_dir, f"{sym}.csv")), "borrow_bps_per_short_not_charged": round(BORROW_ANNUAL / 360 * 1e4, 3), **study(bars, cost, notional=a.notional)}
         print(f"\n## {sym} ({a.costs} costs, {len(bars)} bars, lag-1 autocorrelation {res[sym]['lag1_ac']})")
         print(table(res[sym]["rows"]))
         print("\nbreak-even accuracy by round-trip cost (bps):")

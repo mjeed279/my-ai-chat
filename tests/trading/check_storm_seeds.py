@@ -12,7 +12,8 @@ import sys
 
 from tests.trading.storm import flaws
 
-SETTINGS = {"hard": {"mode": "stop", "hard": True}, "near": {"mode": "stop", "near": True}, "stop": {"mode": "stop"}, "cancel": {"mode": "cancel"}}
+SETTINGS = {"hard": {"mode": "stop", "hard": True}, "near": {"mode": "stop", "near": True}, "stop": {"mode": "stop"}, "cancel": {"mode": "cancel"},
+            "live": {"mode": "cancel", "speed": 0.35, "bold": False}}       # the runner as it is, at the speed measured live
 OUTSIDE = {("entry", "requests failed")}
 OLD_EXIT = OUTSIDE | {("exit", "slow fill"), ("exit", "requests failed"), ("exit", "runner died")}      # ``cancel`` takes the stop away: known, counted
 
@@ -27,10 +28,10 @@ def main(argv=None):
     bad = 0
     for name, seed, want in todo[i::n]:
         kw = dict(SETTINGS[name])
-        out, runs, b, status = flaws(seed, True, kw.pop("mode"), speed=1, bold=True, **kw)
+        out, runs, b, status = flaws(seed, True, kw.pop("mode"), **{"speed": 1, "bold": True, **kw})
         over = b.facts["over"]
         wrong = list(out)
-        wrong += [f"{o['part']} {o['s']} s: {o['why']}" for o in over if (o["part"], o["why"]) not in (OLD_EXIT if name == "cancel" else OUTSIDE)]
+        wrong += [f"{o['part']} {o['s']} s: {o['why']}" for o in over if (o["part"], o["why"]) not in (OLD_EXIT if name in ("cancel", "live") else OUTSIDE)]
         if over and not want["now"]:
             wrong.append(f"was within the limit, now {[(o['part'], o['s']) for o in over]}")
         if over and not (status == "breach" and b.facts["red"]):

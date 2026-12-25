@@ -114,6 +114,7 @@ class Closer:
         self.full_at: datetime | None = None
         self.bare_since: datetime | None = None
         self.alone_since: datetime | None = None
+        self.fine_at: datetime | None = None         # the last look that showed nothing held, or all of it covered
         self.acted = False
 
     def reason(self, b, close: datetime) -> str | None:
@@ -121,8 +122,13 @@ class Closer:
         now = self.r.now()
         if not b.qty:
             self.bare_since = self.alone_since = None
+            self.fine_at = now
             return None
-        self.bare_since = None if self.r.covered(b) else self.bare_since or now
+        if self.r.covered(b):
+            self.bare_since, self.fine_at = None, now
+        elif self.bare_since is None:                # looks that failed since the last good one count as well, up to ``GRACE``
+            since = now if self.fine_at is None else min(now, self.fine_at + LOOK_S * timedelta(seconds=1))
+            self.bare_since = max(since, now - GRACE)
         absent = False
         try:
             absent = not self.alive_fn()

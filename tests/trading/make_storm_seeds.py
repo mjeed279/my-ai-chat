@@ -6,7 +6,7 @@ import os
 import sys
 
 HERE = os.path.join(os.path.dirname(__file__), "storm_seeds.json")
-SETTINGS = {"hard": {"mode": "stop", "hard": True}, "near": {"mode": "stop", "near": True}, "stop": {"mode": "stop"}, "cancel": {"mode": "cancel"}}
+SETTINGS = {"hard": {"mode": "stop", "hard": True}, "near": {"mode": "stop", "near": True}, "stop": {"mode": "stop"}, "cancel": {"mode": "cancel"}, "live": {"mode": "cancel"}}
 
 
 def main(folder):
@@ -18,6 +18,11 @@ def main(folder):
             for line in open(path, encoding="utf-8"):
                 r = json.loads(line)
                 now[name, r["seed"]] = r
+        before = os.path.join(folder, f"{name}_before.jsonl")          # the same session with older code: once over is enough
+        for line in open(before, encoding="utf-8") if os.path.exists(before) else ():
+            r = json.loads(line)
+            if r.get("over"):
+                old.setdefault(name, {}).setdefault(str(r["seed"]), {"was": f"{r['over'][0]['part']} {r['over'][0]['s']}"})
     out = {}
     for name in SETTINGS:
         rows = {}

@@ -100,7 +100,7 @@ class Dead(unittest.TestCase):
         blind = next(e for e in x["cr"].events if e["kind"] == "closer_blind")
         self.assertEqual((blind["cause"], x["red"], x["rep"]["status"]), ("broker", True, "breach"))   # no promise while the broker is away
         self.assertEqual(x["b"].held_for_stops("sell"), 20)                                             # and the stop comes right after
-        self.assertLess(x["rep"]["positions"][0]["no_stop_s"], 125 + 5)
+        self.assertLess(x["rep"]["positions"][0]["no_stop_s"], 120 + 1)                                 # the failed looks count: no further wait
 
     def test_two_living_processes_at_once(self):
         """Nobody dies. Slow requests make the closer impatient: still one stop, one exit, and the right size."""

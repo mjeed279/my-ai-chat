@@ -64,12 +64,28 @@ class Storm(unittest.TestCase):
     def test_sessions_that_were_over_the_limit_stay_under_it(self):
         """One seed for each cause that could be removed (coordination/results/entry-exit-causes.md). Those whose
         cause is the broken connection itself are listed there and are still over."""
-        for seed in (11, 13, 14, 18, 26, 290, 322):
+        for seed in (13, 14, 18, 26, 290, 322):
             with self.subTest(entry=seed):
                 self.assertLess(self.longest(seed, "entry", hard=True), 5)
         for seed in (0, 20, 165, 266):
             with self.subTest(exit=seed):
                 self.assertEqual((self.longest(seed, "exit", near=True), self.longest(seed, "other", near=True)), (0.0, 0.0))
+
+    def test_a_broker_that_answers_wrongly_all_the_time_is_a_breach_and_said_so(self):
+        """Seed 11 was in the list above with the old closer: 40 % of all answers are useless, and which ones changes
+        with every request more. It is over again (12 to 15 s). No excuse: a breach, a red job, and the reason named."""
+        out, runs, b, status = flaws(11, closer=True, mode="stop", hard=True)
+        self.assertEqual((out, status, any(r.failed for r in runs)), ([], "breach", True))
+        self.assertEqual([(x["part"], x["why"], x["failed_requests"] >= 20) for x in b.facts["over"]], [("entry", "requests failed", True)])
+
+    def test_the_runner_dies_beside_a_nearly_perfect_broker(self):
+        """Seeds never used before 2026-12-25: with the closer of #148 the entry was bare for 55.4, 9.6 and 54.0 s."""
+        for seed in (340, 509, 581):
+            with self.subTest(seed=seed):
+                out, _, b, _ = flaws(seed, closer=True, mode="cancel")
+                self.assertEqual(out, [])
+                self.assertGreater(b.facts["entries"], 0)
+                self.assertLess(b.facts["entry"], 5)
 
     def test_a_failed_look_after_an_entry_is_repeated_in_seconds(self):
         looks, sent = [], []

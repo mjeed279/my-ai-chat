@@ -91,9 +91,10 @@ export function decide(now, w, runs, beat = {}) {
     if (beat.unread) return is({ act: 'none', why: 'running, but its heartbeat cannot be read', alert: true });
     const sick = !beat.word ? age > GRACE && ['in progress on GitHub without any heartbeat', began + GRACE * MIN]
       : beat.age > SILENT ? [`silent for ${Math.round(beat.age)} minutes`, now - (beat.age - SILENT) * MIN]
-      : beat.word === 'stuck' ? ['its loop is stuck', beat.since]
-      : beat.word === 'blind' && now - beat.since > 5 * MIN && ['it cannot read the broker', beat.since];
-    if (sick) return is({ act: waiting ? 'none' : 'start', why: `${sick[0]}: cancel run ${active.id} by hand, the queued one takes over`, alert: true, since: sick[1] });
+      : beat.word === 'stuck' ? ['its loop is stuck', beat.whole ? null : beat.since]
+      : beat.word === 'blind' && now - beat.since > 5 * MIN && ['it cannot read the broker', beat.whole ? null : beat.since + 5 * MIN];
+    const then = beat.word === 'blind' ? `is Alpaca down? Then nothing here helps; if not, cancel run ${active.id} by hand` : `cancel run ${active.id} by hand, the queued one takes over`;
+    if (sick) return is({ act: waiting ? 'none' : 'start', why: `${sick[0]}: ${then}`, alert: true, since: sick[1] });
     if (!waiting && age >= w.limit - AHEAD && w.limit - age < s.close - ny.minute) return is({ act: 'start', why: 'successor for the hand-over' });
     return is({ act: 'none', why: beat.word ? 'running' : 'running, no heartbeat yet' });
   }
@@ -152,9 +153,11 @@ export function heartbeat(now, w, run, statuses) {
   }
   if (!mine.length) return {};
   const n = mine.findIndex(b => b.word !== mine[0].word);          // where the present word began
-  return { word: mine[0].word, age: (now - mine[0].at) / MIN, since: mine[n < 0 ? mine.length - 1 : n - 1].at };
+  // ``whole``: the page ends before the present word began. Its last entry moves on with every tick, so no repeat may be counted from it.
+  return { word: mine[0].word, age: (now - mine[0].at) / MIN, since: mine[n < 0 ? mine.length - 1 : n - 1].at, ...(n < 0 && statuses.length >= PAGE && { whole: true }) };
 }
 
+const PAGE = 100;                                                  // statuses read: over an hour of both jobs on one commit
 const sleep = ms => new Promise(done => setTimeout(done, ms));
 const plain = e => String(e?.message || e).slice(0, 160);
 
@@ -197,7 +200,7 @@ function client(env, wait) {
 async function readBeat(gh, now, w, run, cache) {
   try {
     const sha = run.head_sha;
-    cache[sha] ??= gh.get(`/commits/${sha}/statuses?per_page=50`);
+    cache[sha] ??= gh.get(`/commits/${sha}/statuses?per_page=${PAGE}`);
     const [statuses, jobs] = await Promise.all([cache[sha], gh.get(`/actions/runs/${run.id}/jobs?per_page=10`)]);
     // run_started_at is the hour a run was queued: only its job knows when the work began
     const began = at(jobs.jobs.find(j => j.name === w.job && j.status !== 'queued')?.started_at);

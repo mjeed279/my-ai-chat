@@ -491,3 +491,35 @@ test('the price record never costs the watch its work, whatever fails', async ()
     assert.equal(kept, 1);                                       // and a watch without its key does not stop the record
   } finally { globalThis.fetch = real; console.log = log; }
 });
+
+test('a lasting trouble is told within ten minutes and then every half hour, however long the list of heartbeats', async () => {
+  for (const word of ['blind', 'stuck']) for (const together of [true, false]) {
+    const t0 = T('2026-12-23T15:31:00Z'), real = globalThis.fetch, log = console.log, told = [];
+    let now = 0;
+    const mk = (id, status) => run({ id, status, created_at: '2026-12-23T14:00:00Z', run_started_at: '2026-12-23T14:00:00Z' });
+    const beats = per => {
+      const s = [];
+      for (let t = now - 30e3; t > T('2026-12-23T14:00:00Z'); t -= MIN) {
+        s.push({ context: 'pulse/paper-closer/9101', description: `${t >= t0 ? word : 'alive'} ${iso(t)}`, created_at: iso(t) });
+        if (together && Math.floor(t / MIN) % 3 === 0) s.push({ context: 'pulse/paper-trading/9001', description: `alive ${iso(t)}`, created_at: iso(t) });
+      }
+      return s.slice(0, per);
+    };
+    globalThis.fetch = async (url, init = {}) => {
+      const u = new URL(url), J = x => Response.json(x);
+      if (u.host.includes('telegram')) { told.push((now - t0) / MIN); return J({ ok: true }); }
+      if (init.method === 'POST') return new Response(null, { status: 204 });
+      if (u.pathname.endsWith('/statuses')) return J(beats(+u.searchParams.get('per_page')));
+      if (u.pathname.endsWith('/jobs')) return J({ jobs: ['paper', 'closer'].map(name => ({ name, status: 'in_progress', started_at: '2026-12-23T14:00:00Z' })) });
+      if (u.pathname.endsWith('paper.json')) return J({ enabled: true });
+      return J({ workflow_runs: u.pathname.includes('paper-closer') ? [mk(9102, 'queued'), mk(9101, 'in_progress')] : [mk(9002, 'queued'), mk(9001, 'in_progress')] });
+    };
+    console.log = () => {};
+    try {
+      for (let m = 0; m <= 280; m += 5) { now = T('2026-12-23T15:30:00Z') + m * MIN; await tick({ GITHUB_TOKEN: 't', ACTIVE: 'true', TELEGRAM_BOT_TOKEN: 'b', TELEGRAM_CHAT_ID: '1' }, now, nap); }
+    } finally { globalThis.fetch = real; console.log = log; }
+    assert.ok(told[0] <= 10, `${word}: first told after ${told[0]} minutes`);
+    const pauses = told.slice(1).map((m, i) => m - told[i]);
+    assert.ok(told.length >= 8 && Math.max(...pauses) <= 55 && Math.min(...pauses) >= 5, `${word}: ${told}`);
+  }
+});

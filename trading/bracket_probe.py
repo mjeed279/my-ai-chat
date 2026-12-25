@@ -29,6 +29,7 @@ Questions, each answered from the broker's own records:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
 import signal
@@ -38,7 +39,7 @@ from datetime import datetime, timedelta, timezone
 
 from . import exposure, public
 from .alpaca_data import NY
-from .paper import EPS, FINAL, AlpacaPaper, _num
+from .paper import EPS, FINAL, AlpacaPaper, _filled, _num, own_fills
 
 PREFIX = "myai-probe"
 NEAR, TOUCH_S = 0.0002, 180     # question 7: a stop this close below the price, and how long to wait for it
@@ -137,39 +138,59 @@ class Probe:
     @classmethod
     def clean_up(cls, broker: AlpacaPaper, symbol: str, bot_symbol: str, sleep=time.sleep, now=lambda: datetime.now(timezone.utc)) -> bool:
         """For a run that was killed: ends every order of any probe of the last two days, and sells exactly what
-        their executions still hold. True when there was nothing to do."""
+        their own executions still hold. True when there was nothing to do.
+
+        Whose something is, is decided by our ids and by who took whose place, never by the account's position. A moved
+        stop shows the fills that it took over beside its own; only single executions are counted (``own_fills``), and
+        when the two do not fit, nothing is sold yet. Shares of others may lie in the same position: ours are sold only
+        when all of it is explained, ours by our executions and the rest by theirs. No order of others is cancelled."""
         if symbol == bot_symbol:
             raise Refused("this is the bot's symbol")
-        p = cls.__new__(cls)
-        p.b, p.sym, p.sleep, p.now, p.n, p.closes, p.out = broker, symbol, sleep, now, 0, 0, {}
-        p.start, p.mine, p.tag = now() - timedelta(days=2), PREFIX + "-", f"{PREFIX}-{now():%Y%m%d%H%M%S}-clean"
-        after, held, idle = p.start.strftime("%Y-%m-%dT%H:%M:%SZ"), 0.0, True
-        for i in range(CLEAN_TRIES):                   # first the orders, so that what is held cannot change any more
+        after, idle, last = (now() - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%SZ"), True, None
+        for i in range(CLEAN_TRIES):
             try:
-                rows = [x for o in broker.orders(symbol, after) if str(o.get("client_order_id", "")).startswith(p.mine) for x in (o, *(o.get("legs") or []))]
+                listed = broker.orders(symbol, after)
+                ours = broker.chain([o for o in listed if str(o.get("client_order_id", "")).startswith(PREFIX + "-")])
+                rows = [x for o in ours for x in (o, *(o.get("legs") or []))]
                 working = [x for x in rows if x["status"] not in FINAL]
-                if not working:
-                    ex = broker.executions(symbol, after)
-                    if any(abs(sum(abs(n) for _, n, _ in ex.get(x["id"], [])) - _num(x.get("filled_qty") or 0, "filled qty")) > EPS for x in rows):
-                        raise RuntimeError("executions do not add up yet")
-                    held = sum(n for i in {x["id"] for x in rows} for _, n, _ in ex.get(i, []))
-                    break
+                if working:                            # first the orders, so that what is held cannot change any more
+                    idle = False
+                    selling = [x for x in working if str(x.get("client_order_id", "")).startswith(PREFIX + "-clean-")]
+                    for x in working:                  # but the sale of a clean-up, this one's or another's, is left to fill
+                        if x not in selling:
+                            broker.cancel(x["id"])
+                    sleep(10 if selling and i > 3 else 1)
+                    continue
+                ex = broker.executions(symbol, after)
+                done = {x["id"]: sum(n for _, n, _ in ex.get(x["id"], [])) for x in rows}
+                for o in own_fills(ours, {k: abs(n) for k, n in done.items()}):
+                    for x in (o, *(o.get("legs") or [])):
+                        if abs(abs(done[x["id"]]) - _filled(x)) > EPS:
+                            raise RuntimeError("executions do not add up yet")
+                held = sum(done.values())
+                if abs(held) < EPS:
+                    return idle
                 idle = False
-                for x in working:
-                    broker.cancel(x["id"])
-            except (RuntimeError, OSError):
-                pass
+                at = broker.position(symbol)
+                at, theirs = _num(at["qty"], "position") if at else 0.0, sum(n for k, v in ex.items() if k not in done for _, n, _ in v)
+                if abs(at - held - theirs) > EPS or at * held <= 0 or abs(at) < abs(held) - EPS:
+                    # Once can be a record that is late. It is never sold on a guess.
+                    last = Foreign(f"{symbol}: the position is not what the probe's executions left; nothing sold")
+                    if i >= 5:
+                        raise last
+                else:
+                    # The id follows from the orders that there are: two clean-ups at once sell it once, and one whose sale
+                    # ended without a fill gets another id.
+                    what = hashlib.sha256(json.dumps(sorted(done.items())).encode()).hexdigest()[:16]
+                    broker.submit_market(symbol, abs(held), -1 if held > 0 else 1, f"{PREFIX}-clean-{what}")
+                    sleep(1)
+                    continue                           # only another look may end this
+            except Foreign:
+                raise
+            except (RuntimeError, OSError) as err:     # refused, unreachable or unknown: read everything again
+                last = err
             sleep(min(10, 2 ** i))
-        else:
-            raise RuntimeError(f"{symbol}: the probe's orders could not be read or ended")
-        if abs(held) < EPS:
-            return idle
-        at = broker.position(symbol)
-        if abs((_num(at["qty"], "position") if at else 0.0) - held) > EPS:
-            raise Foreign(f"{symbol}: the position is not what the probe's executions left; nothing sold")
-        p.limit_shares = abs(held)
-        p.close()
-        return False
+        raise RuntimeError(f"{symbol}: what the probe left could not be read or ended: {type(last).__name__}")
 
     def listed(self, parent: str, cid: str) -> dict:
         after = (self.start - timedelta(seconds=5)).strftime("%Y-%m-%dT%H:%M:%SZ")

@@ -86,6 +86,8 @@ class Wire:
             if u.path == "/v2/account/activities/FILL":
                 return 200, [{"id": f"{k}-{i}", "order_id": k, "symbol": getattr(self.b, "symbol", "QQQ"), "side": "buy" if n > 0 else "sell", "qty": str(abs(n)), "price": str(px),
                               "transaction_time": t.replace(tzinfo=ET).isoformat()} for k, rows in self.b.executions("QQQ", q["after"]).items() for i, (t, n, px) in enumerate(rows)]
+            if u.path == "/v2/orders" and method == "GET" and q["status"] == "open":
+                return 200, [o for o in self.b._all() if o["status"] in ("new", "accepted", "held", "partially_filled", "pending_cancel", "pending_new")]
             if u.path == "/v2/orders" and method == "GET":
                 return 200, self.b.orders("QQQ", q["after"])
             if u.path == "/v2/orders":

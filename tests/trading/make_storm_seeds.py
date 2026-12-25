@@ -21,8 +21,9 @@ def main(folder):
         before = os.path.join(folder, f"{name}_before.jsonl")          # the same session with older code: once over is enough
         for line in open(before, encoding="utf-8") if os.path.exists(before) else ():
             r = json.loads(line)
-            if r.get("over"):
-                old.setdefault(name, {}).setdefault(str(r["seed"]), {"was": f"{r['over'][0]['part']} {r['over'][0]['s']}"})
+            part = next((k for k in ("entry", "exit", "other") if r.get(k, 0) > 5), None)
+            if part:
+                old.setdefault(name, {}).setdefault(str(r["seed"]), {"was": f"{part} {r[part]}"})
     out = {}
     for name in SETTINGS:
         rows = {}

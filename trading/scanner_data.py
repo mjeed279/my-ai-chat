@@ -62,7 +62,12 @@ class Identity:
     The broker's list is the only list of renames and splits; ``unread`` counts its rows without a usable
     ticker, date or ratio. The second witness is the tape: ``check_splits`` and ``check_renames`` ask it
     about every row, ``check_breaks`` looks for what the list left out. Whatever the tape denies or cannot
-    decide is ``doubtful``: ``past`` gives nothing across that day, so the stock is not eligible, and it is counted."""
+    decide is ``doubtful``: ``past`` gives nothing across that day, so the stock is not eligible, and it is counted.
+
+    A rename that nobody lists joins nothing: the new ticker starts without a history and is not eligible for
+    ``LOOKBACK`` sessions. A ticker that somebody else takes over after even one session without a trade is not eligible
+    either while that session is in the window. What prices cannot show is a takeover from one session to the
+    next near the old price; the SEC's files of failed deliveries can (``check_cusips``), when they are given."""
 
     def __init__(self, gone: dict[str, list[dict]] | None = None, splits: dict[str, list[dict]] | None = None):
         self.ended: dict[str, list[str]] = {}              # ticker -> first dates that belong to somebody else
@@ -175,6 +180,51 @@ class Identity:
                 self.doubtful.setdefault(s, set()).add(b)
         return out
 
+    def check_cusips(self, rows: list[dict]) -> dict:
+        """A witness that does not come from the broker: the CUSIP that the SEC's files give each ticker on
+        each settlement date (``failed_deliveries``). The first six characters are the issuer. ``agree`` and ``denied``: listed
+        renames whose two tickers had the same issuer, or not. ``other_issuer``: a ticker that changed its issuer
+        while the list says nothing. ``not_listed``: an issuer that went on under another ticker, unlisted; it
+        costs the new one its first sessions and falsifies nothing. ``silent``: renames without rows on both sides."""
+        out = {"agree": 0, "denied": 0, "silent": 0, "other_issuer": 0, "not_listed": 0}
+        by: dict[str, list[tuple[str, str]]] = {}
+        for r in sorted(rows, key=lambda r: r["day"]):
+            seen = by.setdefault(r["symbol"], [])
+            if not seen or seen[-1][1] != r["cusip"][:6]:
+                seen.append((r["day"], r["cusip"][:6]))
+        last = {}
+        for r in rows:
+            last[r["symbol"], r["cusip"][:6]] = max(last.get((r["symbol"], r["cusip"][:6]), ""), r["day"])
+        listed = {(o, new) for new, v in self.before.items() for _, o in v}
+        for new, v in self.before.items():
+            for day, old in v:
+                a = [c for d, c in by.get(old, ()) if d <= day]
+                b = [c for d, c in by.get(new, ()) if last[new, c] >= day]
+                if not a or not b:
+                    out["silent"] += 1
+                elif a[-1] == b[0]:
+                    out["agree"] += 1
+                else:
+                    out["denied"] += 1
+                    self.doubtful.setdefault(new, set()).add(day)
+        for s, seen in by.items():
+            for (_, a), (day, _) in zip(seen, seen[1:]):
+                since = last[s, a]                                # the last day the ticker surely was the first issuer's
+                told = {d for d, _ in self.before.get(s, ())} | set(self.ended.get(s, ()))
+                if not any(since < d <= day for d in told):
+                    out["other_issuer"] += 1
+                    # Fails are not reported every day: it changed somewhere between the two, so every day of it is in doubt.
+                    self.doubtful.setdefault(s, set()).update(str(date.fromisoformat(since) + timedelta(days=i)) for i in range(1, (date.fromisoformat(day) - date.fromisoformat(since)).days + 1))
+        first: dict[str, tuple[str, str]] = {}
+        for s, seen in by.items():
+            for d, c in seen:
+                old = first.get(c)
+                if old and old[1] != s and last[old[1], c] < d and (old[1], s) not in listed:
+                    out["not_listed"] += 1
+                if not old or d >= old[0]:
+                    first[c] = (d, s)
+        return out
+
     def owner(self, s: str, today: str, day: str) -> str | None:
         """The ticker under which today's company ``s`` traded on the earlier ``day``; None if it did not."""
         while True:                                         # ends: ``today`` moves back at every step
@@ -279,29 +329,56 @@ def compare(names: list[str], now: dict, before: list[dict], volume=None) -> dic
     return out
 
 
-def candidates(assets: list[dict], gone: dict[str, str]) -> tuple[set[str], set[str]]:
+def failed_deliveries(folder: str) -> list[dict]:
+    """The rows of the SEC's fails-to-deliver files in ``folder``, as published (text, fields between bars, the
+    settlement date as YYYYMMDD): [{day, cusip, symbol, name}]. A file in another shape is refused, not guessed."""
+    out = []
+    for name in sorted(os.listdir(folder)):
+        with open(os.path.join(folder, name), encoding="latin-1") as f:
+            head, *rows = f.read().splitlines()
+        col = [h.strip().upper() for h in head.split("|")]
+        if not {"SETTLEMENT DATE", "CUSIP", "SYMBOL", "DESCRIPTION"} <= set(col):
+            raise ValueError(f"{name}: not a file of failed deliveries")
+        at = {k: col.index(k) for k in ("SETTLEMENT DATE", "CUSIP", "SYMBOL", "DESCRIPTION")}
+        for line in rows:
+            x = line.split("|")
+            if len(x) < len(col):
+                continue                                          # the closing lines with the totals
+            d, c, s = (x[at[k]].strip() for k in ("SETTLEMENT DATE", "CUSIP", "SYMBOL"))
+            if not re.fullmatch(r"\d{8}", d) or not re.fullmatch(r"[0-9A-Z*@#]{9}", c):
+                raise ValueError(f"{name}: a row without a date or a CUSIP")
+            if SYMBOL.match(s):
+                out.append({"day": f"{d[:4]}-{d[4:6]}-{d[6:]}", "cusip": c, "symbol": s, "name": x[at["DESCRIPTION"]].strip()})
+    if not out:
+        raise ValueError(f"no rows in {folder}")
+    return out
+
+
+def candidates(assets: list[dict], gone: dict[str, str], names: dict[str, str] | None = None) -> tuple[set[str], set[str]]:
     """(tickers of ordinary shares, those of them whose name nobody gave us).
 
-    The unnamed ones may hide a closed fund. They are listed in the result, with their share of the
+    ``names``: from ``failed_deliveries``, for those the broker has no name for: a fund among them goes, a company
+    is no longer unnamed. The unnamed ones may hide a closed fund. They are listed in the result, with their share of the
     eligible stocks (``unnamed_share``, the most that this can bias a count by), and sorted by hand
     in ``prereg/unnamed.json`` before any strategy sees the universe.
 
     The exchange on file is today's. A company that is on OTC now was listed before, and the check
     against FINRA (2026-12-24) found hundreds of them missing: leaving them out keeps the survivors.
     Only NYSE Arca, where funds are listed, is left out. OTC trades are not on the tape we read."""
-    by = {a["symbol"]: a for a in assets}
+    by = {s: {"symbol": s, "name": n, "exchange": "", "status": "unknown"} for s, n in (names or {}).items() if s in gone and n}
+    by |= {a["symbol"]: a if (a.get("name") or "").strip() else {**a, "name": (names or {}).get(a["symbol"])} for a in assets}
     keep = {s for s, a in by.items() if SYMBOL.match(s) and a["exchange"] != "ARCA" and not FUND.search(a["name"] or "")}
     unnamed = {s for s in keep | set(gone) if not (by.get(s, {}).get("name") or "").strip()}
     return keep | unnamed, unnamed
 
 
-def run(client: Client, assets: list[dict], sessions: list[str], n: int, log=print, busy=market_busy, funds: set[str] = frozenset()) -> dict:
+def run(client: Client, assets: list[dict], sessions: list[str], n: int, log=print, busy=market_busy, funds: set[str] = frozenset(), fails: list[dict] = ()) -> dict:
     who = Identity(actions(client, GONE, sessions[0], sessions[-1]), actions(client, SPLITS, sessions[0], sessions[-1]))
     gone = who.departed
     log(f"{len(gone)} tickers left the market or changed name", flush=True)
     by = {a["symbol"]: a for a in assets}
     active = {s for s, a in by.items() if a["status"] == "active"}
-    names, unnamed = candidates(assets, gone)
+    names, unnamed = candidates(assets, gone, {r["symbol"]: r["name"] for r in sorted(fails, key=lambda r: r["day"])})
     names -= set(funds)
     daily = {s: {r["t"][:10]: r for r in rows} for s, rows in
              bars(client, sorted(names), sessions[0], sessions[-1], "1Day", "sip").items()}
@@ -311,6 +388,7 @@ def run(client: Client, assets: list[dict], sessions: list[str], n: int, log=pri
     joined = sum(any(x < d for x in daily[o]) and not any(x >= d for x in daily[o] if o not in who.before)
                  and any(x >= d for x in daily[new]) for d, o, new in pairs)
     splits, renames, breaks = who.check_splits(daily), who.check_renames(daily), who.check_breaks(daily, sessions)
+    issuers = who.check_cusips(list(fails)) if fails else None
     study = range(max(2 * LOOKBACK, len(sessions) - n), len(sessions))
     elig = {i: eligible(daily, sessions, i, who) for i in study}
     ever = set().union(*elig.values()) if elig else set()
@@ -339,7 +417,7 @@ def run(client: Client, assets: list[dict], sessions: list[str], n: int, log=pri
     return {"tickers_departed": len(gone), "candidates": len(names), "with_prices": len(daily), "ever_eligible": len(ever),
             "ever_eligible_not_active_today": sorted(s for s in ever if s not in active), "ever_eligible_unnamed": sorted(ever & unnamed),
             "renamed": sum(map(len, who.before.values())), "renames_checked": len(pairs), "renames_joined": joined,
-            "splits": sum(map(len, who.factors.values())), "split_check": splits, "rename_check": renames, "unannounced": breaks, "stocks_with_doubt": len(who.doubtful),
+            "splits": sum(map(len, who.factors.values())), "split_check": splits, "rename_check": renames, "unannounced": breaks, "issuer_check": issuers, "stocks_with_doubt": len(who.doubtful),
             "unnamed_share": round(len(ever & unnamed) / len(ever), 5) if ever else None, "unread_actions": who.unread, "sessions": out, "requests": client.requests}
 
 
@@ -351,7 +429,7 @@ def summary(r: dict) -> str:
     lines = [f"{len(v)} sessions, eligible stocks per day {m('eligible').mean():.0f}; tickers: departed {r['tickers_departed']}, candidates {r['candidates']}, with prices {r['with_prices']}",
              f"eligible but not active today: {m('not_active_today').mean():.1f} a day; over the period {len(r['ever_eligible_not_active_today'])} of {r['ever_eligible']}; "
              f"not in the broker's list at all: {m('not_in_asset_list').mean():.1f} a day",
-             f"eligible with no name on file: {len(r['ever_eligible_unnamed'])}; renames joined {r['renames_joined']} of {r['renames_checked']}; renames against the tape {r.get('rename_check')}; splits {r['splits']} (against the price: {r.get('split_check')}); not announced {r.get('unannounced')}, actions not readable: {r.get('unread_actions')}",
+             f"eligible with no name on file: {len(r['ever_eligible_unnamed'])}; renames joined {r['renames_joined']} of {r['renames_checked']}; renames against the tape {r.get('rename_check')}; splits {r['splits']} (against the price: {r.get('split_check')}); not announced {r.get('unannounced')}; against the SEC's issuers {r.get('issuer_check') or "not asked"}, actions not readable: {r.get('unread_actions')}",
              f"IEX vs SIP: rank correlation {m('rank_corr').mean():.2f} (worst day {m('rank_corr').min():.2f}); no IEX bar for {m('no_iex_bar').mean():.1f} stocks a day"]
     for n in (5, 10, 20):
         x = m(f"top{n}") / n
@@ -367,6 +445,7 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--sessions", type=int, default=100)
     ap.add_argument("--out", default="scanner.json")
+    ap.add_argument("--fails", help="folder with the SEC's fails-to-deliver files of the period (unpacked): the second source for renames and names")
     a = ap.parse_args(argv)
     if market_busy():
         raise SystemExit("market hours: the paper session keeps its quota")
@@ -377,7 +456,7 @@ def main(argv=None) -> int:
     end = datetime.now(NY).date() - timedelta(days=1)
     cal = broker._call("GET", f"/v2/calendar?start={end - timedelta(days=int(1.5 * a.sessions) + 60)}&end={end}")
     days = [c["date"] for c in cal][-(a.sessions + 2 * LOOKBACK):]
-    res = run(Client(key, secret), broker._call("GET", "/v2/assets?asset_class=us_equity"), days, a.sessions)
+    res = run(Client(key, secret), broker._call("GET", "/v2/assets?asset_class=us_equity"), days, a.sessions, fails=failed_deliveries(a.fails) if a.fails else ())
     write_json(a.out, res, indent=1)
     print(summary(res))
     return 0

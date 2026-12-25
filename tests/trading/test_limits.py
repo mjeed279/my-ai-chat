@@ -626,6 +626,61 @@ class LearnedModels(unittest.TestCase):
         self.assertEqual(eligible(silent, days, 40, w), ["NEWS"])
 
 
+@unittest.skipUnless(HAVE, "needs trading/requirements-ml.txt")
+class Issuers(unittest.TestCase):
+    """109, 110, 112: a source that is not the broker. The files are invented in the SEC's published layout."""
+
+    def files(self, text):
+        d = tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        with open(os.path.join(d.name, "cnsfails202601a.txt"), "w", encoding="latin-1") as f:
+            f.write(text)
+        return d.name
+
+    HEAD = "SETTLEMENT DATE|CUSIP|SYMBOL|QUANTITY (FAILS)|DESCRIPTION|PRICE\n"
+
+    def rows(self, *rows):
+        from trading.scanner_data import failed_deliveries
+        return failed_deliveries(self.files(self.HEAD + "".join(f"{d}|{c}|{s}|10|{n}|5.00\n" for d, c, s, n in rows) + "Trailer record count 9\n"))
+
+    def test_issuers_against_the_list(self):
+        from trading.scanner_data import Identity
+        rows = self.rows(("20260105", "111111101", "OLD", "ONE INC"), ("20260120", "111111101", "NEW", "ONE INC"),          # listed, the same issuer
+                         ("20260105", "222222101", "FROM", "TWO INC"), ("20260120", "333333101", "TO", "THREE INC"),        # listed, another issuer
+                         ("20260105", "444444101", "TKR", "FOUR INC"), ("20260112", "555555101", "TKR", "FIVE INC"),       # not listed: taken over in between
+                         ("20260105", "666666101", "WAS", "SIX INC"), ("20260120", "666666101", "IS", "SIX INC"),          # not listed: a rename
+                         ("20260105", "777777101", "SPL", "SEVEN"), ("20260120", "777777200", "SPL", "SEVEN"))             # a new CUSIP of the same issuer, as after a split
+        w = Identity({"name_changes": [{"old_symbol": a, "new_symbol": b, "process_date": "2026-01-12"} for a, b in (("OLD", "NEW"), ("FROM", "TO"), ("NONE", "ELSE"))]})
+        self.assertEqual(w.check_cusips(rows), {"agree": 1, "denied": 1, "silent": 1, "other_issuer": 1, "not_listed": 1})
+        self.assertEqual(set(w.doubtful), {"TO", "TKR"})
+        self.assertEqual((min(w.doubtful["TKR"]), max(w.doubtful["TKR"])), ("2026-01-06", "2026-01-12"))
+        bar = {"o": 5, "h": 6, "l": 4, "c": 5, "v": 1}
+        days = [f"2026-01-{d:02d}" for d in range(5, 16)]
+        self.assertEqual(w.past(lambda s, d: bar, "TKR", "2026-01-15", days), [])          # the price never moved, and still nothing is computed across it
+        self.assertEqual(len(w.past(lambda s, d: bar, "TKR", "2026-01-15", days[-3:])), 3)
+
+    def test_names_for_those_without_one(self):
+        from trading.scanner_data import candidates
+        rows = self.rows(("20260105", "111111101", "FUNDX", "SOME ETF"), ("20260105", "222222101", "COMP", "A COMPANY INC"))
+        names = {r["symbol"]: r["name"] for r in rows}
+        assets = [{"symbol": "AAA", "status": "active", "exchange": "NYSE", "name": "A Inc"}, {"symbol": "COMP", "status": "inactive", "exchange": "NYSE", "name": ""}]
+        gone = {"FUNDX": "2026-01-06", "DARK": "2026-01-06"}
+        self.assertEqual(candidates(assets, gone), ({"AAA", "COMP", "FUNDX", "DARK"}, {"COMP", "FUNDX", "DARK"}))
+        self.assertEqual(candidates(assets, gone, names), ({"AAA", "COMP", "DARK"}, {"DARK"}))
+
+    def test_another_layout_is_refused(self):
+        from trading.scanner_data import failed_deliveries
+        for text in ("a,b\n1,2\n", self.HEAD, self.HEAD + "2026-01-05|111111101|A|1|A|1\n", self.HEAD + "20260105|1111|A|1|A|1\n"):
+            with self.assertRaises(ValueError):
+                failed_deliveries(self.files(text))
+
+    def test_one_session_without_a_trade_is_enough(self):
+        from trading.scanner_data import eligible
+        days = [str(d) for d in data.trading_days(date(2026, 1, 5), date(2026, 2, 27))]
+        table = {"T": {d: {"o": 50, "h": 51, "l": 49, "c": 50, "v": 3e6} for d in days if d != days[15]}}
+        self.assertEqual([i for i in range(14, 34) if eligible(table, days, i)], [14, 15, *range(30, 34)])
+
+
 class Models(unittest.TestCase):
     """266"""
 
@@ -657,10 +712,17 @@ class Machine(unittest.TestCase):
     def test_the_lock_names_the_system_and_the_instructions(self):
         from trading import inplay_run as R
         e = R.environment()
-        for k in ("os", "os-libc", "os-machine", "cpu-features", "cpu-blas", "python", "numpy"):
+        for k in ("os", "os-libc", "os-machine", "cpu-features", "cpu-blas", "cpu-arithmetic", "python", "numpy"):
             self.assertTrue(e[k], k)
         with mock.patch.dict("os.environ", {"OPENBLAS_CORETYPE": "another"}):
             self.assertNotEqual(R.environment()["cpu-blas"], e["cpu-blas"])
+
+    def test_one_bit_of_another_result_is_another_machine(self):
+        from trading import inplay_run as R
+        real, solve = R.arithmetic(), np.linalg.solve
+        self.assertEqual(real, R.arithmetic())
+        with mock.patch.object(np.linalg, "solve", lambda a, b: np.nextafter(solve(a, b), 1)):
+            self.assertNotEqual(R.arithmetic(), real)
 
 
 @unittest.skipUnless(HAVE, "needs trading/requirements-ml.txt")

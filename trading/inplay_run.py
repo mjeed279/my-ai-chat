@@ -81,14 +81,24 @@ def machine() -> dict[str, str]:
     """What the numbers may depend on below Python: the system, its C library and mathematics, the kind of
     processor and the instructions that numpy really uses on it (``NPY_DISABLE_CPU_FEATURES`` and
     ``OPENBLAS_CORETYPE`` can hold two processors to the same ones). The build of GitHub's image changes
-    every week without any of these changing: it is not compared, the job's log names it."""
+    every week without any of these changing: it is not compared by name, but ``arithmetic`` compares its results."""
     try:
         names = platform.freedesktop_os_release()
     except OSError:
         names = {}
     from numpy._core._multiarray_umath import __cpu_features__ as cpu
     return {"os": f"{names.get('ID', platform.system())} {names.get('VERSION_ID', platform.release())}".lower(), "os-libc": " ".join(platform.libc_ver()), "os-machine": platform.machine(),
-            "cpu-features": " ".join(sorted(k for k, on in cpu.items() if on)), "cpu-blas": os.environ.get("OPENBLAS_CORETYPE", "its own choice")}
+            "cpu-features": " ".join(sorted(k for k, on in cpu.items() if on)), "cpu-blas": os.environ.get("OPENBLAS_CORETYPE", "its own choice"), "cpu-arithmetic": arithmetic()}
+
+
+def arithmetic() -> str:
+    """A fingerprint of what this machine computes, to the last bit: the kinds of calculation that the study
+    is made of, on fixed numbers. Two machines that agree here may differ in name; two that do not are not the same."""
+    rng = np.random.default_rng(20261222)
+    X, y = rng.standard_normal((400, 24)), rng.standard_normal(400)
+    parts = [X, X.T @ X, np.linalg.solve(X.T @ X + 10 * np.eye(24), X.T @ y), np.exp(X), np.log(np.abs(X)), np.sqrt(np.abs(X)), np.abs(X) ** 1.7, np.tanh(X), X.sum(0), X.mean(1), X.std(0),
+             np.cumsum(y), np.quantile(y, [.05, .5, .95]), np.array([math.exp(v) + math.log(abs(v)) + math.erf(v) for v in y])]
+    return hashlib.sha256(b"".join(np.ascontiguousarray(p).tobytes() for p in parts)).hexdigest()
 
 
 def environment() -> dict[str, str]:

@@ -5,7 +5,8 @@ A session counts only when all of this is true:
     before the close, hand-overs between two runs included;
   - it received the market meanwhile: a heartbeat proves a living process, not a working engine, so
     the live bars that its logs count must make up ``BARS`` of those minutes;
-  - its decisions are those that its strategy makes again on IEX's history of that day (``decisions.py``);
+  - its decisions are those that its strategy makes again on IEX's history of that day (``decisions.py``), with the
+    code of the commit that ran. Those that a later correction of the feed leaves undecided are counted;
   - the independent closer was watching from the open to the close (``closer.coverage``);
   - the session ended in order, every run that touched it was green, from main, on its first
     attempt, and left a whole log, whatever its title; nobody pressed the emergency stop;
@@ -29,10 +30,15 @@ from __future__ import annotations
 import argparse
 import ast
 import base64
+import contextlib
 import hashlib
+import importlib
+import importlib.util
 import io
 import json
 import os
+import sys
+import tempfile
 import urllib.error
 import urllib.request
 import zipfile
@@ -158,9 +164,9 @@ def contradictions(data: dict) -> list[str]:
 BAD = ("internal_error", "broker_outage", "leftover_position", "closer_acting", "emergency_stop", "manual_flatten")
 
 
-def judge(day: str, hours: tuple[datetime, datetime] | None, runs: list[dict], decided=()) -> dict:
+def judge(day: str, hours: tuple[datetime, datetime] | None, runs: list[dict], decided=(), undecided: int = 0) -> dict:
     """``runs``: [{workflow, id, title, conclusion, commit, events or None, problem}] of that day.
-    ``decided``: what ``decisions.differences`` found."""
+    ``decided``, ``undecided``: what ``decisions.differences`` found."""
     out = {"day": day, "commits": sorted({r["commit"] for r in runs}), "runs": [{k: r[k] for k in ("workflow", "id", "title", "conclusion")} for r in runs]}
     if hours is None:
         return {**out, "eligible": False, "no_session": True, "reasons": ["the exchange was closed"]}
@@ -193,7 +199,7 @@ def judge(day: str, hours: tuple[datetime, datetime] | None, runs: list[dict], d
     why += exposure_gaps(day, every, [e for r in mine for e in r["events"] or []])
     why += [f"{e['kind']} at {e['t']}" for e in every if e.get("kind") in BAD]
     why += decided
-    return {**out, "eligible": not why, "no_session": False, "reasons": why, "open": opened.isoformat(), "close": close.isoformat(), "counted": counts_of(day, runs),
+    return {**out, "eligible": not why, "no_session": False, "reasons": why, "open": opened.isoformat(), "close": close.isoformat(), "counted": {**counts_of(day, runs), "undecided": undecided},
             "entries_blocked": [[e["t"], e.get("reason")] for e in every if e.get("kind") == "entries_blocked"]}
 
 
@@ -290,22 +296,65 @@ def hours(broker: AlpacaPaper, day: str) -> tuple[datetime, datetime] | None:
     return tuple(datetime.fromisoformat(f"{day}T{rows[0][k]}").replace(tzinfo=NY).astimezone(timezone.utc) for k in ("open", "close"))
 
 
-def replayed(repo: str, token: str, day: str, span: tuple[datetime, datetime], runs: list[dict], get=run_journal._get, bars=None) -> list[str]:
-    """``decisions.differences`` of the session: the bot's settings are those of the commit that ran, the
-    strategy is this checkout's. Raises when the bars cannot be read: then the day waits, it is not judged half."""
+def code_that_ran(repo: str, token: str, commit: str, start: tuple[str, ...], get=run_journal._get) -> dict[str, bytes]:
+    """{path: content} of these modules of ``trading`` and of all they import, as they were at ``commit``."""
+    out, todo = {}, list(start)
+    while todo:
+        name = todo.pop()
+        path = f"trading/{name.replace('.', '/')}.py"
+        if path in out:
+            continue
+        out[path] = base64.b64decode(json.loads(get(f"{run_journal.API}/repos/{repo}/contents/{path}?ref={commit}", token))["content"])
+        for n in ast.walk(ast.parse(out[path])):
+            if isinstance(n, ast.ImportFrom) and n.level:
+                base = ".".join([*name.split(".")[:-n.level], *([n.module] if n.module else [])])
+                todo += [base] if n.module else [".".join(x for x in (base, a.name) if x) for a in n.names]
+    return out
+
+
+@contextlib.contextmanager
+def loaded(files: dict[str, bytes]):
+    """Those files as a package of their own beside the one of this checkout: gives ``module name -> module``."""
+    name = "trading_that_ran_" + hashlib.sha256(json.dumps(sorted((p, hashlib.sha256(x).hexdigest()) for p, x in files.items())).encode()).hexdigest()[:12]
+    with tempfile.TemporaryDirectory() as d:
+        for p in {os.path.dirname(p) for p in files}:             # their ``__init__`` would load the research
+            os.makedirs(os.path.join(d, p), exist_ok=True)
+            open(os.path.join(d, p, "__init__.py"), "w").close()
+        for p, x in files.items():
+            with open(os.path.join(d, p), "wb") as f:
+                f.write(x)
+        spec = importlib.util.spec_from_file_location(name, os.path.join(d, "trading", "__init__.py"), submodule_search_locations=[os.path.join(d, "trading")])
+        sys.modules[name] = importlib.util.module_from_spec(spec)
+        try:
+            yield lambda module: importlib.import_module(f"{name}.{module}")
+        finally:
+            for m in [m for m in sys.modules if m == name or m.startswith(name + ".")]:
+                del sys.modules[m]
+
+
+def replayed(repo: str, token: str, day: str, span: tuple[datetime, datetime], runs: list[dict], get=run_journal._get, bars=None) -> tuple[list[str], int]:
+    """``decisions.differences`` of the session. Settings, strategy and bar filter are those of the commit that
+    ran, never this checkout's: a rule that changed since would judge the bot by what it was not told. Raises when that code
+    or the bars cannot be read: then the day waits, it is not judged half."""
     from .paper import STRATEGIES, live_bars
     from . import decisions
     mine = [r for r in runs if r["workflow"] == RUNNER and any(e.get("kind") in ("alive", "session_end") for e in r["events"] or [])]
     if not mine:
-        return []                                        # no engine ran: other reasons say so
-    cfg = [json.loads(base64.b64decode(json.loads(get(f"{run_journal.API}/repos/{repo}/contents/trading/paper.json?ref={c}", token))["content"])) for c in sorted({r["commit"] for r in mine})]
-    if any({k: c.get(k) for k in ("symbol", "strategy", "allow_short", "warmup_days")} != {k: cfg[0].get(k) for k in ("symbol", "strategy", "allow_short", "warmup_days")} for c in cfg):
-        return []                                        # two settings in one day: the versions of the code are a reason already
+        return [], 0                                     # no engine ran: other reasons say so
+    commits = sorted({r["commit"] for r in mine})
+    cfg = [json.loads(base64.b64decode(json.loads(get(f"{run_journal.API}/repos/{repo}/contents/trading/paper.json?ref={c}", token))["content"])) for c in commits]
+    kind = STRATEGIES[cfg[0]["strategy"]]
+    module = kind.__module__.split(".", 1)[1]
+    code = [code_that_ran(repo, token, c, (module, "live_guard"), get) for c in commits]
+    if any({k: c.get(k) for k in ("symbol", "strategy", "allow_short", "warmup_days")} != {k: cfg[0].get(k) for k in ("symbol", "strategy", "allow_short", "warmup_days")} for c in cfg) or any(x != code[0] for x in code):
+        return [], 0                                     # two settings or two codes in one day: the versions of the code are a reason already
     c, (opened, close) = cfg[0], span
     read = bars or (lambda a, b: live_bars(c["symbol"], a, b, os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", "")))
-    rows = read(opened - timedelta(days=int(c.get("warmup_days", 35))), close)
+    rows = sorted(read(opened - timedelta(days=int(c.get("warmup_days", 35))), close), key=lambda b: b.ts)
     local = lambda s: at(s).astimezone(NY).replace(tzinfo=None)  # noqa: E731
-    return decisions.differences(day, STRATEGIES[c["strategy"]](allow_short=bool(c.get("allow_short"))), rows, [e for r in mine for e in r["events"]], local, close.astimezone(NY).replace(tzinfo=None))
+    with loaded(code[0]) as module_of:
+        strategy = getattr(module_of(module), kind.__name__)(allow_short=bool(c.get("allow_short")))
+        return decisions.differences(day, strategy, rows, [e for r in mine for e in r["events"]], local, close.astimezone(NY).replace(tzinfo=None), module_of("live_guard").BarFilter())
 
 
 def kept(repo: str, token: str, folder: str, get=run_journal._get) -> dict[str, dict]:
@@ -397,8 +446,8 @@ def main(argv=None) -> int:
                 print(f"{day}: no new evidence")
                 continue
             # A rule added later is no evidence against a kept day: only a first verdict asks for the decisions.
-            told = replayed(repo, token, day, h, runs) if h and day not in again else []
-            v = judge(day, h, [{**r, "code": code_at.get(r["commit"])} for r in runs], told)
+            told = replayed(repo, token, day, h, runs) if h and day not in again else ([], 0)
+            v = judge(day, h, [{**r, "code": code_at.get(r["commit"])} for r in runs], *told)
             if day in again:
                 if v["eligible"]:
                     print(f"{day}: new evidence, and it still counts")

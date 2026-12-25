@@ -11,7 +11,7 @@ afterwards, so ``check`` now names the changed files; ``git show 82e29f1:trading
 checkout of that commit is the code that reproduces the stored result.
 
 ``qqq-2016-2023-r2`` and ``qqq-2024-2026-r2`` are the same rules computed again with the repaired engine
-(2026-12-24, ``git show 62761c2^:trading/<file>``). They are recalculations: both periods had been looked
+(2026-12-24, ``git show 62761c2:trading/<file>``). They are recalculations: both periods had been looked
 at before, so neither is new proof.
 
 What the code adds to a registration's own rule: ``proven_in_test`` becomes ``inconclusive`` when the mean

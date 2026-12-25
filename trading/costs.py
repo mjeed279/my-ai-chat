@@ -2,8 +2,8 @@
 
 Fixed part: deliberately conservative floors for liquid US equities and ETFs traded
 commission-free (as on Alpaca). Regulatory fees are those in force on the day of the sale: every
-simulator asks ``on(day)``. A model that names its own SEC or TAF rate keeps it on every day
-(``dated_fees`` is then off unless it is asked for). Asked without a day, a model charges the highest
+simulator asks ``on(day)``. A model that names its own SEC or TAF rate keeps it on every day,
+also when it is made from another one with ``replace``: ``dated_fees`` is then off, whatever it was. Asked without a day, a model charges the highest
 rates of 2016-2026, so nothing is ever charged less than what was due.
 
 A short sale is charged for the borrowed shares: ``BORROW_ANNUAL`` for one whole day (``borrow_fee``),
@@ -82,10 +82,10 @@ class CostModel:
     impact_coef: float = 0.0          # + coef x range_bps x sqrt(qty / (volume x volume_scale))
     volume_scale: float = 1.0         # > 1 when bar volume covers part of the market (IEX ~ 2-3 %)
     max_cost_bps: float = 100.0       # cap on spread + slippage for one fill (impact is never capped)
-    dated_fees: bool | None = None    # the rates of the day of the sale; None = yes, unless this model names its own
+    dated_fees: bool | None = None    # the rates of the day of the sale; never when this model names its own
 
     def __post_init__(self):
-        if self.dated_fees is None:
+        if self.dated_fees is not False:                  # ``replace`` hands over the True of the model it copies
             object.__setattr__(self, "dated_fees", (self.sec_fee_rate, self.taf_per_share, self.taf_max) == (SEC_MOST, TAF_MOST, TAF_CAP))
         for f in fields(self):
             v = getattr(self, f.name)

@@ -9,7 +9,16 @@ what the bot was asked: flat, or holding what it held. Each answer is compared w
 
 History can differ a little from the bars that arrived live. So each check is asked again with its close
 ``TOLERANCE_BPS`` higher and lower: an answer that so small a change would turn is too close to call and
-agrees with both. The result is a list of sentences without a price, a side or a time (``public.py``).
+agrees with both. The bars go through the runner's own ``BarFilter`` first.
+
+Two things may come between the bell and the bot, and neither is a wrong decision:
+- the stop at the broker fills in the seconds before the bot acts (``ACTS_WITHIN``, by the broker's own time).
+  Where the replay says "leave" the bot then has nothing left to sell. Nothing else is excused by it: an entry
+  tried at that check, or one that a flat bot had to try, is judged as always;
+- the feed corrects a minute after the bot has used it. The bot logs that (``bar_corrected``); a check decided
+  before the correction, on a minute at or before it, that comes out differently now is ``undecided``: nobody can
+  repeat it. The number is kept with the verdict. A few do not lose the day; more than ``MOST_UNDECIDED`` do.
+The result is sentences without a price, a side or a time (``public.py``), and that number.
 """
 
 from __future__ import annotations
@@ -24,6 +33,8 @@ from .models import Bar, Position
 TOLERANCE_BPS = 2.0
 EVERY = 30
 WAIT = timedelta(minutes=10)          # an exit may need several tries
+ACTS_WITHIN = timedelta(seconds=15)   # from the bell to the bot's order: the bar comes after about 3 s, asked for every 4 s
+MOST_UNDECIDED = 2
 TRAIL = "noise trail"
 ACTED = re.compile(r"-e-(\d{12})([LS])$")
 SAID = re.compile(r"noise (up|down) k(\d+)")
@@ -69,30 +80,64 @@ def answers(strategy, bar: Bar, side: int) -> set[int]:
     return out
 
 
-def differences(day: str, strategy, bars: list[Bar], events: list[dict], local, close: datetime) -> list[str]:
-    """[] when every decision agrees. ``strategy``: a fresh one, as the bot makes it. ``bars``: its warm-up and
-    that day, regular session. ``close``: the end of that session, New York."""
+def corrections(events: list[dict], day: str, local) -> list[tuple[datetime, datetime, datetime | None]]:
+    """[(from, to, first minute)]: a check whose bell lay between ``from`` and ``to`` and whose bar is not older than
+    ``first minute`` was decided on other bars than the final ones."""
+    dawn, out, refused = datetime.fromisoformat(day), [], None
+    rows = sorted((e for e in events if e.get("kind") in ("bar_corrected", "bar_correction_refused", "warm_up")), key=lambda e: local(e["t"]))
+    for i, e in enumerate(rows):
+        t = local(e["t"])
+        denied = e["kind"] == "bar_corrected" and i + 1 < len(rows) and rows[i + 1]["kind"] == "bar_correction_refused"
+        if e["kind"] == "bar_correction_refused":
+            refused = refused or t                               # it went on with the old state
+        elif not denied:
+            if refused:
+                out.append((refused, t, None))
+                refused = None
+            if e["kind"] == "bar_corrected":
+                known = [datetime.fromisoformat(str(b)) for b in e.get("bars") or []]
+                # Corrections are taken in before the new bar is judged: what is logged within the time to act was known.
+                out.append((dawn, t - ACTS_WITHIN, min(known) if known and len(known) == e.get("count") else None))
+    return out + ([(refused, datetime.max, None)] if refused else [])
+
+
+def differences(day: str, strategy, bars: list[Bar], events: list[dict], local, close: datetime, filt=None) -> tuple[list[str], int]:
+    """(what does not agree, [] when nothing; how many decisions are undecided). ``strategy``: a fresh one, as the
+    bot makes it. ``bars``: its warm-up and that day, regular session. ``close``: the end of that session, New York.
+    ``filt``: a fresh ``BarFilter`` of the bot."""
     tried, held, left, known = said(events, day, local)
+    if filt is not None:
+        bars = [x for b in bars for x in filt.take(b, b.ts + timedelta(minutes=1))]
     today = [b for b in bars if b.ts.date().isoformat() == day]
     if not today:
         raise RuntimeError("no bars of that day to replay")
     if not known:
-        return ["the decisions of the bot are not all readable"]
-    n, seen = 0, 0
+        return ["the decisions of the bot are not all readable"], 0
+    other = [local(e["t"]) for e in events if e.get("kind") == "flatten" and e.get("reason") != TRAIL]
+    fixed = corrections(events, day, local)
+    n, undecided, seen = 0, 0, 0
     bell = datetime.combine(today[0].ts.date(), time(9, 30))
     for b in bars:
         t = b.ts + timedelta(minutes=1)
         k = int((t - bell).total_seconds() // 60) // EVERY
         if b.ts.date() == bell.date() and k > seen and t < close - timedelta(minutes=5):
             seen = k
+            mine = tried.get(k, set())
+            flat = lambda: mine <= answers(strategy, b, 0) - {0} if mine else 0 in answers(strategy, b, 0)  # noqa: E731, B023
             now = next(((a, z) for a, z in held if a <= t < z), None)
             if now is None:
-                want = answers(strategy, b, 0)
-                n += not (tried.get(k, set()) <= want - {0} if tried.get(k) else 0 in want)
+                good = flat()
             else:
-                side = next((s for i in range(k, -1, -1) for s in tried.get(i, ()) if bell + timedelta(minutes=EVERY * i) <= now[0] + timedelta(minutes=1)), 0)
+                side = next((s for i in range(k - 1, -1, -1) for s in tried.get(i, ()) if bell + timedelta(minutes=EVERY * i) <= now[0] + timedelta(minutes=1)), 0)
                 gone = any(timedelta(0) <= x - t <= WAIT for x in left)
-                n += side == 0 or int(gone) not in answers(strategy, b, side)
+                want = answers(strategy, b, side) if side else set()
+                stopped = not gone and now[1] - t <= ACTS_WITHIN and not any(t <= x <= t + WAIT for x in other)
+                good = 1 in want and flat() if stopped and (mine or 1 in want) else int(gone) in want and not mine
+            if not good:
+                if any(a <= t <= z and (first is None or first <= b.ts) for a, z, first in fixed):
+                    undecided += 1
+                else:
+                    n += 1
         strategy.on_bar(b, None)
     n += sum(1 for k in tried if k > seen or k < 1)                        # tried at a check that the replay never had
-    return [f"{n} decisions differ from the replay"] if n else []
+    return ([f"{n} decisions differ from the replay"] if n else []) + ([f"{undecided} decisions undecided"] if undecided > MOST_UNDECIDED else []), undecided

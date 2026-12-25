@@ -34,7 +34,7 @@ _T, _N = r"\d{4}-\d\d-\d\dT[\d:.]+(Z|\+00:00)?", r"\d{1,6}(\.\d{1,3})?"
 # every sentence that ``session.judge`` may give as its reason
 SENTENCES = [re.compile(p) for p in (
     r"the exchange was closed", r"\d+ versions of the code ran in one session", rf"runner silent for \d+ s from {_T}", rf"closer not watching for \d+ s from {_T}",
-    r"the runner never ended the session", r"exposure breach: \d{1,6}(\.\d{1,6})?", r"exposure (breach|unknown)", r"the number of trades is not known", r"\d+ trades and \d+ exposure records", r"\d{1,2} decisions differ from the replay",
+    r"the runner never ended the session", r"exposure breach: \d{1,6}(\.\d{1,6})?", r"exposure (breach|unknown)", r"the number of trades is not known", r"\d+ trades and \d+ exposure records", r"\d{1,2} decisions (differ from the replay|undecided)",
     r"the decisions of the bot are not all readable", rf"[a-z_]{{1,40}} at {_T}",
     r"paper-(trading|closer)\.yml \d+: (emergency stop|[a-z_]{1,20}|None|started again \(attempt \S{1,5}\): an earlier log may be hidden|ran the code of [\w./+@-]{1,100}"
     r"|an empty log|a damaged log|worked and left (no|\d+) logs?)")]
@@ -139,7 +139,7 @@ def check(folder: str, data: dict) -> dict:
         form(verdict(v) == v and all(when(v[k]) for k in ("day", "open", "close") if k in v) and all(type(v[k]) is bool for k in ("eligible", "no_session") if k in v)
              and all(text(r"[0-9a-f]{1,40}", c) for k in ("commits", "traded") for c in v.get(k, [])) and all(when(t) for t, _ in v.get("entries_blocked", [])), "verdict")
         if "counted" in v:
-            only(v["counted"], {"trades", "protected"}, "counted")
+            only(v["counted"], {"trades", "protected", "undecided"}, "counted")
             form(all(n is None or count(n) for n in v["counted"].values()), "counted")
         for r in v.get("runs", []):
             only(r, {"workflow", "id", "title", "conclusion"}, "run")

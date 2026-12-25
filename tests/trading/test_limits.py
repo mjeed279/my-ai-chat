@@ -153,6 +153,15 @@ class Liquidity(unittest.TestCase):
             self.assertEqual(preset.on(date(2026, 1, 5)).fees(-1, 10 ** 6, 1), TAF[1][2])         # capped
         self.assertEqual(FREE.on(date(2026, 6, 1)).fees(-1, 100, 100), 0)                         # a model that names its rates keeps them
 
+    def test_a_named_rate_survives_a_copy(self):
+        day = date(2026, 6, 1)
+        for named in ({"sec_fee_rate": 0, "taf_per_share": 0}, {"sec_fee_rate": 1e-6}, {"taf_per_share": .001}, {"taf_max": 1.0}):
+            m = replace(NBBO, **named)
+            self.assertFalse(m.dated_fees)
+            self.assertIs(m.on(day), m)
+        self.assertEqual(replace(NBBO, sec_fee_rate=0, taf_per_share=0).on(day).fees(-1, 1000, 100), 0)
+        self.assertTrue(replace(NBBO, slippage_bps=1.0).dated_fees and NBBO.stressed().dated_fees)
+
     def test_no_positive_verdict_without_the_harsher_runs(self):
         s = {"trades": 500, "dsr": .99, "avg_r": .1, "profit_factor": 1.5, "unreal_fills": 0.0}
         self.assertEqual(verdict(s, harsh=FINE), "candidate_for_paper_trading")
@@ -260,6 +269,22 @@ class Apart(unittest.TestCase):
         with mock.patch.object(research.Backtester, "run", run):
             r = research.walk_forward(bars, 6, 2, grid={"minutes": [5], "r_target": [1.0]})
         self.assertEqual((seen[0][1], r["folds"][0]["test_from"]), (days[4], str(days[6])))
+
+
+class Registered(unittest.TestCase):
+    def test_the_commit_that_the_docstring_names_is_the_locked_one(self):
+        """``git show 62761c2:<file>`` reproduces the r2 results; its parent does not. The lock holds the hashes."""
+        import hashlib
+        import re
+        import subprocess
+        with open(os.path.join(ROOT, "trading", "confirm.py"), encoding="utf-8") as f:
+            commit = re.search(r"``git show (\S+):trading/<file>``\)\. They are recalculations", f.read())[1]
+        self.assertEqual(commit, "62761c2")
+        if subprocess.run(["git", "cat-file", "-e", commit], cwd=ROOT, capture_output=True).returncode:
+            return                                                         # a shallow checkout does not have it
+        with open(os.path.join(ROOT, "trading", "prereg", "qqq-2016-2023-r2.lock.json"), encoding="utf-8") as f:
+            for p, h in json.load(f)["sha256"].items():
+                self.assertEqual(hashlib.sha256(subprocess.run(["git", "show", f"{commit}:{p}"], cwd=ROOT, capture_output=True, check=True).stdout).hexdigest(), h, p)
 
 
 class Certainty(unittest.TestCase):
@@ -383,7 +408,7 @@ class Decisions(unittest.TestCase):
     def ask(self, day, events):
         from trading import decisions
         rows = [b for b in self.bars if str(b.ts.date()) <= day]
-        return decisions.differences(day, NoiseBoundaryMomentum(allow_short=True), rows, events, datetime.fromisoformat, datetime.fromisoformat(f"{day}T16:00:00"))
+        return decisions.differences(day, NoiseBoundaryMomentum(allow_short=True), rows, events, datetime.fromisoformat, datetime.fromisoformat(f"{day}T16:00:00"))[0]
 
     def test_a_faultless_session_agrees(self):
         self.assertGreater(sum(len(e) for e in self.logs.values()), 20)
@@ -418,9 +443,9 @@ class Decisions(unittest.TestCase):
         from trading import session as S
         said = ["2 decisions differ from the replay"]
         v = S.judge(T.DAY, (T.OPEN, T.CLOSE), T.day(), said)
-        self.assertEqual((v["eligible"], v["reasons"], v["counted"]), (False, said, {"trades": 1, "protected": 1}))
+        self.assertEqual((v["eligible"], v["reasons"], v["counted"]), (False, said, {"trades": 1, "protected": 1, "undecided": 0}))
         cfg = {"symbol": "QQQ", "strategy": "noise_momentum", "allow_short": True, "warmup_days": 60}
-        get = lambda url, token: json.dumps({"content": base64.b64encode(json.dumps(cfg).encode()).decode()}).encode()  # noqa: E731
+        get = self.github(cfg)
         from trading.paper import NY
         day = self.day
         span = tuple(datetime.fromisoformat(f"{day}T{t}").replace(tzinfo=NY) for t in ("09:30", "16:00"))
@@ -428,9 +453,100 @@ class Decisions(unittest.TestCase):
         events = [{**x, **{k: z(x[k]) for k in ("t", "start", "end") if k in x}} for x in self.logs[day]]
         run = {"workflow": S.RUNNER, "id": 1, "commit": "c", "events": [{"kind": "alive", "t": z(day + "T10:00:00")}, *events]}
         rows = [b for b in self.bars if str(b.ts.date()) <= day]
-        self.assertEqual(S.replayed("o/r", "t", day, span, [run], get, lambda a, b: rows), [])
-        self.assertEqual(len(S.replayed("o/r", "t", day, span, [{**run, "events": run["events"][:1]}], get, lambda a, b: rows)), 1)
-        self.assertEqual(S.replayed("o/r", "t", day, span, [], get, lambda a, b: rows), [])
+        self.assertEqual(S.replayed("o/r", "t", day, span, [run], get, lambda a, b: rows), ([], 0))
+        self.assertEqual(len(S.replayed("o/r", "t", day, span, [{**run, "events": run["events"][:1]}], get, lambda a, b: rows)[0]), 1)
+        self.assertEqual(S.replayed("o/r", "t", day, span, [], get, lambda a, b: rows), ([], 0))
+
+    @staticmethod
+    def github(cfg, change=lambda path, text: text):
+        """The files of a commit, as the contents API gives them: this checkout's, changed by ``change``."""
+        import base64
+
+        def get(url, token):
+            path = url.split("/contents/")[1].split("?")[0]
+            if path == "trading/paper.json":
+                text = json.dumps(cfg)
+            else:
+                with open(os.path.join(ROOT, path), encoding="utf-8") as f:
+                    text = change(path, f.read())
+            return json.dumps({"content": base64.b64encode(text.encode()).decode()}).encode()
+        return get
+
+    def test_the_code_that_ran_is_replayed_not_todays(self):
+        import sys
+        from trading import session as S
+        from trading.paper import NY
+        day, cfg = self.day, {"symbol": "QQQ", "strategy": "noise_momentum", "allow_short": True, "warmup_days": 60}
+        z = lambda s: datetime.fromisoformat(s).replace(tzinfo=NY).isoformat()  # noqa: E731
+        run = {"workflow": S.RUNNER, "id": 1, "commit": "c", "events": [{"kind": "alive", "t": z(day + "T10:00:00")}, *({**x, **{k: z(x[k]) for k in ("t", "start", "end") if k in x}} for x in self.logs[day])]}
+        span, rows = tuple(datetime.fromisoformat(f"{day}T{t}").replace(tzinfo=NY) for t in ("09:30", "16:00")), [b for b in self.bars if str(b.ts.date()) <= day]
+        ask = lambda change, runs=(run,): S.replayed("o/r", "t", day, span, list(runs), self.github(cfg, change), lambda a, b: rows)  # noqa: E731
+        self.assertEqual(ask(lambda p, t: t), ([], 0))
+
+        def never(p, t):
+            return t.replace("        if c > upper:\n", "        if False:\n").replace("if self.allow_short and c < lower:", "if False:") if p.endswith("noise.py") else t
+        self.assertEqual(len(ask(never)[0]), 1)                            # that commit's strategy enters nothing: this log is not its log
+        with self.assertRaises(RuntimeError):                              # its filter lets nothing pass: no bars to replay
+            ask(lambda p, t: t.replace("        self.last = b\n        return [b]", "        return []") if p.endswith("live_guard.py") else t)
+        with self.assertRaises(SyntaxError):                               # not readable: the day waits
+            ask(lambda p, t: "(" if p.endswith("noise.py") else t)
+        self.assertFalse([m for m in sys.modules if m.startswith("trading_that_ran")])
+
+    def slip(self, seconds, events=None, reason=None):
+        """The same day, but at its first exit the broker's stop came ``seconds`` after the bell and the bot had nothing to do."""
+        e = copy.deepcopy(self.logs[self.day] if events is None else events)
+        i = next(i for i, x in enumerate(e) if x["kind"] == "flatten")
+        bell = datetime.fromisoformat(e[i]["t"]).replace(second=0)
+        e[i + 1]["end"] = (bell + timedelta(seconds=seconds)).isoformat()
+        e[i:i + 1] = [{**e[i], "reason": reason}] if reason else []
+        return e, bell
+
+    def test_the_stop_was_faster_than_the_bot(self):
+        from trading import decisions
+        for s in (.4, 2, decisions.ACTS_WITHIN.total_seconds()):
+            self.assertEqual(self.ask(self.day, self.slip(s)[0]), [], s)
+        self.assertEqual(len(self.ask(self.day, self.slip(decisions.ACTS_WITHIN.total_seconds() + 1)[0])), 1)      # it had the time to act
+        self.assertEqual(len(self.ask(self.day, self.slip(2, reason="risk_halt")[0])), 1)                          # not the stop: the bot sold for another reason
+        e, bell = self.slip(2)
+        with mock.patch.object(decisions, "answers", lambda st, b, side, real=decisions.answers: {0} if side and b.ts + timedelta(minutes=1) == bell else real(st, b, side)):
+            self.assertEqual(self.ask(self.day, e), [])                                                            # "stay", and the stop took it: no decision of the bot
+        for side in "LS":                                                                                         # an entry at that check is judged as ever
+            bad = [*e, {"kind": "entry_sending", "order": f"p-e-{bell - timedelta(minutes=1):%Y%m%d%H%M}{side}", "t": bell.isoformat()}]
+            flat = decisions.answers
+            with mock.patch.object(decisions, "answers", lambda st, b, x, real=flat: {0} if not x and b.ts + timedelta(minutes=1) == bell else real(st, b, x)):
+                self.assertEqual(len(self.ask(self.day, bad)), 1)
+        with mock.patch.object(decisions, "answers", lambda st, b, x, real=decisions.answers: {1} if not x and b.ts + timedelta(minutes=1) == bell else real(st, b, x)):
+            self.assertEqual(len(self.ask(self.day, e)), 1)                                                        # flat, it had to enter, and did not
+
+    def test_a_minute_corrected_afterwards_leaves_the_decision_undecided(self):
+        from trading import decisions
+        rows = [b for b in self.bars if str(b.ts.date()) <= self.day]
+        e = self.logs[self.day]
+        i = next(i for i, x in enumerate(e) if x["kind"] == "entry_sending")
+        lost = e[:i] + e[i + 1:]                                                                                  # the replay sees a signal that the bot did not have
+        bar = datetime.strptime(e[i]["order"][4:16], "%Y%m%d%H%M")
+        told = lambda after, first, count=1, kind="bar_corrected": {"kind": kind, "t": (bar + timedelta(minutes=1) + after).isoformat(), "bars": [str(first)], "count": count}  # noqa: E731
+        ask = lambda *more: decisions.differences(self.day, NoiseBoundaryMomentum(allow_short=True), rows, [*lost, *more], datetime.fromisoformat, datetime.fromisoformat(self.day + "T16:00:00"))  # noqa: E731
+        base = int(ask()[0][0].split()[0])
+        self.assertEqual(ask()[1], 0)
+        minute = timedelta(minutes=1)
+        for more, ok in (((told(minute, bar),), True), ((told(2 * minute, bar - 3 * minute),), True), ((told(2 * minute, bar + minute, 9),), True),   # nine corrected and one named: any
+                         ((told(timedelta(seconds=3), bar),), False),                                             # taken in before the bar was judged
+                         ((told(-5 * minute, bar - 9 * minute),), False), ((told(minute, bar + minute),), False)):              # known long before; a later minute
+            different, undecided = ask(*more)
+            self.assertEqual(undecided >= 1, ok, more)
+            self.assertEqual((int(different[0].split()[0]) if different and "differ" in different[0] else 0) + undecided, base)
+        early = {"kind": "bar_corrected", "t": f"{self.day}T09:40:02", "bars": [f"{self.day} 09:38:00"], "count": 1}
+        refused = {"kind": "bar_correction_refused", "t": f"{self.day}T09:40:02.5"}
+        self.assertGreaterEqual(ask(early, refused)[1], 1)                                                         # it went on with the old bars
+        self.assertEqual(ask(early, refused, {"kind": "warm_up", "t": f"{self.day}T09:41:00"})[1], 0)              # until it read everything again
+        self.assertEqual(self.ask(self.day, [*e, early]), [])                                                      # a correction alone is no fault
+        every = {"kind": "bar_corrected", "t": self.day + "T16:00:00", "bars": [], "count": 99}
+        with mock.patch.object(decisions, "MOST_UNDECIDED", 0):
+            said = ask(every)[0]
+        from trading import public
+        self.assertRegex(said[-1], r"^\d+ decisions undecided$")
+        self.assertEqual(public.verdict({"reasons": said})["reasons"], said)
 
     def test_a_kept_day_stands_on_its_own_lines(self):
         """219: after 90 days there is nothing else."""

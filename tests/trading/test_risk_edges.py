@@ -28,6 +28,32 @@ class Defaults(unittest.TestCase):
         self.assertEqual(RiskManager(RiskLimits(), 1.0).trades_today, 0)
 
 
+class Dip(unittest.TestCase):
+    """The worst point inside a bar may stop trading; it is never the peak or the equity of record."""
+
+    def rm(self):
+        r = RiskManager(dataclasses.replace(FREE, max_daily_loss_frac=0.25, max_drawdown_frac=0.5), 1000.0)
+        r.on_new_day(T.date(), 800.0)                       # the day began at 800; the peak is 1000
+        return r
+
+    def test_each_limit_on_itself_and_a_step_above(self):
+        for equity, day, all_ in ((600.5, False, False), (600.0, True, False), (500.5, True, False), (500.0, True, True), (float("nan"), True, False), (float("inf"), True, False)):
+            r = self.rm()
+            self.assertIs(r.dip(equity), day or all_, equity)
+            self.assertEqual((r.day_halted, r.halted, r.peak, r.day_start), (day, all_, 1000.0, 800.0), equity)
+
+    def test_the_drawdown_alone_is_enough(self):
+        r = self.rm()
+        r.on_new_day(T.date(), 500.0)
+        self.assertIs(r.dip(499.0), True)
+        self.assertEqual((r.day_halted, r.halted), (False, True))
+
+    def test_a_high_does_not_raise_the_peak(self):
+        r = self.rm()
+        self.assertIs(r.dip(5000.0), False)
+        self.assertEqual(r.peak, 1000.0)
+
+
 class Edges(unittest.TestCase):
     def test_entry_window(self):
         d = T.date()

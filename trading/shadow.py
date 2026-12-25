@@ -26,12 +26,13 @@ import json
 import os
 import sys
 from collections import defaultdict
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta, timezone
 
 from . import public
 from .alpaca_data import fetch_bars, to_session_rows
 from .backtest import Backtester
-from .costs import NBBO
+from .costs import NBBO, borrow_fee
 from .models import Bar
 from .paper import EPS, _num, to_local
 from .risk import RiskLimits
@@ -40,6 +41,12 @@ from .strategy import OpeningRangeBreakout, Strategy
 
 NOTE = "Replay after the close on IEX history. Not a record of what the bot saw live."
 CONFIG = os.path.join(os.path.dirname(__file__), "shadow.json")
+# The books stand beside the paper runner, so the engine judges here as the runner does: loss limits on minute
+# closes, IEX's own volume without a share of it, a price five minutes old accepted. The paper account is
+# not charged for borrowed shares; what they would cost is said apart (``borrow_not_charged_usd``). The
+# research engine's stricter defaults must not change a published night: the fees are the constants of the first one.
+AS_LIVE = {"max_participation": 1.0, "max_mark_age": timedelta(minutes=5), "intrabar_limits": False, "joint": 0.0, "borrow_rate": 0.0}
+COSTS = replace(NBBO, sec_fee_rate=27.80e-6, taf_per_share=0.000166, taf_max=8.30, dated_fees=False)
 MAKERS = {"noise_momentum": lambda short: NoiseBoundaryMomentum(allow_short=short),
           "orb": lambda short: OpeningRangeBreakout(minutes=15, r_target=2.0, allow_short=short)}
 
@@ -96,10 +103,10 @@ def _outcome(t) -> dict:
             "net_bps": round(t.net_pnl / (t.qty * t.entry_price) * 1e4, 2), "r": round(t.r_multiple, 3)}
 
 
-def replay(book: dict, bars: list[Bar], start: date, equity: float, sessions: list[date], costs=NBBO, limits=None) -> dict:
+def replay(book: dict, bars: list[Bar], start: date, equity: float, sessions: list[date], costs=COSTS, limits=None) -> dict:
     make = MAKERS[book["strategy"]]
     rec = Recorder(make(book["allow_short"]), start)
-    bt = LedgerBacktester(rec, limits or RiskLimits(allow_short=book["allow_short"]), costs, equity)
+    bt = LedgerBacktester(rec, limits or RiskLimits(allow_short=book["allow_short"]), costs, equity, **AS_LIVE)
     res = bt.run(bars)
     done = {(t.entry_ts, t.side): t for t in res.trades}
     rows = []
@@ -113,7 +120,7 @@ def replay(book: dict, bars: list[Bar], start: date, equity: float, sessions: li
             row["outcome"] = _outcome(t)
         else:
             one = Recorder(make(book["allow_short"]), start, only=(bar.ts, s.side))
-            alt = Backtester(one, open_limits(), costs, equity).run([b for b in bars if b.ts.date() <= bar.ts.date()])
+            alt = Backtester(one, open_limits(), costs, equity, **AS_LIVE).run([b for b in bars if b.ts.date() <= bar.ts.date()])
             row["hypothetical"] = _outcome(alt.trades[0]) if alt.trades else {"not_executable": dict(alt.rejections)}
         rows.append(row)
     closes = {ts.date(): eq for ts, eq in res.equity_curve}
@@ -123,6 +130,7 @@ def replay(book: dict, bars: list[Bar], start: date, equity: float, sessions: li
         prev = closes.get(d, prev)
     return {"id": book["id"], "baseline": bool(book.get("baseline")), "trades": len(res.trades),
             "net_usd": round(sum(t.net_pnl for t in res.trades), 2), "signals": len(rows), "halted": res.halted,
+            "borrow_not_charged_usd": round(sum(borrow_fee(t.qty * t.entry_price) for t in res.trades if t.side < 0), 2),
             "daily_returns": rets, "ledger": rows}
 
 

@@ -45,12 +45,15 @@ jobs:
           case "$ALPACA_PAPER_KEY_ID" in PK*) ;; *) echo "::error::ALPACA_PAPER_KEY_ID missing or not a paper key (PK...)"; exit 1;; esac
           [ -n "$ALPACA_PAPER_SECRET" ] || { echo "::error::ALPACA_PAPER_SECRET missing"; exit 1; }
       - name: Download minute bars (not committed)
-        run: python -m trading.fetch --feed "$FEED" --symbols "$SYMBOLS" --start "$START" --end "$(date -u -d yesterday +%F)" --out data/cache
+        run: |
+          known=(); if [ "$FEED" = iex ] && [[ ! "$START" > 2025-03-10 ]]; then known=(--known-gaps 2025-03-10); fi   # IEX has no bars of that day
+          python -m trading.fetch --feed "$FEED" --symbols "$SYMBOLS" --start "$START" --end "$(date -u -d yesterday +%F)" --out data/cache "${known[@]}"
       - name: Compare IEX with SIP (evidence only)
         if: inputs.feed == 'sip'
         continue-on-error: true
         run: |
-          python -m trading.fetch --feed iex --symbols "$SYMBOLS" --start "$START" --end "$(date -u -d yesterday +%F)" --out data/iex
+          known=(); if [[ ! "$START" > 2025-03-10 ]]; then known=(--known-gaps 2025-03-10); fi
+          python -m trading.fetch --feed iex --symbols "$SYMBOLS" --start "$START" --end "$(date -u -d yesterday +%F)" --out data/iex "${known[@]}"
           python -m trading.compare_feeds --iex-dir data/iex --sip-dir data/cache --symbols "$SYMBOLS" | tee feeds.json
       - name: Evaluate (dynamic costs decide; fixed for sensitivity; zero = gross edge, diagnostic only)
         run: |

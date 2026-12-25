@@ -10,12 +10,13 @@ except ImportError:
     HAVE = False
 
 from trading.data import synthetic
+from tests.trading.test_batch1b import liquid
 
 CAL = {"holidays": [], "early_close_13_00": []}
 
 
 def setup(days=70, seed=3):
-    bars = synthetic(days=days, symbol="QQQ", seed=seed, daily_vol=0.02)
+    bars = liquid(synthetic(days=days, symbol="QQQ", seed=seed, daily_vol=0.02))
     cfg = copy.deepcopy(C.load_prereg("qqq-2016-2023"))
     ds = sorted({b.ts.date() for b in bars})
     cfg["data"].update(start=ds[0].isoformat(), end=ds[-1].isoformat(), warmup_sessions=16)

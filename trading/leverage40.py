@@ -20,8 +20,10 @@ once the worst case is taken: every position at its worst price of the minute to
 
 Holes in liquidity: a level is a price where the sale starts, not where it fills. Bars show a jump
 over a level (fill at the open), and a ``thin`` book is simulated by selling at the worst price of
-the minute. A halt, or a jump past every bar of these years, is not in the data: ``gap`` in
-``study`` states what one costs. ``below_zero`` counts the times the account would owe money.
+the minute. ``halted``: from the moment a stop or a liquidation is due, the stock cannot be sold for
+``HALT_MIN`` minutes, and then at the worst price since: a long trading halt, on every such exit. A jump past every
+bar of these years is not in the data: ``gap`` in ``study`` states what one costs. ``below_zero`` counts the
+times the account would owe money. A short pays for one day of borrowed shares.
 """
 
 from __future__ import annotations
@@ -32,12 +34,14 @@ from datetime import datetime
 
 import numpy as np
 
+from .costs import BORROW_ANNUAL
 from .skill import expected_shortfall
 
 LEVELS = (0.25, 0.5, 1, 2, 3, 4, 5, 10, 15, 20, 25, 30, 35, 40)
 MARGINS = (0.01, 0.025, 0.05, 0.10, 0.25, 1.0)
 MAINT = {1: 0.25, -1: 0.30}
 LIQ_SLIP = 5e-4
+HALT_MIN = 30
 YEAR = 252
 
 
@@ -76,7 +80,7 @@ def from_book(book) -> list[list[Path]]:
                 c0 = book.costs.cost_bps(r)
                 cost += c0 / 1e4
                 impact += (book.costs.cost_bps(r, 1) - c0) / 1e4       # the model adds coef x range x sqrt(shares / volume)
-            cost += book.costs.fees(-1, 1, ref) / ref
+            cost += book.costs.fees(-1, 1, ref) / ref + (BORROW_ANNUAL / 360 if s < 0 else 0.0)
             opens = np.array([s * (b.open / ref - 1) for b in seg])
             worst = np.array([s * ((b.low if s > 0 else b.high) / ref - 1) for b in seg])
             last = opens[-1] if at_open else s * (seg[-1].close / ref - 1)
@@ -85,10 +89,18 @@ def from_book(book) -> list[list[Path]]:
     return out
 
 
-def outcome(p: Path, liq: float | None, thin: bool = False) -> tuple[float, str]:
+def outcome(p: Path, liq: float | None, thin: bool = False, halt: int = 0) -> tuple[float, str]:
     """(signed price move at the exit, reason). ``liq``: adverse distance to liquidation. ``thin``:
-    stops and liquidations fill at the worst price of their minute instead of at their level."""
+    stops and liquidations fill at the worst price of their minute instead of at their level; ``halt``: at the worst price of
+    the next ``halt`` minutes as well."""
     n = len(p.opens)
+    if halt:
+        move, why = outcome(p, liq, True)
+        if why == "planned":
+            return move, why
+        near = p.stop if liq is None else min(p.stop, liq)
+        j = next(j for j in range(n) if p.opens[j] <= -near or p.worst[j] <= -near)
+        return min(move, float(p.worst[j:j + halt + 1].min()) - (LIQ_SLIP if why == "liquidated" else 0.0)), why
     near = p.stop if liq is None else min(p.stop, liq)
     for j in range(n):
         if p.opens[j] <= -near and j > 0 or (liq is not None and p.opens[j] <= -liq):
@@ -112,7 +124,7 @@ def isolated(p: Path, margin: float, lev: float, extra_cost: float = 0.0, mult: 
 
 
 def portfolio(p: Path, exposure: float, regime: str, extra_cost: float = 0.0, mult: float = 1.0,
-              account: float = 100_000.0, thin: bool = False) -> tuple[float, str, float]:
+              account: float = 100_000.0, thin: bool = False, halt: int = 0) -> tuple[float, str, float]:
     """(return on equity, reason, exposure really taken) with the whole account behind the trade."""
     if regime == "broker":
         m = MAINT[p.side]
@@ -122,7 +134,7 @@ def portfolio(p: Path, exposure: float, regime: str, extra_cost: float = 0.0, mu
         liq = max(liq, 0.0)
     else:
         liq = 0.5 / exposure if exposure > 1 else 1.0
-    move, why = outcome(p, liq, thin)
+    move, why = outcome(p, liq, thin, halt)
     return exposure * (move - p.round_trip(exposure, account, mult) - extra_cost), why, exposure
 
 
@@ -238,6 +250,7 @@ def study(sessions: list[list[Path]], net: float, draws: int = 2000, seed: int =
                 row[reg][e] = describe(*session_returns(sessions, lambda p: portfolio(p, L, reg, c)), idx)
             row[reg]["costs_x2"] = describe(*session_returns(sessions, lambda p: portfolio(p, L, reg, 0.0, 2.0)), idx)
             row[reg]["thin_book"] = describe(*session_returns(sessions, lambda p: portfolio(p, L, reg, thin=True)), idx)
+            row[reg]["halted"] = describe(*session_returns(sessions, lambda p: portfolio(p, L, reg, halt=HALT_MIN)), idx)
         out["portfolio"][f"{L:g}"] = row
         out["gap"][f"{L:g}"] = {f"{int(100 * g)}%": round(max(-1.0, -L * g), 4) for g in (.03, .05, .10, .20)}
         if L >= 1:

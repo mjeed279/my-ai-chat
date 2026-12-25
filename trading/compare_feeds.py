@@ -68,7 +68,7 @@ def compare(iex, sip) -> dict:
 
 
 def main(argv=None) -> dict:
-    from .data import DataError, load_csv, record
+    from .data import DataError, load_csv, provenance, record
     from .hours import regular
     ap = argparse.ArgumentParser()
     ap.add_argument("--iex-dir", required=True)
@@ -80,7 +80,7 @@ def main(argv=None) -> dict:
             path = os.path.join(folder, f"{s}.csv")
             if (record(path) or {}).get("feed", feed) != feed:
                 raise DataError(f"{path} holds {record(path)['feed']} data, not {feed}")
-    out = {s: compare(regular(load_csv(os.path.join(a.iex_dir, f"{s}.csv"), s)), regular(load_csv(os.path.join(a.sip_dir, f"{s}.csv"), s)))
+    out = {s: {"data": {feed: provenance(os.path.join(folder, f"{s}.csv")) for folder, feed in ((a.iex_dir, "iex"), (a.sip_dir, "sip"))}} | compare(regular(load_csv(os.path.join(a.iex_dir, f"{s}.csv"), s)), regular(load_csv(os.path.join(a.sip_dir, f"{s}.csv"), s)))
            for s in a.symbols.split(",")}
     print(json.dumps(out, indent=1))
     return out

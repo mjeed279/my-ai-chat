@@ -6,6 +6,7 @@ import json
 import math
 import os
 import random
+import subprocess
 import tempfile
 import unittest
 from datetime import date, datetime, time, timedelta
@@ -93,7 +94,7 @@ class SameMinute(unittest.TestCase):
         self.assertEqual(res.rejections["halted_daily_loss"], 1)
 
     def test_an_old_price_is_not_equity(self):
-        for gap, reason in ((3, 0), (12, 1)):
+        for gap, reason in ((2, 0), (3, 1), (12, 1)):              # one missing bar is accepted, two are not (five minutes were)
             rows = [one("A", i, 100) for i in (0, 1, 2, 2 + gap + 2)] + [one("B", i, 50) for i in range(20)]
             plan = Plan({("A", 0): Signal("A", 1, stop=99), ("B", 1 + gap): Signal("B", 1, stop=49)})
             res = Backtester(plan, lim(max_position_frac=0.5), FREE).run(rows)
@@ -136,7 +137,7 @@ class Volume(unittest.TestCase):
     def go(self, vols, plan, rows=None, **kw):
         rows = rows or [(100,) * 4] * len(vols)
         b = [Bar("T", T0 + timedelta(minutes=i), *r, v) for i, (r, v) in enumerate(zip(rows, vols))]
-        return Backtester(Script(plan), LOOSE, FREE, **kw).run(b)
+        return Backtester(Script(plan), LOOSE, FREE, **{"max_participation": 1.0, **kw}).run(b)      # the mechanics; the default share is tested below
 
     def test_an_entry_gets_what_the_bar_has(self):
         res = self.go([5000, 300, 5000], {0: Signal("T", 1, stop=99)})
@@ -249,7 +250,9 @@ class Costs(unittest.TestCase):
                                     (date(2026, 4, 3), 0, .000195, 9.79), (date(2026, 4, 4), 20.6, .000195, 9.79)):
             self.assertAlmostEqual(c.on(day).fees(-1, 10, 100), sec / 1e6 * 1000 + taf * 10)
             self.assertAlmostEqual(c.on(day).fees(-1, 10 ** 6, 1) - sec, most)
-        self.assertIs(NBBO.on(date(2026, 1, 5)), NBBO)
+        fixed = CostModel(dated_fees=False)                         # dated is the default since 2026-12-25; a model can still refuse it
+        self.assertIs(fixed.on(date(2026, 1, 5)), fixed)
+        self.assertEqual(NBBO.on(date(2026, 1, 5)).sec_fee_rate, 0)
         fees = [Backtester(Script({0: Signal("T", 1, stop=90)}), LOOSE, CostModel(dated_fees=x)).run(bars([(100,) * 4] * 3)).trades[0].fees for x in (False, True)]
         self.assertLess(fees[1], fees[0])                           # January 2026: no SEC fee
 
@@ -342,6 +345,37 @@ class Fetch(unittest.TestCase):
         self.assertEqual(os.listdir(self.dir.name), [])
         self.assertEqual(self.go(holes, "--allow-gaps"), 0)
         self.assertEqual(data.record(self.path)["gaps"]["missing"], ["2026-01-07"])
+
+    def test_exactly_the_known_gaps_may_be_missing(self):
+        holes = [b for b in self.week if b.ts.day != 7]
+        self.assertEqual(self.go(holes, "--known-gaps", "2026-01-07", feed="iex"), 0)
+        r = data.record(self.path)
+        self.assertEqual((r["known_gaps"], r["gaps"]["missing"]), (["2026-01-07"], ["2026-01-07"]))
+        before = data.fingerprint(self.path)
+        for bs, days in ((self.week, "2026-01-07"),                                       # it is there after all
+                         (holes, "2026-01-07,2026-01-08"), (holes, "2026-01-07,2025-03-10"),  # one is there; one is outside the period
+                         ([b for b in holes if b.ts.day != 8], "2026-01-07"), (holes, "2026-01-08")):   # another one is missing
+            self.assertEqual(self.go(bs, "--known-gaps", days, feed="iex"), 1, days)
+        self.assertEqual(data.fingerprint(self.path), before)
+        for bad in (["--known-gaps", "soon"], ["--known-gaps", "2026-01-07", "--allow-gaps"]):
+            with self.assertRaises(SystemExit):
+                self.go(holes, *bad)
+
+    def test_the_workflows_name_the_gap_of_iex_and_nothing_else(self):
+        """Their own shell lines, run with a stand-in for python."""
+        root = os.path.dirname(os.path.dirname(os.path.abspath(data.__file__)))
+        for name in ("trading-research", "strategy-eval", "research-study"):
+            with open(os.path.join(root, ".github", "workflows", name + ".yml"), encoding="utf-8") as f:
+                text = f.read()
+            self.assertNotIn("--allow-gaps", text)
+            lines = [x.strip() for x in text.splitlines()]
+            for i, x in enumerate(lines):
+                if "-m trading.fetch" not in x:
+                    continue
+                for feed, start, want in (("iex", "2024-01-01", True), ("iex", "2025-03-10", True), ("iex", "2025-03-11", False), ("sip", "2024-01-01", "--feed iex" in x)):
+                    said = subprocess.run(["bash", "-euc", 'python() { echo "$@"; }; ' + lines[i - 1] + "\n" + x], capture_output=True, text=True, check=True,
+                                          env={**os.environ, "FEED": feed, "START": start, "SYMBOLS": "SPY"}).stdout
+                    self.assertEqual("--known-gaps 2025-03-10" in said, want, (name, feed, start))
 
     def test_missing_minutes_are_reported_and_half_a_session_is_refused(self):
         self.assertEqual(self.go([b for b in self.week if not (b.ts.day == 7 and b.ts.hour == 12)]), 0)

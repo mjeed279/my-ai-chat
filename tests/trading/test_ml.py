@@ -56,7 +56,7 @@ class ML(unittest.TestCase):
         bar = lambda i: Bar("SYN", self.df.ts[i], *self.df.loc[i, ["open", "high", "low", "close", "volume"]].tolist())
         qty = math.floor(5000 / self.df.loc[t + 1, "open"])
         px = self.df.loc[t + 1 + h, "open"]
-        want = DYNAMIC.cost_bps(bar(t), qty) + DYNAMIC.cost_bps(bar(t + h), qty) + DYNAMIC.fees(-1, qty, px) / (qty * px) * 1e4
+        want = DYNAMIC.cost_bps(bar(t), qty) + DYNAMIC.cost_bps(bar(t + h), qty) + DYNAMIC.on(self.df.ts[t].date()).fees(-1, qty, px) / (qty * px) * 1e4
         self.assertAlmostEqual(c[t], want, places=6)
 
     def test_one_position_at_a_time(self):

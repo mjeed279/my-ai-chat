@@ -19,14 +19,14 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 22.24.0
       - run: node registry.mjs
-      - run: npm install --no-audit --no-fund
+      - run: npm ci --no-audit --no-fund
       - run: npm run build
         env:
           STORYBOOK_DISABLE_TELEMETRY: "1"
       - run: |
-          python -m pip install playwright==1.51.0
+          python -m pip install -q --require-hashes --only-binary :all: -r ../.github/locks/playwright.txt
           python -m playwright install chromium
           python check.py
       - uses: actions/upload-artifact@v4

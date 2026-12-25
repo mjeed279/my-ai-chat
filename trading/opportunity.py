@@ -22,6 +22,7 @@ import numpy as np
 
 from . import confirm as C
 from .backtest import Backtester
+from .data import separate
 from .risk import RiskLimits
 from .strategies.noise import NoiseBoundaryMomentum
 
@@ -168,26 +169,37 @@ def fit_predict(kind: str, X, y, Z) -> np.ndarray:
     return m.fit(X, y).predict(Z)
 
 
-def walk(kind: str, X, y, year, tests) -> tuple[np.ndarray, np.ndarray]:
+def before(when: np.ndarray, first) -> np.ndarray:
+    """Which rows may teach a model that is judged from ``first`` on: all earlier ones but those of the
+    last session, so that one session lies between."""
+    early = when < first
+    return early & (when != when[early].max()) if early.any() else early
+
+
+def walk(kind: str, X, y, year, tests, when=None) -> tuple[np.ndarray, np.ndarray]:
     """Out-of-sample predictions for ``tests`` years, each trained on all earlier years. Every trade
-    ends in its own session, so no training outcome reaches into the test year."""
+    ends in its own session; with ``when`` (the day of each row) one more session is left out between."""
     idx, pred = [], []
     for t in tests:
         te = np.flatnonzero(year == t)
         if len(te):
             idx.append(te)
-            pred.append(fit_predict(kind, X[year < t], y[year < t], X[te]))
+            tr = year < t
+            if when is not None:
+                tr = before(when, when[te].min())
+                separate(when[tr], when[te], when)
+            pred.append(fit_predict(kind, X[tr], y[tr], X[te]))
     return np.concatenate(idx), np.concatenate(pred)
 
 
-def explore(X, y, year, test_years, shifts: int = 1000, min_shift: int = 30, seed: int = SEED, models=MODELS) -> dict:
+def explore(X, y, year, test_years, shifts: int = 1000, min_shift: int = 30, seed: int = SEED, models=MODELS, when=None) -> dict:
     """The 7 tests with their joint circular-shift null."""
     names = FEATURES + tuple(models)
 
     def scores(v):
         out = [slope_t(X[:, k], v) for k in range(len(FEATURES))]
         for m in models:
-            i, p = walk(m, X, v, year, test_years)
+            i, p = walk(m, X, v, year, test_years, when)
             out.append(slope_t(p, v[i]))
         return np.array(out)
     raw = scores(y)
@@ -314,11 +326,13 @@ def phase1(good: dict, cfg: dict, split: str, shifts: int = 1000, models=MODELS)
     year = np.array([d.year for d in when])
     ex = when <= date.fromisoformat(split)
     tests = sorted(set(year[ex]))[2:]
-    res = explore(X[ex], y[ex], year[ex], tests, shifts=shifts, models=models)
+    res = explore(X[ex], y[ex], year[ex], tests, shifts=shifts, models=models, when=when[ex])
+    learn = before(when, when[~ex].min()) if (~ex).any() else ex
+    separate(when[learn], when[~ex], when)
     for k, n in enumerate(FEATURES):
         res[n]["check_t"] = round(slope_t(X[~ex][:, k], y[~ex]), 3)
     for m in models:
-        res[m]["check_t"] = round(slope_t(fit_predict(m, X[ex], y[ex], X[~ex]), y[~ex]), 3)
+        res[m]["check_t"] = round(slope_t(fit_predict(m, X[learn], y[learn], X[~ex]), y[~ex]), 3)
     for n, r in res.items():
         same = r["check_t"] > 0 if n in MODELS else r["check_t"] * r["t"] > 0
         r["passes"] = bool(r["p_adjusted"] < 0.05 and same)
@@ -342,6 +356,7 @@ def phase2(good: dict, cfg: dict, first: str, explore_rows: list, passing: list[
     XE = np.array([r[3:] for r in explore_rows], float)
     yE = np.array([r[2] for r in explore_rows], float)
     full = np.isfinite(XE).all(axis=1)
+    full &= before(np.array([date.fromisoformat(r[0][:10]) for r in explore_rows]), start)      # one session between learning and judging
     XE, yE = XE[full], yE[full]
     X = np.array([r.x for r in rows])
     for n in passing:

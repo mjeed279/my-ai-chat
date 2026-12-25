@@ -3,9 +3,11 @@ noise, and never trains on the future."""
 import os
 import tempfile
 import unittest
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
 import numpy as np
+
+from trading.data import synthetic
 
 try:
     import pandas as pd
@@ -92,6 +94,58 @@ class Forecast(unittest.TestCase):
             t = forecast.targets(b1, 3)
             k = 30
             self.assertAlmostEqual(t[k], (b1.loc[k + 4, "open"] / b1.loc[k + 1, "open"] - 1) * 1e4)
+
+
+@unittest.skipUnless(HAVE, "needs trading/requirements-forecast.txt")
+class Clock(unittest.TestCase):
+    """92, 139 in forecast.py. """
+
+    def bars5(self, frame):
+        from trading import forecast
+        return forecast.bars5(frame)
+
+    def frame(self, days=9, seed=1, start=date(2026, 11, 20)):
+        bars = synthetic(days, seed=seed, start=start)
+        d = pd.DataFrame({"ts": [b.ts for b in bars], **{k: [getattr(b, k) for b in bars] for k in ("open", "high", "low", "close", "volume")}, "symbol": "SYN"})
+        return d[~((d["ts"].dt.date == date(2026, 11, 27)) & (d["ts"].dt.hour >= 13))].reset_index(drop=True)      # the half day after Thanksgiving
+
+    def test_the_same_time_of_day_is_that_of_the_clock(self):
+        from trading import forecast
+        d = self.frame()
+        d = d.drop(index=range(400, 460)).reset_index(drop=True)                          # and a hole of an hour
+        b = self.bars5(d)
+        s = forecast.same_time(b)
+        y = b.pivot(index="date", columns="k", values="y")
+        last = sorted(b["date"].unique())[-1]
+        for k in (5, 50, 70):
+            row = b.index[(b["date"] == last) & (b["k"] == k)][0]
+            self.assertAlmostEqual(s[row], y.loc[y.index < last, k + 1].dropna().tail(5).mean())
+        f = forecast.mlforecast_features(b)
+        self.assertIn("same_time_5d", f.attrs["features"])
+        self.assertFalse([c for c in f.attrs["features"] if "seasonal" in c])
+
+    def test_a_lag_over_a_hole_is_unknown(self):
+        from trading import forecast
+        d = self.frame(3)
+        b = self.bars5(d.drop(index=range(100, 120)))                                     # bars 20..23 are gone
+        f = forecast.mlforecast_features(b).set_index("k")
+        day = f[f["date"] == f["date"].min()]
+        self.assertTrue(np.isnan(day.loc[24, "lag2"]) and np.isfinite(day.loc[24, "lag1"]))
+        self.assertTrue(np.isfinite(day.loc[25, "lag2"]) and np.isnan(day.loc[25, "lag3"]))
+        half = forecast.on_the_clock(self.bars5(self.frame()), ["lag2"])["lag2"]
+        self.assertEqual((~half).sum(), 1)                                               # the morning after the half day follows its last bar
+
+    def test_each_trade_has_the_cost_of_its_own_minutes(self):
+        from trading import forecast
+        d = self.frame(3)
+        calm = forecast.outcomes(d, self.bars5(d), 3)
+        wild = d.copy()
+        wild.loc[150:, "high"] = wild.loc[150:, "high"] * 1.01
+        w = forecast.outcomes(wild, self.bars5(wild), 3)
+        k = 28                                                                            # decided at the close of minute 144, out at 160
+        self.assertEqual(w.loc[k, "limit"], calm.loc[k, "limit"])
+        self.assertGreater(w.loc[k, "cost"], calm.loc[k, "cost"] + 3)
+        self.assertGreater(w.loc[60, "limit"], calm.loc[60, "limit"] + 5)
 
 
 if __name__ == "__main__":

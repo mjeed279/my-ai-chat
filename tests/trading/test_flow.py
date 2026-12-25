@@ -157,7 +157,8 @@ class FetchLoop(unittest.TestCase):
             c = Client("PKTEST", "s", getter=tape, sleep=lambda s: None)
             n = flow.fetch(["QQQ", "SPY"], [day], tmp, c, log=lambda *a, **k: None, busy=lambda: False)
             self.assertEqual(n, 2)
-            self.assertEqual(sorted(os.listdir(tmp)), ["QQQ_2026-12-21.csv", "SPY_2026-12-21.csv"])
+            self.assertEqual(sorted(os.listdir(tmp)), ["QQQ_2026-12-21.csv", "SPY_2026-12-21.csv", "origin.json"])
+            self.assertEqual((flow.origin(tmp)["origin"], flow.origin(tmp)["missing"]), ("fetched", []))
             calls = tape.calls
             self.assertEqual(flow.fetch(["QQQ", "SPY"], [day], tmp, c, log=lambda *a, **k: None,
                                         busy=lambda: False), 0)

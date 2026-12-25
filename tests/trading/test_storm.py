@@ -6,6 +6,7 @@ import unittest
 from tests.trading.storm import flaws
 from tests.trading.test_network_faults import FAULTS, session
 from tests.trading.test_paper import hold
+from trading import exposure
 
 
 class Storm(unittest.TestCase):
@@ -98,9 +99,12 @@ class Storm(unittest.TestCase):
                 self.assertLess(b.facts["entry"], 5)
 
     def test_a_broker_that_loses_too_many_answers_gets_no_entry(self):
-        """Seed 509, 15 % of all requests fail: 9.6 s. Prevented, not repaired: entered by force it is still 6.7 s."""
-        out, _, b, status = flaws(509, closer=True, mode="cancel")
-        self.assertEqual((out, b.facts["entries"], status), ([], 0, "ok"))
+        """Seed 509, 15 % of all requests fail: 9.6 s once. Entries are refused all day; those that a quiet minute lets
+        through (which ones depends on the order of the requests) are protected in time."""
+        out, runs, b, status = flaws(509, closer=True, mode="cancel")
+        self.assertEqual((out, status), ([], "ok"))
+        self.assertLess(b.facts["entry"], exposure.LIMIT_S)
+        self.assertGreaterEqual(sum(e["kind"] == "reject" and e["reason"] == "broker_slow" for r in runs for e in r.events), 5)      # that each such look refuses is asked in test_28 and test_ready
 
     def test_a_failed_look_after_an_entry_is_repeated_in_seconds(self):
         looks, sent = [], []

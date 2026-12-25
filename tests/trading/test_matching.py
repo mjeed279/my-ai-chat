@@ -67,6 +67,11 @@ class Matching(unittest.TestCase):
         r = self.clean()
         self.assertEqual((r["matched"], r["reasons"], r["states"]), (True, [], {"canceled": 1, "filled": 2}))
 
+    def test_the_life_of_an_order_begins_when_it_was_made_not_when_it_was_touched(self):
+        """Alpaca moves ``submitted_at`` of a stop to the moment it is touched."""
+        r = self.clean(lambda o, f, e: o[1].update(submitted_at=f"{DAY}T18:05:00Z"))
+        self.assertFalse([x for x in r["reasons"] if "outside the life" in x], r["reasons"])
+
     def test_every_difference_alone_is_enough(self):
         def put(i, **k):
             return lambda o, f, e: f[i].update(k)
@@ -327,6 +332,11 @@ class Edges(unittest.TestCase):
         self.assertEqual(self.trade(qty=.4)[0], "ok")
         self.assertEqual(self.trade(qty=.4, stop=.3)[0], "breach")
         self.assertEqual(self.trade(qty=.4, stop_side="buy")[0], "breach")
+        t = lambda s: M.ts(f"{DAY}T17:30:{s:02d}Z")  # noqa: E731
+        rows = [{"id": i, "client_order_id": c, "symbol": "QQQ", "side": "buy", "type": k, "qty": "5", "filled_qty": q, "status": s, "created_at": t(0).isoformat(), "submitted_at": t(0).isoformat(), "legs": [], **x}
+                for i, c, k, q, s, x in (("in", f"{P}-e-1", "market", "5", "filled", {"filled_at": t(0).isoformat()}), ("s", f"{P}-s-1-0", "stop", "0", "canceled", {"canceled_at": t(30).isoformat()}))]
+        got = M.recount(rows, P, [{**fill("a", "in", "buy", 5, 600, "x", 5), "transaction_time": t(0).isoformat()}], t(40))
+        self.assertEqual(got["loose_s"], 30.0)                                                     # it would have made the position larger
 
     def test_the_stop_of_an_entry_wakes_with_its_last_part(self):
         t = lambda s: f"{DAY}T17:30:{s:02d}Z"  # noqa: E731

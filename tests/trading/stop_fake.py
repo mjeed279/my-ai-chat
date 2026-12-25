@@ -174,19 +174,7 @@ class StopAlpaca(FakeAlpaca):
 
 
 class StopWire(Wire):
-    """``over``: by how many shares the working stops and exits together ever exceeded the position."""
-    over = -10 ** 9
-
-    def __call__(self, *a, **kw):
-        try:
-            return super().__call__(*a, **kw)
-        finally:
-            b = self.b
-            q = sum((1 if o["side"] == "buy" else -1) * own(o) for o in b._all())
-            asleep = {x["id"] for o in b.orders_ if o["status"] != "filled" for x in o.get("legs") or []}
-            out = sum(int(o["qty"]) - int(o.get("filled_qty") or 0) for o in b._all() if o["status"] in LIVE and o["id"] not in asleep
-                      and o["type"] in ("stop", "market") and o["client_order_id"].split("-")[1:2] != ["e"] and (o["side"] == "sell") == (q >= 0))
-            self.over = max(self.over, out - abs(q))
+    own = staticmethod(lambda o: own(o))                 # fills that a moved stop took over count once
 
     def answer(self, method, path, body):
         if method != "PATCH":

@@ -25,6 +25,7 @@ permissions:
 concurrency:
   group: paper-${{ (inputs.action == 'flatten' || inputs.action == 'resume') && 'control' || 'trading' }}
   cancel-in-progress: false
+  queue: max           # a waiting run is never thrown out by the next one (a flatten by a resume, a successor by the schedule)
 jobs:
   closer:             # E5: the independent closer runs in its own workflow and group; this only starts it
     if: (inputs.action || 'run') == 'run'
@@ -57,7 +58,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Run the paper session (refuses any non-paper endpoint or key)
-        run: python -m trading.paper --config trading/paper.json --action "$ACTION" --max-minutes 340 --log paper-log.jsonl
+        run: python -m trading.paper --config trading/paper.json --action "$ACTION" --max-minutes 338 --log paper-log.jsonl
       - name: Seal the log (this repository is public, and so are its artifacts)
         if: always()
         run: python -m trading.sealed paper-log.jsonl

@@ -30,7 +30,7 @@ from .race_probe import MAX_USD, Race, result
 KINDS = ("twice", "twice", "far", "twice", "twice", "near", "twice", "twice", "cancel")
 
 
-PER_MIN, REST_AT = 100, 30                          # Alpaca allows the account 200 requests a minute; runner and closer take up to 90
+PER_MIN, REST_AT = 100, 30                          # of 200 a minute for the account. Simulated for runner and closer: 66 in a quiet minute, 83 at a part-filled entry, 119 while an exit hangs
 
 
 NOT_SHOWN = 3                                       # exit code: the run was clean, but what it was to show did not happen or did not finish
@@ -303,11 +303,14 @@ class StopProbe(Race):
                 self.alone(flat=True)
                 out["rounds"][-1]["complete"] = "refused" not in out["rounds"][-1]
                 self.sleep(2)
-        except (RuntimeError, KeyError, StopIteration) as e:
+        except (KeyboardInterrupt, SystemExit):              # the job is being ended: sell first
+            self.close()
+            raise
+        except Exception as e:                                # whatever it was: the shares are sold and the evidence is written
             out["halted"] = f"{type(e).__name__}: {e}"[:300]
         try:                                                  # the evidence is written whatever happens
             self.close()
-        except RuntimeError as e:
+        except Exception as e:
             out["halted"] = f"{out.get('halted') or ''} | not closed: {e}"[:400]
         self.sleep(3)
         try:
@@ -324,7 +327,7 @@ class StopProbe(Race):
             out["result"] = result(rows, ex)
             out["result"]["position_left"] = _num((self.b.position(self.sym) or {"qty": 0})["qty"], "position")
             attribute(out["rounds"], rep["positions"], rows, ex, self.tag)
-        except (RuntimeError, KeyError) as e:
+        except Exception as e:
             out["halted"] = f"{out.get('halted') or ''} | records: {e}"[:400]
         return out
 

@@ -13,6 +13,7 @@ permissions:
 concurrency:
   group: paper-closer
   cancel-in-progress: false
+  queue: max           # a waiting run is never thrown out by the next one (a flatten by a resume, a successor by the schedule)
 jobs:
   closer:
     runs-on: ubuntu-24.04

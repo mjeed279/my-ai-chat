@@ -3,7 +3,8 @@ name: Paper session verdict
 # the closer (trading/session.py) and keeps the verdict in the branch paper-sessions,
 # without amounts, prices or order ids: that branch and this log are public (trading/public.py).
 # Then trading/matching.py compares each kept session with the broker's executions, in a file of its
-# own: a session counts only when both say so. It sends no order and the runner does not depend on it.
+# own: a session counts only when both say so. For a week both ask again; what speaks against a day by
+# then is kept beside it (late/, late-matching/) and the day does not count any more. It sends no order and the runner does not depend on it.
 on:
   schedule:
     - cron: '37 21 * * 1-5'
@@ -14,7 +15,7 @@ on:
         description: Session (YYYY-MM-DD); empty = every finished one without a verdict
         default: ''
 permissions:
-  contents: write   # one new file in the branch paper-sessions
+  contents: write   # new files in the branch paper-sessions; none is ever replaced
   actions: read
 concurrency:
   group: paper-session
@@ -22,7 +23,7 @@ concurrency:
 jobs:
   verdict:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     env:
       ALPACA_PAPER_KEY_ID: ${{ secrets.ALPACA_PAPER_KEY_ID }}
       ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
@@ -39,10 +40,21 @@ jobs:
         run: |
           set -o pipefail
           python -m trading.session --day "$DAY" --keep | tee verdict.txt
-          { echo '```'; cat verdict.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
       - name: Match every kept session with the broker's executions
         if: always()
         run: |
           set -o pipefail
           python -m trading.matching --keep | tee matching.txt
-          { echo '```'; cat matching.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Summary, also of a run that failed
+        if: always()
+        run: |
+          for f in verdict.txt matching.txt; do [ ! -s "$f" ] || { echo '```'; tail -c 200000 "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: paper-session
+          path: |
+            verdict.txt
+            matching.txt
+          if-no-files-found: ignore
+          retention-days: 90

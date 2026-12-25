@@ -253,7 +253,7 @@ class Recovery(unittest.TestCase):
         """{run number: {name in the zip: text}}; every run reached the trading step."""
         def get(url, token):
             if "/workflows/" in url:
-                return json.dumps({"workflow_runs": [{"id": i, "status": "completed", "display_title": "run", "created_at": f"2026-01-19T{10 + i}:00:00Z"} for i in files]}).encode()
+                return json.dumps({"total_count": len(files), "workflow_runs": [{"id": i, "status": "completed", "display_title": "run", "created_at": f"2026-01-19T{10 + i}:00:00Z"} for i in files]}).encode()
             if url.endswith("/artifacts"):
                 i = int(url.split("/runs/")[1].split("/")[0])
                 return json.dumps({"artifacts": [{"id": i, "name": f"paper-log-{i}", "expired": False}]}).encode()

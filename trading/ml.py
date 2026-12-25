@@ -11,11 +11,24 @@ return over the next h minutes well enough to beat the round-trip cost out of sa
   (the backtester's fills).
 - Walk-forward: refit every ``refit_months`` on every earlier session (expanding), test on
   the next months only. Hyper-parameters are fixed; nothing is selected on test data.
-- Trading: one position per symbol at a time, $5,000, held exactly h minutes, long when
-  the prediction exceeds that trade's estimated round-trip cost, short when below minus it.
+- Trading: one position per symbol at a time, $5,000 at the last known close, held h minutes,
+  long when the prediction exceeds the round-trip cost *expected at the decision* (the exit is
+  priced from the last 30 minutes, see ``limit_bps``), short when below minus it. The cost the
+  trade really met is charged afterwards.
+- Gaps: every distance is counted on the clock, not in rows. A minute without a bar has no
+  value; an entry minute without a bar is no trade; a missing exit bar means out at the next
+  bar's open (at the last price if none follows), counted in ``gap_exits``.
+- Between training and test one whole session is left out (``purged``); a target never leaves
+  its session, so no training outcome can touch the test.
 - Verdict: the project's rule (100+ trades, deflated Sharpe >= 0.95 over every trial in
-  trading/trials.json, mean > 0, profit factor > 1.1). Compared with the simplest
-  predictor (the sign of the last h minutes) traded the same way.
+  trading/trials.json, mean > 0, profit factor > 1.1), and the account's loss limits
+  (trading/risk.py) must leave it running. t is clustered by day (``day_t``). Compared with
+  the simplest predictor (the sign of the last h minutes) traded the same way.
+
+Version note: the stored study (trials.json, run 50946062605, 2026-12-22) was made
+by `git show 7a2e606:trading/ml.py`: its threshold knew the exit's cost, its
+size the entry's open, its t took trades as independent, it had no loss limits. It is not a
+result of this code, and it was not run again.
 
     python -m trading.ml --csv-dir data/cache --symbols SPY,QQQ,IWM --horizons 5,15,30,60 \\
         --costs calibrated --calibration sip-calibration.json --out ml.json
@@ -27,15 +40,18 @@ import argparse
 import json
 import math
 import os
+from datetime import timedelta
 
 import numpy as np
 import pandas as pd
 
 from .costs import DYNAMIC, CostModel
+from .data import DataError, known_file
 from .horizon import FIXED, calibrated
 from .hours import close_time
 from .metrics import TRADING_DAYS, deflated_sharpe, probabilistic_sharpe
 from .research import trials_total
+from .risk import RiskLimits
 
 PARAMS = dict(iterations=300, depth=6, learning_rate=0.05, loss_function="RMSE", random_seed=0,
               verbose=False, allow_writing_files=False)
@@ -46,23 +62,69 @@ FEATURES = ["ret_1", "ret_5", "ret_15", "ret_30", "ret_60", "ret_open", "gap", "
 
 
 def load(path: str, symbol: str) -> pd.DataFrame:
-    df = pd.read_csv(path, parse_dates=["timestamp"])
-    df = df.rename(columns={"timestamp": "ts"}).sort_values("ts").reset_index(drop=True)
+    """The session's bars. Refuses what trading/data.py refuses: a file out of order or with two
+    bars for one minute is a broken download, and sorting it would hide that."""
+    known_file(path)
+    df = pd.read_csv(path, parse_dates=["timestamp"]).rename(columns={"timestamp": "ts"})
+    ts = df["ts"]
+    if df.empty:
+        raise DataError(f"no bars in {path}")
+    if not pd.api.types.is_datetime64_dtype(ts):
+        raise DataError(f"timestamps of {path} must be exchange-local, without an offset")
+    if not ts.is_monotonic_increasing:
+        raise DataError(f"bars out of order at {symbol} {ts[ts.diff() < pd.Timedelta(0)].min()}")
+    twice = ts.dt.floor("min").duplicated()
+    if twice.any():
+        raise DataError(f"duplicate bar {symbol} {ts[twice].iloc[0]}")
+    px = df[["open", "high", "low", "close"]].to_numpy(float)
+    bad = ~(np.isfinite(px) & (px > 0)).all(axis=1) | (px[:, 1] < px.max(axis=1)) | (px[:, 2] > px.min(axis=1)) | (df["volume"] < 0)
+    if bad.any():
+        raise DataError(f"impossible bar {symbol} {ts[bad].iloc[0]}")
     df["symbol"] = symbol
-    df = df[df["ts"].dt.time < df["ts"].dt.date.map(close_time)].reset_index(drop=True)      # no prints after a half day's close
+    df = df[ts.dt.time < ts.dt.date.map(close_time)].reset_index(drop=True)      # no prints after a half day's close
     return df[["ts", "open", "high", "low", "close", "volume", "symbol"]]
 
 
+def at(d: pd.DataFrame, col: str, k: int) -> np.ndarray:
+    """``col`` of the bar exactly ``k`` steps away on the clock, NaN when there is none. ``d`` is
+    one symbol in time order; ``key`` = session number x 1440 + step."""
+    key = d["key"].to_numpy()
+    j = np.minimum(np.searchsorted(key, key + k), len(key) - 1)
+    return np.where(key[j] == key + k, d[col].to_numpy(float)[j], np.nan)
+
+
+def fills(d: pd.DataFrame, h: int, last: pd.Series) -> pd.DataFrame:
+    """The trade decided at each bar: in at the next step's open, out at the open h steps later or
+    at the first bar after it. ``last``: the session's last scheduled step (the clock, not the data).
+
+    ``target`` bps, ``out`` step of the exit, ``ref`` row of the last bar before it, ``late`` = the
+    planned exit bar was missing. No target where the plan passes the close or no entry bar came."""
+    key, op = d["key"].to_numpy(), d["open"].to_numpy(float)
+    sess, pos = key // 1440, d["pos"].to_numpy()
+    end = np.searchsorted(sess, sess, side="right")                # one past the session's last row
+    i = np.searchsorted(key, key + 1 + h)
+    later = i < end                                                # a bar at or after the planned exit
+    ref = np.where(later, i, end) - 1
+    px = np.where(later, op[np.minimum(i, len(d) - 1)], d["close"].to_numpy(float)[ref])
+    out = np.where(later, pos[np.minimum(i, len(d) - 1)], pos[ref] + 1)
+    enter = at(d, "open", 1)
+    ok = (pos + 1 + h <= last.to_numpy()) & ~np.isnan(enter)
+    return pd.DataFrame({"target": np.where(ok, (px / enter - 1) * 1e4, np.nan), "enter": enter, "out": out,
+                         "ref": np.where(ok, ref, np.arange(len(d))), "late": ok & (out != pos + 1 + h)}, index=d.index)
+
+
 def features(df: pd.DataFrame, h: int) -> pd.DataFrame:
-    """One row per bar: features known at its close, the forward target and the bar index
-    in its session. ``df`` is one symbol, time-ordered, exchange-local timestamps."""
+    """One row per bar: features known at its close, the forward target (see ``fills``) and
+    ``pos``, the minute of its session. ``df`` is one symbol, time-ordered, exchange-local."""
     d = df.copy()
     d["date"] = d["ts"].dt.date
     d["minute"] = (d["ts"].dt.hour * 60 + d["ts"].dt.minute) - (9 * 60 + 30)
+    d["pos"] = d["minute"]
+    d["key"] = pd.factorize(d["date"])[0] * 1440 + d["minute"]
     g = d.groupby("date", sort=False)
     c, o = d["close"], d["open"]
     for k in (1, 5, 15, 30, 60):
-        d[f"ret_{k}"] = (c / g["close"].shift(k) - 1) * 1e4
+        d[f"ret_{k}"] = (c / at(d, "close", -k) - 1) * 1e4
     first_open = g["open"].transform("first")
     d["ret_open"] = (c / first_open - 1) * 1e4
     sess = g.agg(o=("open", "first"), c=("close", "last"))
@@ -70,12 +132,11 @@ def features(df: pd.DataFrame, h: int) -> pd.DataFrame:
     prev_ret = (sess["c"] / sess["o"] - 1) * 1e4
     d["gap"] = d["date"].map((sess["o"] / prev_close - 1) * 1e4)
     d["prev_day"] = d["date"].map(prev_ret.shift(1))
+    past = lambda k, col, need: d.rolling(f"{k}min", on="ts", min_periods=need)[col]  # noqa: E731  minutes, not rows; a night is longer than any window
     for k in (5, 15):
-        hi = g["high"].transform(lambda s: s.rolling(k, min_periods=1).max())
-        lo = g["low"].transform(lambda s: s.rolling(k, min_periods=1).min())
-        d[f"range_{k}"] = (hi - lo) / c * 1e4
-    d["rv_30"] = g["ret_1"].transform(lambda s: s.rolling(30, min_periods=10).std())
-    d["vol_ratio"] = d["volume"] / g["volume"].transform(lambda s: s.rolling(30, min_periods=5).mean())
+        d[f"range_{k}"] = (past(k, "high", 1).max() - past(k, "low", 1).min()) / c * 1e4
+    d["rv_30"] = past(30, "ret_1", 10).std()
+    d["vol_ratio"] = d["volume"] / past(30, "volume", 5).mean().replace(0, np.nan)
     tp = (d["high"] + d["low"] + d["close"]) / 3
     pv = (tp * d["volume"]).groupby(d["date"], sort=False).cumsum()
     vv = d["volume"].groupby(d["date"], sort=False).cumsum()
@@ -83,56 +144,196 @@ def features(df: pd.DataFrame, h: int) -> pd.DataFrame:
     d["dow"] = d["ts"].dt.dayofweek
     # |move since open| over its mean at this minute in the 14 previous sessions
     piv = d.pivot_table(index="date", columns="minute", values="ret_open", aggfunc="last").abs()
-    usual = piv.rolling(14, min_periods=10).mean().shift(1)
+    usual = piv.rolling(14, min_periods=10).mean().shift(1).replace(0, np.nan)
     key = pd.MultiIndex.from_arrays([d["date"], d["minute"]])
     usual_s = usual.stack()
     d["noise_ratio"] = d["ret_open"].abs().values / usual_s.reindex(key).values
-    # target: open of t+1 -> open of t+1+h, same session
-    nxt = g["open"].shift(-1)
-    out = g["open"].shift(-(1 + h))
-    d["target"] = (out / nxt - 1) * 1e4
-    d["pos"] = g.cumcount()
+    bell = d["date"].map({x: close_time(x).hour * 60 + close_time(x).minute - 571 for x in sess.index})
+    d = d.join(fills(d, h, bell))
+    ref = d["ref"].to_numpy()                    # how far the price went for and against while held
+    d["low_move"] = (past(h, "low", 1).min().to_numpy()[ref] / d["enter"] - 1) * 1e4
+    d["high_move"] = (past(h, "high", 1).max().to_numpy()[ref] / d["enter"] - 1) * 1e4
     return d
 
 
+class _Ref:
+    """What CostModel reads of the bar before a fill."""
+    __slots__ = ("high", "low", "close", "volume")
+
+    def __init__(self, high, low, close, volume):
+        self.high, self.low, self.close, self.volume = high, low, close, volume
+
+
+def _shares(d: pd.DataFrame) -> np.ndarray:
+    """$5,000 at the last known close: the next open is not known when the order is sized."""
+    return np.maximum(1, np.floor(NOTIONAL / d["close"].to_numpy(float))).astype(int)
+
+
+def _one_way(model: CostModel, d: pd.DataFrame, rows: np.ndarray, qty: np.ndarray) -> np.ndarray:
+    """The cost model itself, one call per fill: a second, vectorised formula could drift from it."""
+    bars = (d[k].to_numpy(float)[rows].tolist() for k in ("high", "low", "close", "volume"))
+    return np.array([model.cost_bps(_Ref(*b), q) for *b, q in zip(*bars, qty.tolist())], float)
+
+
+def _fees(model: CostModel, d: pd.DataFrame, qty: np.ndarray, price) -> np.ndarray:
+    dated = getattr(model, "on", lambda day: model)                # a model with dated fees gives the day's
+    by = {x: dated(x) for x in d["date"].unique()}
+    return np.array([by[x].fees(-1, q, p) / (q * p) * 1e4 for x, q, p in zip(d["date"], qty.tolist(), np.asarray(price, float).tolist())], float)
+
+
 def cost_bps(model: CostModel, d: pd.DataFrame, h: int) -> pd.Series:
-    """Round trip per row, as CostModel prices it: entry from bar t, exit from bar t+h
-    (the bar before each fill), $5,000 of shares, plus sell-side fees."""
-    g = d.groupby("date", sort=False)
+    """Round trip per row as it turned out: entry priced from bar t, exit from the bar before the
+    exit fill, plus sell-side fees. It uses the exit, so it may be charged, never decided on."""
+    qty = _shares(d)
+    legs = _one_way(model, d, np.arange(len(d)), qty) + _one_way(model, d, d["ref"].to_numpy(), qty)
+    return pd.Series(legs + _fees(model, d, qty, d["enter"] * (1 + d["target"] / 1e4)), index=d.index).where(d["target"].notna())
 
-    def one_way(high, low, close, vol, qty):
-        rng = ((high - low) / close * 1e4).clip(lower=0)
-        half = np.maximum(model.half_spread_bps, model.spread_range_frac * rng)
-        impact = model.impact_coef * rng * np.sqrt(qty / (vol * model.volume_scale).where(vol > 0))
-        slip = model.slippage_bps + impact.fillna(0.0)
-        return np.minimum(half + slip, max(model.max_cost_bps, model.half_spread_bps + model.slippage_bps))
 
-    entry_px = g["open"].shift(-1)
-    qty = np.maximum(1, np.floor(NOTIONAL / entry_px))
-    entry = one_way(d["high"], d["low"], d["close"], d["volume"], qty)
-    xb = {k: g[k].shift(-h) for k in ("high", "low", "close", "volume")}
-    exit_ = one_way(xb["high"], xb["low"], xb["close"], xb["volume"], qty)
-    exit_px = g["open"].shift(-(1 + h))
-    fees = (model.sec_fee_rate * qty * exit_px + np.minimum(model.taf_per_share * qty, model.taf_max)) / (qty * exit_px) * 1e4
-    return entry + exit_ + fees
+def limit_bps(model: CostModel, d: pd.DataFrame) -> pd.Series:
+    """The round trip expected at the close of bar t, from bars up to t only: the entry's own cost
+    and, for the exit, the average one-way cost of the last 30 minutes. This decides the entry."""
+    qty = _shares(d)
+    now = _one_way(model, d, np.arange(len(d)), qty)
+    usual = pd.DataFrame({"ts": d["ts"], "x": now}).rolling("30min", on="ts", min_periods=1)["x"].mean()
+    return usual + now + _fees(model, d, qty, d["close"])
 
 
 def decision_rows(d: pd.DataFrame) -> pd.Series:
     return (d["minute"] >= FIRST_DECISION) & (d["minute"] <= LAST_DECISION) & d["target"].notna()
 
 
-def simulate(rows: pd.DataFrame, signal: pd.Series, h: int) -> list[dict]:
-    """One position per symbol at a time, held exactly h minutes. ``signal`` is +1, -1 or 0."""
+def purged(rows: pd.DataFrame, first, embargo: int = 1) -> pd.DataFrame:
+    """The training rows for a test that begins on ``first``: every session before it except the
+    last ``embargo``. Targets end inside their session, so one session is more than any horizon."""
+    days = sorted(rows["date"].unique())
+    k = sum(x < first for x in days) - embargo
+    return rows[rows["date"] < days[k]] if k > 0 else rows.iloc[:0]
+
+
+def no_infinite(d: pd.DataFrame, cols) -> None:
+    """A missing value (NaN) is information; an infinite one is a broken calculation."""
+    bad = [c for c in cols if pd.api.types.is_numeric_dtype(d[c]) and np.isinf(d[c].to_numpy(float)).any()]
+    if bad:
+        raise DataError(f"infinite values in {bad}")
+
+
+def standardised(Xtr: np.ndarray, Xte: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """(train, test, unusable test rows) for a linear model. A missing value becomes the training
+    mean *and* a 1 in an extra column, so the model can tell it from an average one. A test row that
+    lacks a measure which training never lacked has no honest prediction: it is marked unusable."""
+    if np.isinf(Xtr).any() or np.isinf(Xte).any():
+        raise DataError("infinite feature")
+    use = ~np.isnan(Xtr).all(axis=0)
+    Xtr, Xte = Xtr[:, use], Xte[:, use]
+    mu, sd, holes = np.nanmean(Xtr, 0), np.nanstd(Xtr, 0), np.isnan(Xtr).any(axis=0)
+    sd = np.where(sd > 0, sd, 1)
+
+    def fill(X):
+        return np.column_stack([np.where(np.isnan(X), 0.0, (X - mu) / sd), np.isnan(X)[:, holes]])
+    return fill(Xtr), fill(Xte), np.isnan(Xte)[:, ~holes].any(axis=1)
+
+
+def corr(p, y) -> float:
+    """Correlation over the pairs that exist; NaN when either side is constant (it has none)."""
+    p, y = np.asarray(p, float), np.asarray(y, float)
+    ok = np.isfinite(p) & np.isfinite(y)
+    p, y = p[ok], y[ok]
+    return float(np.corrcoef(p, y)[0, 1]) if len(p) > 2 and np.ptp(p) > 0 and np.ptp(y) > 0 else float("nan")
+
+
+def mean_ic(ics) -> tuple[float | None, int]:
+    """(mean over the folds that have a correlation, folds without one). The second number belongs
+    next to the first: a model that was constant in nine folds of ten was not measured in them."""
+    x = np.array([v for v in ics if v is not None and np.isfinite(v)], float)
+    return (round(float(x.mean()), 4) if len(x) else None), len(ics) - len(x)
+
+
+def day_t(x, days, lags: int = 5) -> tuple[float, float]:
+    """t and two-sided p of a mean whose errors hang together within a day and between near days
+    (sums by day, Newey-West up to ``lags`` days). Trades of one day are not independent draws.
+    The variance never goes below the day-clustered one. NaN when there is too little to judge."""
+    from scipy import stats
+    x = np.asarray(x, float)
+    if not np.isfinite(x).all():
+        raise ValueError("a missing outcome in a test statistic")
+    if not len(x):
+        return float("nan"), float("nan")
+    u = np.bincount(pd.factorize(np.asarray(days), sort=True)[0], weights=x - x.mean())
+    k = len(u)
+    own = u @ u
+    near = 2 * sum((1 - j / (lags + 1)) * (u[j:] @ u[:-j]) for j in range(1, lags + 1) if k >= 10 * j)
+    se = math.sqrt(max(own, own + near) * k / max(1, k - 1)) / len(x)
+    if k < 3 or se <= 1e-12 * max(1.0, abs(x.mean())):
+        return float("nan"), float("nan")
+    t = float(x.mean() / se)
+    return t, float(2 * stats.t.sf(abs(t), k - 1))
+
+
+def simulate(rows: pd.DataFrame, signal: pd.Series, h: int, step: int = 1) -> list[dict]:
+    """One position per symbol at a time, held h steps of ``step`` minutes (longer over a gap in the
+    data). ``signal`` is +1, -1 or 0. ``worst_bps``: the lowest point of the trade, costs included."""
     trades = []
-    for (sym, day), grp in rows.assign(sig=signal).groupby(["symbol", "date"], sort=True):
+    rows = rows.assign(sig=signal)
+    plan = {"out": rows["pos"] + 1 + h, "late": False, "low_move": rows["target"], "high_move": rows["target"]}
+    rows = rows.assign(**{k: v for k, v in plan.items() if k not in rows})
+    cols = ["pos", "sig", "target", "cost", "ts", "out", "late", "low_move", "high_move"]
+    for (sym, day), grp in rows.groupby(["symbol", "date"], sort=True):
         busy = -1
-        for pos, sig, tgt, cst, ts in zip(grp["pos"], grp["sig"], grp["target"], grp["cost"], grp["ts"]):
+        for pos, sig, tgt, cst, ts, out, late, lo, hi in zip(*(grp[c] for c in cols)):
             if sig == 0 or pos < busy:
                 continue
-            trades.append({"symbol": sym, "date": day, "ts": ts, "side": int(sig),
-                           "gross_bps": float(sig * tgt), "net_bps": float(sig * tgt - cst)})
-            busy = pos + 1 + h                   # in at t+1, out at t+1+h
+            net = float(sig * tgt - cst)
+            trades.append({"symbol": sym, "date": day, "ts": ts, "side": int(sig), "exit_ts": ts + timedelta(minutes=int(out - pos) * step),
+                           "gross_bps": float(sig * tgt), "net_bps": net, "worst_bps": min(0.0, net, float((lo if sig > 0 else -hi) - cst)),
+                           "late": bool(late)})
+            busy = out                           # in at t+1, out at t+1+h
     return trades
+
+
+def limited(trades: list[dict], limits: RiskLimits = RiskLimits(), notional: float = NOTIONAL, equity: float = EQUITY) -> tuple[list[dict], str | None]:
+    """(the trades the account's loss limits would have allowed, the day the drawdown halt fell).
+
+    Realised results only, each known from its exit on: after ``max_daily_loss_frac`` no entry that
+    day, after ``max_drawdown_frac`` none ever again. The real limits also see open losses."""
+    kept, open_, eq, peak, start, day, shut = [], [], equity, equity, equity, None, False
+    for t in sorted(trades, key=lambda t: (t["ts"], t["symbol"])):
+        for o in sorted((o for o in open_ if o["exit_ts"] <= t["ts"] or o["date"] != t["date"]), key=lambda o: o["exit_ts"]):
+            eq += notional * o["net_bps"] / 1e4
+            peak = max(peak, eq)
+            open_.remove(o)
+            if eq <= peak * (1 - limits.max_drawdown_frac):
+                return kept, str(o["date"])
+        if t["date"] != day:
+            day, start, shut = t["date"], eq, False
+        shut = shut or eq <= start * (1 - limits.max_daily_loss_frac)
+        if not shut:
+            kept.append(t)
+            open_.append(t)
+    for o in sorted(open_, key=lambda o: o["exit_ts"]):
+        eq += notional * o["net_bps"] / 1e4
+        peak = max(peak, eq)
+        if eq <= peak * (1 - limits.max_drawdown_frac):
+            return kept, str(o["date"])
+    return kept, None
+
+
+def day_lows(trades: list[dict], days: list, notional: float = NOTIONAL) -> dict:
+    """The lowest point of each day's P&L in dollars, open positions included. Positions held at the
+    same time are taken at their worst prices together, so the true low is not below this."""
+    out, by = {d: 0.0 for d in days}, {}
+    for t in trades:
+        by.setdefault(t["date"], []).append(t)
+    for d, ts in by.items():
+        for t in ts:
+            done = sum(o["net_bps"] for o in ts if o["exit_ts"] <= t["ts"])
+            held = sum(o["worst_bps"] for o in ts if o["ts"] < t["exit_ts"] and o["exit_ts"] > t["ts"])
+            out[d] = min(out.get(d, 0.0), notional * (done + held) / 1e4)
+        out[d] = min(out[d], notional * sum(t["net_bps"] for t in ts) / 1e4)
+    return out
+
+
+def _num(x, digits: int):
+    return round(float(x), digits) if np.isfinite(x) else None
 
 
 def summarize(trades: list[dict], days: list, n_trials: int) -> dict:
@@ -140,40 +341,53 @@ def summarize(trades: list[dict], days: list, n_trials: int) -> dict:
         return {"trades": 0, "verdict": "insufficient_evidence"}
     net = np.array([t["net_bps"] for t in trades])
     gross = np.array([t["gross_bps"] for t in trades])
+    t_stat, p_val = day_t(net, [t["date"] for t in trades])        # refuses a missing outcome
     pnl_day = {d: 0.0 for d in days}
     for t in trades:
         pnl_day[t["date"]] = pnl_day.get(t["date"], 0.0) + NOTIONAL * t["net_bps"] / 1e4
     rets = [pnl_day[d] / EQUITY for d in sorted(pnl_day)]
     sd = float(np.std(rets))
     wins, losses = net[net > 0].sum(), -net[net <= 0].sum()
-    from scipy import stats
-    t_stat, p_val = stats.ttest_1samp(net, 0.0) if len(net) > 2 else (float("nan"), float("nan"))
+    kept, halted = limited(trades)
     by_year = {}
     for t in trades:
         by_year.setdefault(str(t["date"].year), []).append(t["net_bps"])
     s = {"trades": int(len(net)), "days": len(rets), "net_bps_mean": round(float(net.mean()), 3),
          "gross_bps_mean": round(float(gross.mean()), 3), "hit_rate": round(float((net > 0).mean()), 4),
          "profit_factor": round(float(wins / losses), 3) if losses > 0 else None,
-         "t_stat": round(float(t_stat), 2), "p_value": round(float(p_val), 4),
+         "t_stat": _num(t_stat, 2), "p_value": _num(p_val, 4),
          "sharpe": round(float(np.mean(rets) / sd * math.sqrt(TRADING_DAYS)), 3) if sd > 0 else None,
          "psr": probabilistic_sharpe(rets), "dsr": deflated_sharpe(rets, n_trials), "n_trials": n_trials,
          "total_return": round(sum(rets), 4),
          "by_year_net_bps": {y: round(float(np.mean(v)), 3) for y, v in sorted(by_year.items())},
-         "long_share": round(float(np.mean([t["side"] > 0 for t in trades])), 3)}
-    ok = s["trades"] >= 100 and (s["dsr"] or 0) >= 0.95 and s["net_bps_mean"] > 0 and (s["profit_factor"] or 0) > 1.1
-    s["verdict"] = "candidate_for_paper_trading" if ok else ("insufficient_evidence" if s["trades"] < 100
-                                                              else "no_edge_after_costs")
+         "long_share": round(float(np.mean([t["side"] > 0 for t in trades])), 3),
+         "gap_exits": sum(t.get("late", False) for t in trades),
+         "with_loss_limits": {"trades": len(kept), "net_bps_mean": round(float(np.mean([t["net_bps"] for t in kept])), 3) if kept else None,
+                              "halted_on": halted}}
+    s["verdict"] = judged(s, s["net_bps_mean"], s["profit_factor"])
     return s
+
+
+def judged(s: dict, net: float, pf: float | None) -> str:
+    if s["trades"] < 100:
+        return "insufficient_evidence"
+    if not ((s["dsr"] or 0) >= 0.95 and net > 0 and (pf or 0) > 1.1):
+        return "no_edge_after_costs"
+    lim = s["with_loss_limits"]
+    return "candidate_for_paper_trading" if lim["halted_on"] is None and (lim["net_bps_mean"] or 0) > 0 else "stopped_by_loss_limits"
 
 
 def walk_forward(data: pd.DataFrame, h: int, models: dict[str, dict[str, CostModel]], n_trials: int,
                  refit_months: int = 3, min_train_months: int = 6, train_every: int = 5,
                  params: dict | None = None) -> dict:
     """``data``: features for every symbol (see ``features``). ``models``: cost model name ->
-    symbol -> CostModel. Returns per cost model the model's and the baseline's summary."""
+    symbol -> CostModel. ``data`` holds for each of them ``limit_<name>`` (known at the decision,
+    sets the entry) and ``cost_<name>`` (met by the trade, charged). Returns per cost model the
+    model's and the baseline's summary."""
     from catboost import CatBoostRegressor
     params = {**PARAMS, **(params or {})}
     rows = data[decision_rows(data)].copy()
+    no_infinite(rows, [*FEATURES, "target"])
     rows["month"] = pd.to_datetime(rows["date"]).dt.to_period("M")
     months = sorted(rows["month"].unique())
     if len(months) <= min_train_months:
@@ -181,8 +395,11 @@ def walk_forward(data: pd.DataFrame, h: int, models: dict[str, dict[str, CostMod
     preds, imp = [], None
     for i in range(min_train_months, len(months), refit_months):
         test_m = months[i:i + refit_months]
-        train = rows[(rows["month"] < test_m[0]) & (rows["pos"] % train_every == 0)]
         test = rows[rows["month"].isin(test_m)]
+        train = purged(rows, test["date"].min())
+        train = train[train["pos"] % train_every == 0]
+        if train.empty:
+            return {"verdict": "insufficient_evidence", "reason": "no training rows"}
         y = train["target"].clip(-300, 300)
         m = CatBoostRegressor(**params, cat_features=["symbol"])
         m.fit(train[FEATURES], y)
@@ -195,7 +412,8 @@ def walk_forward(data: pd.DataFrame, h: int, models: dict[str, dict[str, CostMod
            "train_rows_last": int(len(train)), "top_features": dict(sorted(imp.items(), key=lambda kv: -kv[1])[:8])}
     for name, by_sym in models.items():
         tr = test_rows.assign(cost=data.loc[test_rows.index, f"cost_{name}"])
-        sig = np.where(pred > tr["cost"], 1, np.where(pred < -tr["cost"], -1, 0))
+        limit = data.loc[test_rows.index, f"limit_{name}"]
+        sig = np.where(pred > limit, 1, np.where(pred < -limit, -1, 0))
         base = np.sign(tr[f"ret_{h}" if f"ret_{h}" in tr else "ret_5"].fillna(0)).astype(int)
         out[name] = {"model": summarize(simulate(tr, pd.Series(sig, index=tr.index), h), days, n_trials),
                      "baseline_last_move": summarize(simulate(tr, pd.Series(base, index=tr.index), h), days, n_trials)}
@@ -207,7 +425,7 @@ def prepare(csv_dir: str, symbols: list[str], h: int, models: dict[str, dict[str
     for sym in symbols:
         f = features(load(os.path.join(csv_dir, f"{sym}.csv"), sym), h)
         for name, by_sym in models.items():
-            f[f"cost_{name}"] = cost_bps(by_sym[sym], f, h)
+            f[f"cost_{name}"], f[f"limit_{name}"] = cost_bps(by_sym[sym], f, h), limit_bps(by_sym[sym], f)
         frames.append(f)
     return pd.concat(frames, ignore_index=True)
 
@@ -229,13 +447,13 @@ def main(argv=None) -> int:
     res = {}
     for h in (int(x) for x in a.horizons.split(",")):
         res[str(h)] = walk_forward(prepare(a.csv_dir, syms, h, models), h, models, n_trials)
-        for c in models:
+        for c in models if "test_from" in res[str(h)] else ():
             m, b = res[str(h)][c]["model"], res[str(h)][c]["baseline_last_move"]
             print(f"h={h:>2} {c:<10} model: trades {m['trades']:>6} net {m.get('net_bps_mean')} bps "
                   f"gross {m.get('gross_bps_mean')} hit {m.get('hit_rate')} PF {m.get('profit_factor')} "
                   f"t {m.get('t_stat')} DSR {m.get('dsr')} -> {m['verdict']} | last-move baseline net "
                   f"{b.get('net_bps_mean')} gross {b.get('gross_bps_mean')}", flush=True)
-        print(f"     top features: {res[str(h)]['top_features']}", flush=True)
+        print(f"     top features: {res[str(h)].get('top_features', res[str(h)].get('verdict'))}", flush=True)
     if a.out:
         with open(a.out, "w", encoding="utf-8") as f:
             json.dump(res, f, indent=1, default=str)

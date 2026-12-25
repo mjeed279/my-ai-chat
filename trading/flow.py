@@ -11,11 +11,24 @@ What the free plan really serves, and what we build from it:
   the prevailing quote). The quote stream is fetched in full for the minute before each
   decision only (a day of quotes is millions of rows).
 - NOT available free: depth beyond the best price (level 2 / full order book) and the
-  exchanges' own order-by-order feeds. Nothing here pretends to see the book behind the touch.
+  exchanges' own order-by-order feeds. Nothing here pretends to see the book behind the touch:
+  fills assume the whole order trades at the touch, and ``beyond_touch`` reports how many orders
+  were larger than the size shown there. That limit of the data stays.
+- Quote sizes are round lots of 100 shares through 2025-10-31 and shares from 2025-11-03
+  (``size_unit``); rows are written in shares.
+- A quote older than ``MAX_QUOTE_AGE_S`` is missing data, not a price: no decision row. A measure
+  without data (no retail print, no trade in the window) is missing (NaN), not a balanced 0.
 
 Decisions every 5 minutes, 09:45 .. 15:55 exchange time. Entry and exit are priced on the
 real quote at the decision time: buy at the ask, sell at the bid (+ slippage, swept, + the
 SEC and FINRA fees on the sale), so the spread is the one measured at that moment, not a model.
+The entry threshold knows the entry's spread and, for the exit, only the usual spread of that symbol
+and minute in the training days; the exit's own spread is charged afterwards. An exit without a
+quote waits for the next one; without any it is counted (``exits_without_quote``).
+
+Version note: both stored studies (trials.json, runs 50964901940 and 50986179944, 2026-12-22) were
+made by the code before these rules, `git show a8bf3c6:trading/flow.py` or earlier. They are not results of
+this code and were not run again.
 
     python -m trading.flow fetch --symbols SPY,QQQ,IWM --days 40 --out data/flow
     python -m trading.flow study --dir data/flow --out flow.json
@@ -50,6 +63,8 @@ SESSION_MIN = 390
 FIRST, LAST, STEP = 15, 385, 5                    # decision minutes after 09:30
 WINDOW_S = 60                                      # full quote stream before each decision
 LARGE_DOLLARS = 500_000
+MAX_QUOTE_AGE_S = 5                               # SPY, QQQ, IWM are quoted many times a second
+SHARES_FROM = date(2025, 11, 3)
 
 
 # ---------------------------------------------------------------- download (read-only)
@@ -116,6 +131,11 @@ def _ns(ts: list[str]) -> np.ndarray:
     if not ts:
         return np.zeros(0, dtype="int64")
     return np.array([t[:-1] if t.endswith("Z") else t for t in ts], dtype="datetime64[ns]").astype("int64")
+
+
+def size_unit(day: date) -> float:
+    """Shares in one unit of a SIP quote size on that day (the source's own notice)."""
+    return 1.0 if day >= SHARES_FROM else 100.0
 
 
 def session_open_ns(day: date) -> int:
@@ -190,12 +210,13 @@ def _ffill(a: np.ndarray) -> np.ndarray:
 
 # ---------------------------------------------------------------- quote-side measures
 
-def quote_arrays(rows: list[dict]) -> dict:
+def quote_arrays(rows: list[dict], unit: float = 1.0) -> dict:
+    """Usable quotes in time order. ``unit``: shares per unit of size (``size_unit`` of the day)."""
     q = {"t": _ns([r["t"] for r in rows]),
          "bid": np.array([r.get("bp", 0) for r in rows], dtype=float),
          "ask": np.array([r.get("ap", 0) for r in rows], dtype=float),
-         "bs": np.array([r.get("bs", 0) for r in rows], dtype=float),
-         "as": np.array([r.get("as", 0) for r in rows], dtype=float)}
+         "bs": np.array([r.get("bs", 0) for r in rows], dtype=float) * unit,
+         "as": np.array([r.get("as", 0) for r in rows], dtype=float) * unit}
     ok = (q["bid"] > 0) & (q["ask"] > q["bid"]) & (q["bs"] > 0) & (q["as"] > 0)   # drop locked/crossed/empty
     order = np.argsort(q["t"][ok], kind="stable")
     return {k: v[ok][order] for k, v in q.items()}
@@ -203,8 +224,11 @@ def quote_arrays(rows: list[dict]) -> dict:
 
 def ofi(q: dict) -> float:
     """Cont, Kukanov & Stoikov (2014): bid-side size added minus ask-side size added, from
-    each change of the best quote; in units of the mean size at the touch."""
+    each change of the best quote; in units of the mean size at the touch. One quote = nothing
+    changed = 0; no quote at all = unknown."""
     b, a, bs, as_ = q["bid"], q["ask"], q["bs"], q["as"]
+    if len(b) == 0:
+        return float("nan")
     if len(b) < 2:
         return 0.0
     e = (np.where(b[1:] >= b[:-1], bs[1:], 0) - np.where(b[1:] <= b[:-1], bs[:-1], 0)
@@ -216,25 +240,27 @@ def ofi(q: dict) -> float:
 def lee_ready(tt: np.ndarray, tp: np.ndarray, ts: np.ndarray, q: dict) -> tuple[float, float, int]:
     """Signed-volume share of the trades by the Lee-Ready rule against the prevailing quote
     (above the mid = buyer-initiated, below = seller, at the mid = tick rule), and how often
-    the tick rule alone agrees with it. Returns (imbalance, tick agreement, trades)."""
+    the tick rule alone agrees with it. Returns (imbalance, tick agreement, trades). A trade
+    without a quote younger than ``MAX_QUOTE_AGE_S`` cannot be judged; none left = NaN."""
     if len(tt) == 0 or len(q["t"]) == 0:
-        return 0.0, float("nan"), 0
+        return float("nan"), float("nan"), 0
     i = np.searchsorted(q["t"], tt, side="right") - 1
-    have = i >= 0
+    have = (i >= 0) & (tt - q["t"][np.maximum(i, 0)] <= MAX_QUOTE_AGE_S * 10**9)
     tt, tp, ts, i = tt[have], tp[have], ts[have], i[have]
     if len(tt) == 0:
-        return 0.0, float("nan"), 0
+        return float("nan"), float("nan"), 0
     mid = (q["bid"][i] + q["ask"][i]) / 2
     tick = tick_signs(tp)
     lr = np.where(tp > mid, 1.0, np.where(tp < mid, -1.0, tick))
     agree = float(np.mean(lr[tick != 0] == tick[tick != 0])) if np.any(tick != 0) else float("nan")
     vol = ts.sum()
-    return (float((lr * ts).sum() / vol) if vol > 0 else 0.0), agree, int(len(tt))
+    return (float((lr * ts).sum() / vol) if vol > 0 else float("nan")), agree, int(len(tt))
 
 
-def touch(q: dict) -> dict:
-    """The national best bid/offer at the end of the window and its level-1 measures."""
-    if len(q["t"]) == 0:
+def touch(q: dict, now: int | None = None) -> dict:
+    """The national best bid/offer at the end of the window and its level-1 measures; {} when the
+    last usable quote is older than ``MAX_QUOTE_AGE_S`` at ``now`` (ns)."""
+    if len(q["t"]) == 0 or (now is not None and now - q["t"][-1] > MAX_QUOTE_AGE_S * 10**9):
         return {}
     b, a, bs, as_ = q["bid"][-1], q["ask"][-1], q["bs"][-1], q["as"][-1]
     mid = (b + a) / 2
@@ -264,13 +290,13 @@ def symbol_day(symbol: str, day: date, client: Client) -> list[dict]:
     for m, T in decision_times(open_ns):
         if m > last_trade_min:                       # early close
             break
-        q = quote_arrays(client.pages("quotes", symbol, _rfc(T - WINDOW_S * 10**9), _rfc(T - 1000)))
-        tq = touch(q)
+        q = quote_arrays(client.pages("quotes", symbol, _rfc(T - WINDOW_S * 10**9), _rfc(T - 1000)), size_unit(day))
+        tq = touch(q, T)
         if not tq:
             continue
         w = (tr["t"] >= T - WINDOW_S * 10**9) & (tr["t"] < T) & tr["regular"]
         lr, agree, n_lr = lee_ready(tr["t"][w], tr["p"][w], tr["s"][w], q)
-        rows.append({"symbol": symbol, "date": day.isoformat(), "minute": m, **tq,
+        rows.append({"symbol": symbol, "date": day.isoformat(), "minute": m, "sizes": "shares", **tq,
                      "ofi_60": ofi(q), "ofi_10": ofi({k: v[q["t"] >= T - 10 * 10**9] for k, v in q.items()}),
                      "quote_rate": len(q["t"]) / WINDOW_S, "lr_imb_60": lr, "lr_tick_agree": agree,
                      "lr_trades": n_lr, **bar_flow(mt, m, tq["mid"])})
@@ -279,7 +305,7 @@ def symbol_day(symbol: str, day: date, client: Client) -> list[dict]:
 
 def _share(num: np.ndarray, den: np.ndarray, lo: int, hi: int) -> float:
     d = den[max(lo, 0):hi].sum()
-    return float(num[max(lo, 0):hi].sum() / d) if d > 0 else 0.0
+    return float(num[max(lo, 0):hi].sum() / d) if d > 0 else float("nan")      # nothing traded: unknown, not balanced
 
 
 def bar_flow(mt: dict, m: int, mid: float) -> dict:
@@ -393,32 +419,44 @@ FEE_BPS = 0.28                                     # SEC fee 27.8e-6 of the sale
 
 
 def load_dir(path: str):
+    """Every decision row. Files written before ``sizes`` existed hold the source's own unit, which
+    is converted here (``touch_size`` is the only measure with a unit; the others are ratios)."""
     import pandas as pd
+    from .data import DataError
     frames = [pd.read_csv(os.path.join(path, f)) for f in sorted(os.listdir(path)) if f.endswith(".csv")]
-    d = pd.concat(frames, ignore_index=True)
+    if not any(len(f) for f in frames):
+        raise DataError(f"no decision rows in {path}")
+    d = pd.concat([f for f in frames if len(f)], ignore_index=True)
     d["date"] = pd.to_datetime(d["date"]).dt.date
+    if d.duplicated(["symbol", "date", "minute"]).any():
+        raise DataError(f"a decision appears twice in {path}")
+    raw = d["sizes"].isna() if "sizes" in d else pd.Series(True, index=d.index)
+    d["touch_size"] = d["touch_size"].where(~raw, d["touch_size"] * d["date"].map(size_unit))
     return d.sort_values(["date", "minute", "symbol"]).reset_index(drop=True)
 
 
 def add_targets_and_cross(d, horizons=HORIZONS):
-    """Forward mid move over h minutes and the quoted half-spreads at entry and exit; the
-    other symbols' recent moves and flow at the same instant."""
+    """Forward mid move over exactly h minutes (``move_h``: what models learn); the exit as a trade
+    meets it, at the first quoted decision time from h minutes on (``exit_move_h``,
+    ``exit_half_h``, ``exit_min_h``); the other symbols' recent moves and flow at the same instant."""
     import pandas as pd
     key = ["symbol", "date"]
     d = d.sort_values(key + ["minute"]).copy()
-    g = d.groupby(key, sort=False)
     d["half_spread_bps"] = d["spread_bps"] / 2
+    day = pd.factorize(pd.MultiIndex.from_frame(d[key]))[0] * 1440
+    t, minute, mid, half = day + d["minute"].to_numpy(), d["minute"].to_numpy(), d["mid"].to_numpy(float), d["half_spread_bps"].to_numpy(float)
     for h in horizons:
-        k = h // STEP
-        fut_mid = g["mid"].shift(-k)
-        fut_min = g["minute"].shift(-k)
-        ok = fut_min == d["minute"] + h
-        d[f"move_{h}"] = np.where(ok, (fut_mid / d["mid"] - 1) * 1e4, np.nan)
-        d[f"exit_half_{h}"] = np.where(ok, g["half_spread_bps"].shift(-k), np.nan)
+        i = np.searchsorted(t, t + h)
+        j = np.minimum(i, len(d) - 1)
+        ok = (i < len(d)) & (day[j] == day)
+        move = np.where(ok, (mid[j] / mid - 1) * 1e4, np.nan)
+        d[f"move_{h}"] = np.where(t[j] == t + h, move, np.nan)
+        d[f"exit_move_{h}"], d[f"exit_half_{h}"] = move, np.where(ok, half[j], np.nan)
+        d[f"exit_min_{h}"] = np.where(ok, minute[j], np.nan)
     for col, src in (("x_ret_1", "ret_1"), ("x_ret_5", "ret_5"), ("x_ofi_60", "ofi_60"), ("x_imb_5", "imb_5")):
-        tot = d.groupby(["date", "minute"])[src].transform("sum")
-        cnt = d.groupby(["date", "minute"])[src].transform("count")
-        d[col] = ((tot - d[src]) / (cnt - 1)).where(cnt > 1)
+        tot = d.groupby(["date", "minute"])[src].transform("sum") - d[src].fillna(0)
+        others = d.groupby(["date", "minute"])[src].transform("count") - d[src].notna()
+        d[col] = (tot / others.where(others > 0))
     d["dow"] = pd.to_datetime(d["date"]).dt.dayofweek
     return d.sort_values(["date", "minute", "symbol"]).reset_index(drop=True)
 
@@ -428,19 +466,24 @@ def describe(d) -> dict:
     (information coefficient) with the forward mid move, per day then averaged. ``t`` compares
     with zero, which is the wrong baseline for price levels (distance from the open, VWAP or
     POC): on a pure random walk they already score about -0.09..-0.14 (trading/ic_null.py).
-    Those rows carry ``level_measure`` and must be read against that null."""
+    Those rows carry ``level_measure`` and must be read against that null. ``days_undefined``:
+    days on which the measure or the move was constant and no correlation exists."""
     from .ic_null import LEVELS
+    from .ml import corr, day_t
     out = {}
     for f in FLOW + BARS[:-1] + CROSS:
-        ics = []
-        for _, g in d[[f, "move_5"]].dropna().groupby(d["date"]):
-            if len(g) > 20 and g[f].nunique() > 2:
-                ics.append(g[f].rank().corr(g["move_5"].rank()))
+        ics, none = {}, 0
+        for day, g in d[[f, "move_5"]].dropna().groupby(d["date"]):
+            if len(g) > 20:
+                v = corr(g[f].rank(), g["move_5"].rank()) if g[f].nunique() > 2 else float("nan")
+                if np.isfinite(v):
+                    ics[day] = v
+                else:
+                    none += 1
         if ics:
-            ics = np.array(ics)
-            out[f] = {"ic": round(float(ics.mean()), 4),
-                      "t": round(float(ics.mean() / (ics.std(ddof=1) / math.sqrt(len(ics)))), 2) if len(ics) > 2 else None,
-                      "days": len(ics)}
+            t, _ = day_t(list(ics.values()), list(ics))
+            out[f] = {"ic": round(float(np.mean(list(ics.values()))), 4), "t": round(t, 2) if np.isfinite(t) else None,
+                      "days": len(ics), "days_undefined": none}
             if f in LEVELS:
                 out[f]["level_measure"] = True
     return dict(sorted(out.items(), key=lambda kv: -abs(kv[1]["ic"])))
@@ -461,6 +504,7 @@ def liquidity(d) -> dict:
 
 def lead_lag(d) -> dict:
     """Does one symbol's last minute (or last 5 minutes) predict another's next 5 minutes?"""
+    from .ml import corr
     out = {}
     syms = sorted(d["symbol"].unique())
     p = d.pivot_table(index=["date", "minute"], columns="symbol", values=["ret_1", "ret_5", "move_5"])
@@ -470,30 +514,42 @@ def lead_lag(d) -> dict:
                 x, y = p[(lag, a)], p[("move_5", b)]
                 ok = x.notna() & y.notna()
                 if ok.sum() > 100:
-                    out[f"{a}.{lag} -> {b}.move_5"] = round(float(x[ok].rank().corr(y[ok].rank())), 4)
+                    out[f"{a}.{lag} -> {b}.move_5"] = _r4(corr(x[ok].rank(), y[ok].rank()))
     return out
 
 
+def _r4(x):
+    return round(float(x), 4) if np.isfinite(x) else None
+
+
 def _trade(rows, sig, h, slip):
-    """One position per symbol, held h minutes on the 5-minute grid; long buys the ask and
-    sells the bid h minutes later. Returns per-trade net bps and the day of each trade."""
-    net, gross, days = [], [], []
+    """One position per symbol, held h minutes on the 5-minute grid (longer when the exit has no
+    quote); long buys the ask and sells the bid. Returns the trades and how many had no exit quote
+    for the rest of the day: their result is unknown, so they are counted, never dropped silently."""
+    trades, lost = [], 0
+    cols = ["minute", "sig", f"exit_move_{h}", "half_spread_bps", f"exit_half_{h}", f"exit_min_{h}", "mid", "touch_size"]
     for (sym, day), g in rows.assign(sig=sig).groupby(["symbol", "date"], sort=True):
-        busy = -1
-        for m, s, mv, e0, e1 in zip(g["minute"], g["sig"], g[f"move_{h}"], g["half_spread_bps"], g[f"exit_half_{h}"]):
-            if s == 0 or m < busy or not np.isfinite(mv):
+        busy, bell = -1, datetime(day.year, day.month, day.day, 9, 30)
+        for m, s, mv, e0, e1, out, mid, size in zip(*(g[c] for c in cols)):
+            if s == 0 or m < busy:
                 continue
-            gross.append(s * mv)
-            net.append(s * mv - e0 - e1 - 2 * slip - FEE_BPS)
-            days.append(day)
-            busy = m + h
-    return np.array(net), np.array(gross), days
+            if not np.isfinite(mv):
+                lost += 1
+                break                                # still open: no other trade of this symbol today
+            trades.append({"symbol": sym, "date": day, "ts": bell + timedelta(minutes=int(m)), "exit_ts": bell + timedelta(minutes=int(out)),
+                           "gross_bps": s * mv, "net_bps": s * mv - e0 - e1 - 2 * slip - FEE_BPS, "beyond_touch": bool(5000 / mid > size)})
+            busy = out
+    return trades, lost
 
 
-def _summary(net, gross, days, all_days, n_trials):
+def _summary(trades, lost, all_days, n_trials):
     from .metrics import deflated_sharpe
-    if len(net) == 0:
-        return {"trades": 0, "verdict": "insufficient_evidence"}
+    from .ml import day_t, judged, limited
+    if not trades:
+        return {"trades": 0, "exits_without_quote": lost, "verdict": "insufficient_evidence"}
+    net, gross, days = (np.array([t[k] for t in trades]) for k in ("net_bps", "gross_bps", "date"))
+    t_stat, _ = day_t(net, days)                     # refuses a missing outcome
+    kept, halted = limited(trades)
     pnl = {d: 0.0 for d in all_days}
     for x, dd in zip(net, days):
         pnl[dd] += 5000 * x / 1e4 / 20000
@@ -503,22 +559,36 @@ def _summary(net, gross, days, all_days, n_trials):
     s = {"trades": int(len(net)), "net_bps": round(float(net.mean()), 3), "gross_bps": round(float(gross.mean()), 3),
          "hit": round(float((gross > 0).mean()), 4),
          "pf": round(float(wins / losses), 3) if losses > 0 else None,
-         "t": round(float(net.mean() / (net.std(ddof=1) / math.sqrt(len(net)))), 2) if len(net) > 2 else None,
+         "t": round(t_stat, 2) if np.isfinite(t_stat) else None,
          "sharpe": round(float(np.mean(rets) / sd * math.sqrt(252)), 2) if sd > 0 else None,
-         "dsr": deflated_sharpe(rets, n_trials)}
-    ok = s["trades"] >= 100 and (s["dsr"] or 0) >= 0.95 and s["net_bps"] > 0 and (s["pf"] or 0) > 1.1
-    s["verdict"] = "candidate_for_paper_trading" if ok else (
-        "insufficient_evidence" if s["trades"] < 100 else "no_edge_after_costs")
+         "dsr": deflated_sharpe(rets, n_trials), "exits_without_quote": lost,
+         "beyond_touch": round(float(np.mean([t["beyond_touch"] for t in trades])), 4),
+         "with_loss_limits": {"trades": len(kept), "net_bps_mean": round(float(np.mean([t["net_bps"] for t in kept])), 3) if kept else None,
+                              "halted_on": halted}}
+    s["verdict"] = judged(s, s["net_bps"], s["pf"])
+    if s["verdict"] == "candidate_for_paper_trading" and lost > 0.01 * len(trades):
+        s["verdict"] = "insufficient_evidence"       # too many results nobody knows
     return s
 
 
 def _ridge(Xtr, ytr, Xte, lam=10.0):
-    mu, sd = np.nanmean(Xtr, 0), np.nanstd(Xtr, 0)
-    sd[sd == 0] = 1
-    A = np.nan_to_num((Xtr - mu) / sd)
-    B = np.nan_to_num((Xte - mu) / sd)
+    """Predictions; NaN where a test row lacks what training always had (no trade there)."""
+    from .ml import standardised
+    A, B, unusable = standardised(Xtr, Xte)
+    mu = A.mean(axis=0)
+    A, B = A - mu, B - mu
     w = np.linalg.solve(A.T @ A + lam * len(A) / 100 * np.eye(A.shape[1]), A.T @ (ytr - ytr.mean()))
-    return B @ w + ytr.mean()
+    return np.where(unusable, np.nan, B @ w + ytr.mean())
+
+
+def expected_exit(train, test, h):
+    """Half-spread to expect at the exit: the symbol's average at that minute over the training days,
+    else its average over the day; NaN (no trade) for a symbol never seen."""
+    import pandas as pd
+    seen = train[train[f"exit_min_{h}"].notna()]
+    by = seen.groupby(["symbol", f"exit_min_{h}"])[f"exit_half_{h}"].mean()
+    usual = by.reindex(pd.MultiIndex.from_arrays([test["symbol"], test["minute"] + float(h)])).to_numpy()
+    return np.where(np.isnan(usual), test["symbol"].map(seen.groupby("symbol")[f"exit_half_{h}"].mean()).to_numpy(float), usual)
 
 
 MODELS = ("catboost_bars", "catboost_flow", "ridge_flow", "rule_ofi", "rule_micro", "rule_imb5",
@@ -527,12 +597,17 @@ MODELS = ("catboost_bars", "catboost_flow", "ridge_flow", "rule_ofi", "rule_micr
 
 def walk_forward(d, h, n_trials, min_train_days=20, refit_days=5, params=None) -> dict:
     """Expanding window by day: refit every ``refit_days`` on every earlier day, predict the
-    next ones. Regressors trade when |prediction| beats that trade's quoted cost; rules trade
-    when their measure is in its top or bottom fifth over the training days."""
+    next ones; the last day before the test is left out. Regressors trade when |prediction| beats
+    the cost expected at the decision; rules trade when their measure is in its top or bottom
+    fifth over the training days. Whether an exit quote will exist is not known at the decision, so
+    every decision early enough to leave before the last one of the day is judged."""
     from catboost import CatBoostRegressor
-    from .ml import PARAMS
+    from .hours import close_time
+    from .ml import PARAMS, corr, mean_ic, no_infinite, purged
     params = {**PARAMS, "iterations": 200, **(params or {})}
-    rows = d[d[f"move_{h}"].notna()].copy()
+    end = d["date"].map({x: min(LAST, close_time(x).hour * 60 + close_time(x).minute - 575) for x in d["date"].unique()})
+    rows = d[d["minute"] + h <= end].copy()
+    no_infinite(rows, [*BARS, *FLOW, *CROSS, f"move_{h}", f"exit_move_{h}", f"exit_half_{h}"])
     days = sorted(rows["date"].unique())
     if len(days) <= min_train_days:
         return {"verdict": "insufficient_evidence", "days": len(days)}
@@ -544,36 +619,39 @@ def walk_forward(d, h, n_trials, min_train_days=20, refit_days=5, params=None) -
     ics = {k: [] for k in MODELS}
     for i in range(min_train_days, len(days), refit_days):
         test_days = days[i:i + refit_days]
-        tr, te = rows[rows["date"] < test_days[0]], rows[rows["date"].isin(test_days)]
+        tr, te = purged(rows, test_days[0]), rows[rows["date"].isin(test_days)]
+        tr = tr[tr[f"move_{h}"].notna()]
+        if tr.empty:
+            return {"verdict": "insufficient_evidence", "days": len(days)}
         y = tr[f"move_{h}"].clip(-200, 200)
-        cost = te["half_spread_bps"] + te[f"exit_half_{h}"] + 2 * VERDICT_SLIP + FEE_BPS
+        cost = te["half_spread_bps"].to_numpy() + expected_exit(tr, te, h) + 2 * VERDICT_SLIP + FEE_BPS
         for name, cols in (("catboost_bars", cols_b), ("catboost_flow", cols_f)):
             m = CatBoostRegressor(**params, cat_features=["symbol"])
             m.fit(tr[cols], y)
             p = m.predict(te[cols])
             pred[name].append(np.where(p > cost, 1, np.where(p < -cost, -1, 0)))
-            ics[name].append(np.corrcoef(p, te[f"move_{h}"])[0, 1])
+            ics[name].append(corr(p, te[f"move_{h}"]))
         num = BARS + FLOW + CROSS
         p = _ridge(tr[num].to_numpy(float), y.to_numpy(float), te[num].to_numpy(float))
         pred["ridge_flow"].append(np.where(p > cost, 1, np.where(p < -cost, -1, 0)))
-        ics["ridge_flow"].append(np.corrcoef(p, te[f"move_{h}"])[0, 1])
+        ics["ridge_flow"].append(corr(p, te[f"move_{h}"]))
         for name, f in rules.items():
-            lo, hi = np.nanquantile(tr[f], [0.2, 0.8])
-            x = te[f].to_numpy(float)
+            lo, hi = np.nanquantile(tr[f], [0.2, 0.8]) if tr[f].notna().any() else (np.nan, np.nan)
+            x = te[f].to_numpy(float)                # missing: neither high nor low, no trade
             s = np.where(x >= hi, 1, np.where(x <= lo, -1, 0))
             if name == "rule_reversal":
                 s = -s
             pred[name].append(s)
-            ics[name].append(float(np.corrcoef(np.nan_to_num(x), te[f"move_{h}"])[0, 1]) * (-1 if name == "rule_reversal" else 1))
+            ics[name].append(corr(x, te[f"move_{h}"]) * (-1 if name == "rule_reversal" else 1))
     test = rows[rows["date"] >= days[min_train_days]]
     test_days = sorted(test["date"].unique())
     out = {"h_min": h, "test_days": len(test_days), "train_days_first": min_train_days}
     for name in MODELS:
         sig = np.concatenate(pred[name]).astype(int)
-        res = {"ic_mean": round(float(np.nanmean(ics[name])), 4)}
+        ic, undefined = mean_ic(ics[name])
+        res = {"ic_mean": ic, "ic_undefined": undefined}
         for slip in SLIPPAGE:
-            net, gross, dd = _trade(test, sig, h, slip)
-            res[f"slip_{slip}"] = _summary(net, gross, dd, test_days, n_trials)
+            res[f"slip_{slip}"] = _summary(*_trade(test, sig, h, slip), test_days, n_trials)
         res["verdict"] = res[f"slip_{VERDICT_SLIP}"]["verdict"]
         out[name] = res
     return out
@@ -609,9 +687,10 @@ def report(res: dict) -> str:
         for name in MODELS:
             m = r[name]
             v = m[f"slip_{VERDICT_SLIP}"]
-            lines.append(f"{name:<15} {m['ic_mean']:>+7.4f} {v['trades']:>7} {v.get('gross_bps', 0):>7} "
+            lines.append(f"{name:<15} {m['ic_mean'] if m['ic_mean'] is not None else float('nan'):>+7.4f} {v['trades']:>7} {v.get('gross_bps', 0):>7} "
                          + " ".join(f"{m[f'slip_{s}'].get('net_bps', 0):>6}" for s in SLIPPAGE)
-                         + f" {v.get('t') or 0:>6} {v.get('sharpe') or 0:>6} {round(v.get('dsr') or 0, 3):>6}  {m['verdict']}")
+                         + f" {v.get('t') or 0:>6} {v.get('sharpe') or 0:>6} {round(v.get('dsr') or 0, 3):>6}  {m['verdict']}"
+                         + (f" (IC undefined in {m['ic_undefined']} folds)" if m.get("ic_undefined") else ""))
     return "\n".join(lines)
 
 

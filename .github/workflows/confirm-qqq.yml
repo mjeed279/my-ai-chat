@@ -1,6 +1,8 @@
 name: Confirmation run (pre-registered, once)
 # trading/prereg/<id>.json was fixed, hashed and merged before this ran. The job refuses a
 # changed file, an existing result and market hours. Paper keys, read-only data.
+# qqq-2016-2023 ran with the version of this file that its lock names (git log -p shows it): it installed
+# requirements-ml.txt without hashes. A new registration locks this version and requirements-ml.lock.txt.
 on:
   workflow_dispatch:
     inputs:
@@ -30,7 +32,7 @@ jobs:
       - name: Registered version, main branch, outside market hours
         run: |
           [ "$GITHUB_REF" = refs/heads/main ] || { echo "::error::run it on main"; exit 1; }
-          pip install -q -r trading/requirements-ml.txt
+          pip install -q --require-hashes --only-binary :all: -r trading/requirements-ml.lock.txt
           python -m trading.confirm check --id "$ID"
           python -c "import sys; from trading.flow import market_busy; sys.exit('market hours: the paper session keeps its quota' if market_busy() else 0)"
           [ ! -e "trading/prereg/$ID.result.json" ] || { echo "::error::already run"; exit 1; }
@@ -52,8 +54,12 @@ jobs:
           sha256sum data/cache/QQQ.csv
       - name: Run once
         run: |
+          set -o pipefail
           python -m trading.confirm run --id "$ID" --csv data/cache/QQQ.csv --out result.json | tee result.txt
-          { echo '```'; cat result.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - name: Summary, also of a run that failed
+        if: always()
+        run: |
+          for f in result.txt; do [ ! -s "$f" ] || { echo '```'; tail -c 200000 "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; done
       - uses: actions/upload-artifact@v4
         if: always()
         with:

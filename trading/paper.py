@@ -2154,7 +2154,7 @@ def main(argv=None) -> int:
     bars = lambda s, start, end: live_bars(s, start, end, key, secret, getter=_bars_http)
     closer = (lambda: at_work(repo, token, "paper-closer.yml", True)) if repo and token else None
     run_id = os.environ.get("GITHUB_RUN_ID", "")
-    earlier = (lambda day: run_journal.unresolved(repo, token, run_id, day)) if repo and token else None
+    earlier = (lambda day: run_journal.unresolved(repo, token, run_id, day, attempt=int(os.environ.get("GITHUB_RUN_ATTEMPT") or 1))) if repo and token else None
     raw = lambda s, start, end: live_bars(s, start, end, key, secret, getter=_bars_http, raw=True)
     beat = pulse.Pulse("paper-trading")            # what the watchdog outside can read of a running job
     if a.action == "run":

@@ -42,12 +42,15 @@ class Filter(unittest.TestCase):
 class Closer(unittest.TestCase):
     """The independent closer: the moment at which it acts, and what counts as watching."""
 
-    def reason(self, late, bare=None, alone=None, qty=5):
+    def reason(self, late, bare=None, alone=None, qty=5, leaving=False, fine=None, new=False):
         close, now = T + timedelta(hours=5), T
         r = SimpleNamespace(now=lambda: now, covered=lambda b: bare is None, log=lambda *a, **k: None)
         c = closer.Closer(r, lambda: alone is None)
-        c.bare_since, c.alone_since = bare and now - bare, alone and now - alone
-        return c.reason(SimpleNamespace(qty=qty), now + late if late else close)
+        c.bare_since, c.alone_since = None if new else bare and now - bare, alone and now - alone
+        c.fine_at = fine and now - fine
+        why = c.reason(SimpleNamespace(qty=qty, pending_exit=leaving), now + late if late else close)
+        self.since = c.bare_since and now - c.bare_since
+        return why
 
     def test_a_runner_without_a_heartbeat_counts_as_at_work(self):
         """The position is closed only on proof that nobody looks after it."""
@@ -59,6 +62,12 @@ class Closer(unittest.TestCase):
         us = timedelta(microseconds=1)
         self.assertEqual((self.reason(closer.LEAD), self.reason(closer.LEAD + us)), ("close", None))
         self.assertEqual((self.reason(None, bare=closer.GRACE), self.reason(None, bare=closer.GRACE - us)), ("bare", None))
+        us2, x = dict(leaving=True), closer.WAITS                                                 # an exit that works already is left alone for longer
+        self.assertEqual((self.reason(None, bare=x, **us2), self.reason(None, bare=x - us, **us2)), ("bare", None))
+        # Looks that failed since the last good one count as time without a stop, but never as more than ``GRACE``.
+        for fine, since in ((None, 0), (1, 0), (2, 0), (3, 1), (4, 2), (60, 2)):
+            why = self.reason(None, bare=us, new=True, fine=fine and timedelta(seconds=fine))
+            self.assertEqual((why, self.since), ("bare" if since == 2 else None, timedelta(seconds=since)), fine)
         self.assertEqual((self.reason(None, alone=closer.ALONE), self.reason(None, alone=closer.ALONE - us)), ("alone", None))
         self.assertIsNone(self.reason(closer.LEAD, qty=0))
 

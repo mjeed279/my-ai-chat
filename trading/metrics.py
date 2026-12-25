@@ -15,6 +15,7 @@ Every summary carries the 5-95 % range of its mean and of its Sharpe ratio (``in
 from __future__ import annotations
 
 import math
+from functools import lru_cache
 from statistics import NormalDist, mean, pstdev
 
 TRADING_DAYS = 252
@@ -48,7 +49,13 @@ BLOCKS = (5, 10, 20, 40)
 _dot = getattr(math, "sumprod", None) or (lambda a, b: sum(x * y for x, y in zip(a, b)))      # Python 3.12 has it in C
 
 
-def variance_inflation(rets: list[float]) -> float:
+def variance_inflation(rets) -> float:
+    """See ``_inflation``; one series is asked for several times in every report."""
+    return _inflation(tuple(rets))
+
+
+@lru_cache(maxsize=256)
+def _inflation(rets: tuple) -> float:
     """How much more the mean of these returns varies than that of independent ones: 1 + 2 x a weighted sum
     of autocorrelations. The largest of: Bartlett weights up to lag 4 (n/100)^(2/9); the same up to the
     lag of Newey and West (1994), which grows with the persistence found; the weights of a stationary
@@ -58,7 +65,7 @@ def variance_inflation(rets: list[float]) -> float:
     if n < 3:
         return 1.0
     m = mean(rets)
-    d = [r - m for r in rets]
+    d = [float(r - m) for r in rets]
     s0 = sum(x * x for x in d)
     if s0 <= 0:
         return 1.0

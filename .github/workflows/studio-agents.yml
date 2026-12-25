@@ -12,15 +12,16 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
+          node-version: 24.24.0
       - run: |
           node tools/build.mjs --check
           node --check sw.js
           cat tests/adapter.mjs tests/agents.mjs > tests/fixture.mjs
           node tests/server-test.mjs
           node tests/site-inspector.mjs
-          npm install --no-save --ignore-scripts playwright@1.56.1
-          npx playwright install chromium
+          cp .github/locks/browser/package.json .github/locks/browser/package-lock.json .
+          npm ci --ignore-scripts --no-audit --no-fund
+          node_modules/.bin/playwright install chromium
           node tests/mobile.cjs
           node tests/chat-prompts.cjs
           node tests/offline.cjs

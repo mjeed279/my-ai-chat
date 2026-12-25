@@ -441,7 +441,7 @@ def paths(x, at=()):
 def shape(at):
     """Rows of one table have one shape; the columns of a trade and of a fill are told apart."""
     column = {"trades": 2, "fills": 4}.get(at[0])
-    return ".".join("*" if i and at[i - 1] in ("values", "daily", "protection", "refused") else str(k) if not isinstance(k, int) or i == column else "#" for i, k in enumerate(at))
+    return ".".join("*" if i and at[i - 1] in ("values", "daily", "protection", "refused", "quotes") else str(k) if not isinstance(k, int) or i == column else "#" for i, k in enumerate(at))
 
 
 BROKEN = {"nan": math.nan, "infinite": math.inf, "none": None, "true": True, "text": "x", "negative": "-", "zero": 0, "missing": "-", "twice": "-"}

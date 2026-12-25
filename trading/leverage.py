@@ -86,7 +86,8 @@ def simulate(daily_ret: np.ndarray, levels=LEVELS, paths: int = 4000, block: int
             hit_base[np.arange(paths), when] = hit_dip[np.arange(paths), when] = -gap      # nothing can be sold before it opens there
             t = _paths(L, hit_base, hit_dip, owed)
             out[f"{L:g}x"]["one_long_halt"][f"{gap:.0%}"] = {k: t[k] for k in ("annual_median", "maxdd_median", "p_dd_50", "p_ruin")}
-    out["verdict"] = {f"{L:g}x": "not_judged" if daily_low is None else "ruinous" if out[f"{L:g}x"]["p_ruin"] > 0 or out[f"{L:g}x"]["one_long_halt"]["20%"]["p_ruin"] > 0 else "survives_these_paths" for L in levels}
+    out["verdict"] = {f"{L:g}x": "not_judged" if daily_low is None else "ruinous" if out[f"{L:g}x"]["p_ruin"] > 0 or out[f"{L:g}x"]["one_long_halt"]["20%"]["p_ruin"] > 0
+                                     else "forced_sales" if out[f"{L:g}x"]["p_forced_sale"] > 0.05 else "survives_these_paths" for L in levels}
     return out
 
 

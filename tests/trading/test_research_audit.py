@@ -547,9 +547,9 @@ class LeverageRisk(unittest.TestCase):
         r = np.full(300, 0.001)
         a, b = simulate(r, paths=20), simulate(r, paths=20, daily_low=np.full(300, -0.03))
         self.assertEqual((a["intraday"], b["intraday"]), (False, True))
-        self.assertEqual(a["4x"]["maxdd_median"], 0.0)
-        self.assertAlmostEqual(b["4x"]["maxdd_median"], 0.12, places=4)
-        self.assertEqual(a["4x"]["annual_median"], b["4x"]["annual_median"])
+        self.assertEqual(a["2x"]["maxdd_median"], 0.0)                                     # 2x: at 4x such a low is a forced sale (test_limits)
+        self.assertAlmostEqual(b["2x"]["maxdd_median"], 0.06, places=4)
+        self.assertEqual(a["2x"]["annual_median"], b["2x"]["annual_median"])
         c = simulate(r, paths=20, daily_low=np.full(300, -0.25))["4x"]                     # empty before the close came back
         self.assertEqual((c["p_ruin"], c["maxdd_median"], c["annual_median"]), (1.0, 1.0, -1.0))
         for bad in (dict(daily_ret=np.array([])), dict(daily_ret=np.array([.1, np.nan])), dict(daily_ret=r, daily_low=r)):

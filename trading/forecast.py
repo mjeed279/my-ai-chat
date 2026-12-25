@@ -14,11 +14,13 @@ everything else (walk-forward, costs, the project's verdict rule):
 
 Decisions at the close of each 5-minute bar (tsfresh: every 30 minutes); the trade buys or
 sells at the next bar's open and leaves h bars later, one position per symbol, only when the
-predicted move beats the round-trip cost (NBBO model on a quiet bar: 2 x (0.37 + 0.25) bps +
-fees 0.28 = 1.52 bps). Refit every quarter on all earlier data but the last session, the first 6
-months training only. Bars, windows and exits are placed by the clock, so a missing minute leaves a
-hole and never shifts the rows after it. MLForecast alone counts rows (its "same time of day"
-drifts over a half day or a hole).
+predicted move beats the round trip expected at the decision (``outcomes``: the NBBO model on the minute
+bars before the fill, the exit priced from the last 30 minutes; the cost really met is charged). Volume,
+borrowed shares, joint impact, loss limits and the harsher runs are those of trading/ml.py. Refit every
+quarter on all earlier data but the last session, the first 6 months training only. Bars, windows and
+exits are placed by the clock, so a missing minute leaves a hole and never shifts the rows after it.
+MLForecast counts rows, so what it gives is kept only where its rows are the clock's (``on_the_clock``),
+and the mean of the same time of day over the last 5 sessions is made here (``same_time``).
 
 Missing values reach the models as missing (trees) or as mean + flag (ridge); infinite ones stop the
 study. A study without enough data says ``insufficient_evidence`` instead of failing.
@@ -38,15 +40,17 @@ import argparse
 import json
 import math
 import os
+import re
 
 import numpy as np
 import pandas as pd
 
-from .data import DataError
+from .costs import NBBO
+from .data import DataError, doubts, provenance, separate
 from .hours import close_time
-from .ml import corr, fills, load, mean_ic, no_infinite, purged, simulate, standardised, summarize
+from .ml import RENT_BPS, _fees, _one_way, _shares, corr, fills, harsher, load, mean_ic, no_infinite, purged, simulate, standardised, summarize, with_fills
 
-COST_BPS = 2 * (0.37 + 0.25) + 0.28
+COST_BPS = 2 * (0.37 + 0.25) + 0.28       # a quiet bar; used only for rows that bring no cost of their own
 HORIZONS = (1, 3, 6)                        # 5-minute bars: 5, 15, 30 minutes
 BARS_PER_DAY = 78
 TS_EVERY = 6                                # tsfresh decisions every 30 minutes
@@ -99,10 +103,64 @@ def targets(b: pd.DataFrame, h: int) -> pd.Series:
     return exits(b, h)["target"]
 
 
+def outcomes(df1: pd.DataFrame, b: pd.DataFrame, h: int, model=NBBO) -> pd.DataFrame:
+    """The trade decided at each 5-minute bar of one symbol: exits, fills by volume, how far the price went,
+    the cost expected (``limit``) and the cost met (``cost``), each leg priced from the minute before it."""
+    d = b.drop(columns=["target", "out", "late"], errors="ignore").join(exits(b, h))
+    ref = d["ref"].to_numpy()
+    for col, how in (("low", "min"), ("high", "max")):
+        far = getattr(d.rolling(f"{5 * h}min", on="ts", min_periods=1)[col], how)().to_numpy()
+        d[f"{col}_move"] = (far[ref] / d["enter"] - 1) * 1e4
+    d = with_fills(d, per=5.0)
+    minute = df1["ts"].dt.hour * 60 + df1["ts"].dt.minute - 570
+    key = pd.factorize(df1["ts"].dt.date)[0] * 1440 + minute.to_numpy()
+    m, sess, pos = df1.reset_index(drop=True), d["key"].to_numpy() // 1440, d["pos"].to_numpy()
+    now, bare = (_one_way(model, m, np.arange(len(m)), q) for q in (_shares(m), np.zeros(len(m), int)))
+    usual = pd.DataFrame({"ts": m["ts"], "x": now}).rolling("30min", on="ts", min_periods=1)["x"].mean().to_numpy()
+    e = np.searchsorted(key, sess * 1440 + 5 * pos + 4, side="right") - 1
+    x = np.searchsorted(key, sess * 1440 + 5 * d["out"].to_numpy(float).astype(int), side="left") - 1
+    qty, sale = _shares(d), d["enter"] * (1 + d["target"].fillna(0) / 1e4)
+    d["limit"] = now[e] + usual[e] + _fees(model, d, qty, d["close"])
+    d["cost"] = now[e] + now[x] + _fees(model, d, qty, sale.fillna(d["close"]))
+    d["imp_in"], d["imp_out"] = (now - bare)[e], (now - bare)[x]
+    return d[OUTCOMES]
+
+
+OUTCOMES = ["target", "late", "cost", "limit", "imp_in", "imp_out", "p_in", "p_out", *(c + t for t in ("", "_thin") for c in ("filled", "move", "out", "low_move", "high_move", "unreal"))]
+
+
+def scheduled(day) -> int:
+    """5-minute bars of that session by the exchange's hours."""
+    return (close_time(day).hour * 60 + close_time(day).minute - 570) // 5
+
+
+def same_time(b: pd.DataFrame, sessions: int = 5) -> pd.Series:
+    """Mean return of the bar that comes next, at that place of the clock, over the last ``sessions``
+    earlier sessions that have it (three at least). ``b``: one symbol."""
+    by = b.pivot(index="date", columns="k", values="y")
+    usual = pd.DataFrame({k: by[k].dropna().rolling(sessions, min_periods=3).mean().reindex(by.index).ffill().shift(1) for k in by})
+    want = usual.stack().reindex(pd.MultiIndex.from_arrays([b["date"], b["k"] + 1]))
+    return pd.Series(want.to_numpy(float), index=b.index)
+
+
+def on_the_clock(b: pd.DataFrame, cols: list[str]) -> pd.DataFrame:
+    """For each row-counting feature: is the oldest row it used as old as its name says? Time runs through
+    the sessions one after the other, half days with the bars they have. ``b``: one symbol."""
+    days = sorted(b["date"].unique())
+    start = dict(zip(days, np.concatenate([[0], np.cumsum([scheduled(x) for x in days])[:-1]])))
+    t = (b["date"].map(start) + b["k"]).to_numpy(float)
+    out = {}
+    for c in cols:
+        m = re.search(r"window_size(\d+)$", c) or re.fullmatch(r"lag(\d+)", c)
+        n = int(m[1]) - 1 if m else 0
+        out[c] = np.concatenate([np.full(min(n, len(t)), False), t[n:] - t[:len(t) - n] == n])
+    return pd.DataFrame(out, index=b.index)
+
+
 def mlforecast_features(b: pd.DataFrame) -> pd.DataFrame:
     """Lag features from MLForecast on every symbol's 5-minute return series."""
     from mlforecast import MLForecast
-    from mlforecast.lag_transforms import ExponentiallyWeightedMean, RollingMean, RollingStd, SeasonalRollingMean
+    from mlforecast.lag_transforms import ExponentiallyWeightedMean, RollingMean, RollingStd
     from sklearn.linear_model import Ridge
     df = b.copy()
     df["unique_id"] = df["symbol"]
@@ -110,8 +168,7 @@ def mlforecast_features(b: pd.DataFrame) -> pd.DataFrame:
     df["sym_code"] = df["symbol"].astype("category").cat.codes
     fc = MLForecast(models=[Ridge()], freq=1, lags=[1, 2, 3, 6, 12],
                     lag_transforms={1: [RollingMean(window_size=6), RollingMean(window_size=12),
-                                        RollingStd(window_size=12), ExponentiallyWeightedMean(alpha=0.3),
-                                        SeasonalRollingMean(season_length=BARS_PER_DAY, window_size=5)]})
+                                        RollingStd(window_size=12), ExponentiallyWeightedMean(alpha=0.3)]})
     cols = ["unique_id", "ds", "y", "k", "range", "vol_ratio", "sym_code"]
     out = fc.preprocess(df[cols], static_features=["sym_code"], dropna=False)
     own = ("k", "range", "vol_ratio", "sym_code")
@@ -121,7 +178,12 @@ def mlforecast_features(b: pd.DataFrame) -> pd.DataFrame:
     out = out.sort_values(["unique_id", "ds"])
     out[lagged] = out.groupby("unique_id")[lagged].shift(-1)
     res = df.merge(out[["unique_id", "ds", *lagged]], on=["unique_id", "ds"], how="left")
-    res.attrs["features"] = lagged + list(own)
+    res.index = df.index
+    res["same_time_5d"] = np.nan
+    for _, one in df.groupby("symbol", sort=False):
+        res.loc[one.index, lagged] = res.loc[one.index, lagged].where(on_the_clock(one, lagged))
+        res.loc[one.index, "same_time_5d"] = same_time(one)
+    res.attrs["features"] = lagged + ["same_time_5d"] + list(own)
     return res
 
 
@@ -172,7 +234,7 @@ def _catboost(Xtr, ytr, Xte):
 
 
 def walk_forward(data: pd.DataFrame, feats: list[str], h: int, models: dict, n_trials: int,
-                 min_train_months: int = 6, refit_months: int = 3, subset=None, tag: str = "") -> dict:
+                 min_train_months: int = 6, refit_months: int = 3, subset=None, tag: str = "", doubt=()) -> dict:
     rows = data[data["target"].notna()].copy()
     if subset is not None:
         rows = rows[subset.reindex(rows.index, fill_value=False)]
@@ -189,13 +251,16 @@ def walk_forward(data: pd.DataFrame, feats: list[str], h: int, models: dict, n_t
         tr = purged(rows, te["date"].min())
         if tr.empty:
             return {"verdict": "insufficient_evidence", "months": len(months)}
+        separate(tr["date"].unique(), te["date"].unique(), rows["date"].unique())
         y = tr["target"].clip(-300, 300).to_numpy()
         for name, fn in models.items():
             p = fn(tr, y, te)
             preds[name].append(pd.Series(p, index=te.index))
             both = pd.DataFrame({"p": p, "y": te["target"].to_numpy()}).dropna().rank()
             ics[name].append(corr(both["p"], both["y"]))
-    test = rows[rows["month"] >= months[min_train_months]].assign(cost=COST_BPS)
+    test = rows[rows["month"] >= months[min_train_months]]
+    if "limit" not in test:
+        test = test.assign(cost=COST_BPS, limit=COST_BPS)
     days = sorted(test["date"].unique())
     out = {"h_bars": h, "h_min": 5 * h, "test_from": str(months[min_train_months]), "test_to": str(months[-1]),
            "decisions": int(len(test))}
@@ -204,8 +269,9 @@ def walk_forward(data: pd.DataFrame, feats: list[str], h: int, models: dict, n_t
         if name == "last_move":
             sig = np.sign(p.fillna(0.0))
         else:
-            sig = np.where(p > COST_BPS, 1, np.where(p < -COST_BPS, -1, 0))
-        s = summarize(simulate(test, pd.Series(sig, index=test.index).astype(int), h, step=5), days, n_trials)
+            sig = np.where(p > test["limit"], 1, np.where(p < -test["limit"] - RENT_BPS, -1, 0))
+        sig = pd.Series(sig, index=test.index).astype(int)
+        s = summarize(simulate(test, sig, h, step=5), days, n_trials, harsher(test, sig, h, step=5), doubt)
         s["ic"], s["ic_undefined"] = mean_ic(ics[name])
         out[tag + name] = s
     return out
@@ -217,9 +283,11 @@ def run(csv_dir: str, symbols: list[str], n_trials: int, horizons=HORIZONS, with
     data = mlforecast_features(b)
     feats = data.attrs["features"]
     data.index = b.index
-    res = {"features_mlforecast": feats}
+    res = {"features_mlforecast": feats, "data": {s: provenance(os.path.join(csv_dir, f"{s}.csv")) for s in symbols}}
+    doubt = doubts(*res["data"].values())
+    found = lambda h: pd.concat([outcomes(raw[s], b[b["symbol"] == s], h) for s in symbols]).reindex(b.index)  # noqa: E731
     for h in horizons:
-        data[["target", "out", "late"]] = pd.concat([exits(b[b["symbol"] == s], h) for s in symbols]).reindex(b.index)[["target", "out", "late"]]
+        data[OUTCOMES] = found(h)
         data[f"last_{h}"] = data.groupby(["symbol", "date"])["y"].transform(lambda s: s.rolling(h, min_periods=1).sum())
         models = {
             "mlf_lightgbm": lambda tr, y, te: _lgbm(tr[feats], y, te[feats]),
@@ -227,10 +295,10 @@ def run(csv_dir: str, symbols: list[str], n_trials: int, horizons=HORIZONS, with
             "ar1": lambda tr, y, te: _ridge(tr[["lag1"]].to_numpy(float), y, te[["lag1"]].to_numpy(float), alpha=0.0),
             "last_move": lambda tr, y, te, h=h: te[f"last_{h}"].to_numpy(),
         }
-        res[str(5 * h)] = walk_forward(data, feats, h, models, n_trials)
+        res[str(5 * h)] = walk_forward(data, feats, h, models, n_trials, doubt=doubt)
     if with_tsfresh:
         h = 6
-        data[["target", "out", "late"]] = pd.concat([exits(b[b["symbol"] == s], h) for s in symbols]).reindex(b.index)[["target", "out", "late"]]
+        data[OUTCOMES] = found(h)
         data["last_6"] = data.groupby(["symbol", "date"])["y"].transform(lambda s: s.rolling(h, min_periods=1).sum())
         X = pd.concat([tsfresh_features(raw[s], b[b["symbol"] == s]) for s in symbols])
         if X.empty:
@@ -251,7 +319,7 @@ def run(csv_dir: str, symbols: list[str], n_trials: int, horizons=HORIZONS, with
             "mlf_lightgbm": lambda tr, y, te: _lgbm(tr[feats], y, te[feats]),
             "last_move": lambda tr, y, te: te["last_6"].to_numpy(),
         }
-        r = walk_forward(data, both, h, models, n_trials, subset=sub)
+        r = walk_forward(data, both, h, models, n_trials, subset=sub, doubt=doubt)
         r["tsfresh_selected"] = keep
         res["tsfresh_30"] = r
     return res

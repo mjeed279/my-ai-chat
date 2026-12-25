@@ -1,6 +1,7 @@
 import unittest
 from unittest import mock
 
+from trading.backtest import LIQUIDITY
 from trading.costs import DYNAMIC
 from trading.data import synthetic
 from trading.research import effective_trials, verdict, walk_forward
@@ -31,7 +32,7 @@ class ResearchFactory(unittest.TestCase):
 
         # Two folds, with one training candidate and one OOS instance per fold.
         self.assertEqual(len(report["folds"]), 2)
-        self.assertEqual(len(made), 4)
+        self.assertEqual(len(made), 8)            # and again for each of the two harsher runs
         self.assertEqual(len({id(strategy) for strategy in made}), 4)
 
     def test_reused_instance_is_rejected_before_stale_state_can_fill(self):
@@ -58,7 +59,8 @@ class ResearchFactory(unittest.TestCase):
     def test_fixed_costs_cannot_promote_a_candidate(self):
         strong = {"trades": 100, "dsr": 0.99, "avg_r": 0.08, "profit_factor": 1.2}
         self.assertEqual(verdict(strong, dynamic_costs=False), "fixed_costs_only")
-        self.assertEqual(verdict(strong, dynamic_costs=True), "candidate_for_paper_trading")
+        fine = {k: {"total_return": .1, "avg_r": .1} for k in LIQUIDITY}
+        self.assertEqual(verdict(strong, dynamic_costs=True, harsh=fine), "candidate_for_paper_trading")
 
 
 if __name__ == "__main__":

@@ -11,7 +11,13 @@ afterwards, so ``check`` now names the changed files; ``git show 82e29f1:trading
 checkout of that commit is the code that reproduces the stored result.
 
 ``qqq-2016-2023-r2`` and ``qqq-2024-2026-r2`` are the same rules computed again with the repaired engine
-(2026-12-24). They are recalculations: both periods had been looked at before, so neither is new proof.
+(2026-12-24, ``git show 62761c2^:trading/<file>``). They are recalculations: both periods had been looked
+at before, so neither is new proof.
+
+What the code adds to a registration's own rule: ``proven_in_test`` becomes ``inconclusive`` when the mean
+does not stay positive with a fifth of the volume or after the highest borrowing rate named in the
+registration (``bounds``), or when the data file has no record of its origin (``data``). A new registration has to name
+the cap of the TAF, the share of a minute's volume and the borrowing rates before it can be locked.
 
     python -m trading.confirm lock --id qqq-2016-2023                 # write the lock (before)
     python -m trading.confirm check --id qqq-2016-2023                # verify it
@@ -31,9 +37,9 @@ from datetime import date, datetime, time, timedelta
 
 import numpy as np
 
-from .backtest import Backtester
+from .backtest import LIQUIDITY, PARTICIPATION, Backtester
 from .costs import NBBO, CostModel, impact_bps
-from .data import load_csv
+from .data import doubts, load_csv, provenance
 from .models import Bar
 from .risk import RiskLimits
 from .strategies.noise import NoiseBoundaryMomentum
@@ -63,6 +69,13 @@ def load_prereg(pid: str, prereg: str = PREREG) -> dict:
 
 def hashes(pid: str) -> dict:
     return {p: sha256(os.path.join(ROOT, p)) for p in (*FROZEN, f"trading/prereg/{pid}.json")}
+
+
+def unnamed(cfg: dict) -> list[str]:
+    """What a registration has to say and does not."""
+    c, e = cfg.get("costs", {}), cfg.get("engine", {})
+    return [n for n, ok in (("costs.taf_max", "taf_max" in c), ("costs.borrow_annual_rates, one of them above zero", max(c.get("borrow_annual_rates") or [0]) > 0),
+                            ("engine.max_participation", 0 < (e.get("max_participation") or 0) <= 1)) if not ok]
 
 
 def check_lock(pid: str) -> list[str]:
@@ -226,7 +239,9 @@ def verdict(p: float, sharpe_upper: float, stressed_mean: float, cfg: dict) -> s
 # ---------------------------------------------------------------- one backtest
 
 def simulate(good: dict[date, list[Bar]], cfg: dict, mult: float = 1.0, delay: int = 0, halt: bool = False,
-             zero: bool = False):
+             zero: bool = False, share: float = 1.0, borrow_rate: float = 0.0):
+    """``share``: of the registered part of a minute's volume. Borrowed shares are not in the main result: the
+    registration has them as a table of rates (``borrow`` in ``run``)."""
     s = cfg["strategy"]
     days = sorted(good)
     trade_from = days[cfg["data"]["warmup_sessions"]]
@@ -236,7 +251,8 @@ def simulate(good: dict[date, list[Bar]], cfg: dict, mult: float = 1.0, delay: i
     costs = (CostModel(half_spread_bps=0, slippage_bps=0, sec_fee_rate=0, taf_per_share=0) if zero
              else DatedCosts(cfg["costs"], mult))
     limits = RiskLimits(allow_short=s["allow_short"]) if halt else RiskLimits(allow_short=s["allow_short"], max_drawdown_frac=1.0)
-    bt = Backtester(Dated(inner, None if zero else costs, delay), limits, costs, cfg["engine"]["equity"])
+    bt = Backtester(Dated(inner, None if zero else costs, delay), limits, costs, cfg["engine"]["equity"],
+                    max_participation=share * cfg["engine"].get("max_participation", PARTICIPATION), borrow_rate=borrow_rate)
     res = bt.run([b for d in days for b in good[d]])
     closes = {}
     for ts, eq in res.equity_curve:
@@ -300,6 +316,11 @@ def run(bars: list[Bar], cfg: dict, cal: dict) -> dict:
         return {"trades": len(ts), "net_pnl": round(sum(q.net_pnl for q in ts), 2),
                 "avg_r": round(float(np.mean([q.r_multiple for q in ts])), 4) if ts else None}
 
+    thin_res, thin = simulate(good, cfg, share=LIQUIDITY["a_fifth_of_the_volume"]["share"])
+    rent = {f"{r:.3f}": borrow(r) for r in cfg["costs"]["borrow_annual_rates"]}
+    held = {"a_fifth_of_the_volume": stats(thin, thin_res.trades)["mean_daily_bps"], "assumed_costs_x2": stressed_mean * 1e4,
+            "highest_borrow_rate": min(v["mean_daily_bps"] for v in rent.values())}
+    said = verdict(main["p_one_sided"], main["sharpe_p95"], stressed_mean, t)
     delays = {}
     for m in (1, 2):
         r, y = simulate(good, cfg, delay=m)
@@ -308,7 +329,8 @@ def run(bars: list[Bar], cfg: dict, cal: dict) -> dict:
     zero_res, zero = simulate(good, cfg, zero=True)
     padded = np.concatenate([x, np.zeros(sum(d >= first for d in bad))])
     return {
-        "verdict": verdict(main["p_one_sided"], main["sharpe_p95"], stressed_mean, t),
+        "verdict": "inconclusive" if said == "proven_in_test" and min(held.values()) <= 0 else said,
+        "bounds": {k: round(v, 4) for k, v in held.items()}, "assumed": {**res.assumed, "partial_fills": res.partial_fills, "unreal_fills": round(res.unreal(), 5)},
         "main": {**stats(rets, trades), **{k: round(v, 4) for k, v in main.items()}},
         "stressed_costs_x2": stats(stress, stress_res.trades),
         "first_session": str(first), "last_session": str(max(rets)),
@@ -320,7 +342,7 @@ def run(bars: list[Bar], cfg: dict, cal: dict) -> dict:
         "delayed_signals": delays,
         "with_5pct_drawdown_halt": {**stats(halt, halt_res.trades), "halted": halt_res.halted},
         "zero_costs": stats(zero, zero_res.trades),
-        "borrow": {f"{r:.3f}": borrow(r) for r in cfg["costs"]["borrow_annual_rates"]},
+        "borrow": rent,
         "block_sensitivity": {str(b): {k: round(v, 4) for k, v in bootstrap(x, b, t["draws"], t["seed"]).items()}
                               for b in t["sensitivity_blocks"]},
         "excluded_as_zero": {k: round(v, 4) for k, v in bootstrap(padded, t["mean_block_days"], t["draws"], t["seed"]).items()},
@@ -343,7 +365,7 @@ def report(r: dict) -> str:
             *((f"delay {k}", v) for k, v in r["delayed_signals"].items()), *((str(y), v) for y, v in r["by_year"].items())]
     for k, v in rows:
         out.append(f"{k:<22} {v['mean_daily_bps']:>9} {v['sharpe'] or 0:>7} {v['avg_r'] or 0:>8} {v['profit_factor'] or 0:>6} {v['trades']:>7}")
-    for k in ("by_side", "without_best_trades", "borrow", "block_sensitivity", "excluded_as_zero", "missing", "rejections"):
+    for k in ("bounds", "assumed", "by_side", "without_best_trades", "borrow", "block_sensitivity", "excluded_as_zero", "missing", "rejections"):
         out.append(f"{k}: {json.dumps(r[k])}")
     return "\n".join(out)
 
@@ -360,6 +382,8 @@ def main(argv=None) -> int:
     if a.cmd == "lock":
         if os.path.exists(done):
             raise SystemExit("a result exists: the registration can no longer change")
+        if unnamed(load_prereg(a.id)):
+            raise SystemExit(f"the registration does not name: {', '.join(unnamed(load_prereg(a.id)))}")
         with open(lock, "w", encoding="utf-8") as f:
             json.dump({"id": a.id, "python": "3.12", "sha256": hashes(a.id)}, f, indent=1)
             f.write("\n")
@@ -376,7 +400,10 @@ def main(argv=None) -> int:
     with open(os.path.join(PREREG, cfg["data"].get("calendar", "nyse-2016-2023.json")), encoding="utf-8") as f:
         cal = json.load(f)
     res = run(load_csv(a.csv, cfg["data"]["symbol"]), cfg, cal)
-    res = {"id": a.id, "data_sha256": sha256(a.csv), "lock_sha256": sha256(lock), "python": platform.python_version(),
+    data = provenance(a.csv)
+    if doubts(data) and res["verdict"] == "proven_in_test":
+        res["verdict"] = "inconclusive"
+    res = {"id": a.id, "data": data, "doubts": doubts(data), "data_sha256": sha256(a.csv), "lock_sha256": sha256(lock), "python": platform.python_version(),
            "numpy": np.__version__, "commit": os.environ.get("GITHUB_SHA"), "run": os.environ.get("GITHUB_RUN_ID"), **res}
     with open(a.out, "w", encoding="utf-8") as f:
         json.dump(res, f, indent=1)

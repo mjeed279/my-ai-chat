@@ -1,9 +1,15 @@
 """Execution cost model.
 
 Fixed part: deliberately conservative floors for liquid US equities and ETFs traded
-commission-free (as on Alpaca). The regulatory fee defaults are one constant assumption: the
-SEC rate is the highest of 2016-2026, the TAF is that of 2024-2025. ``dated_fees`` charges the
-rates in force on the day of the sale instead (the backtester asks ``on(day)`` every session).
+commission-free (as on Alpaca). Regulatory fees are those in force on the day of the sale: every
+simulator asks ``on(day)``. A model that names its own SEC or TAF rate keeps it on every day
+(``dated_fees`` is then off unless it is asked for). Asked without a day, a model charges the highest
+rates of 2016-2026, so nothing is ever charged less than what was due.
+
+A short sale is charged for the borrowed shares: ``BORROW_ANNUAL`` for one whole day (``borrow_fee``),
+although the positions here are closed the same day. No free source has the rate of each stock and
+day. 3 % is far above the usual rate of large ETFs (well under 1 %) and far below that of a stock that
+is hard to borrow: a study of such stocks must set its own rate, and every result states the one it used.
 
 Dynamic part (off unless set, see ``DYNAMIC``): costs widen with the *previous* bar's
 high-low range (a volatility proxy known before the fill, never the fill bar itself)
@@ -14,7 +20,9 @@ own size, and a cap there made the largest orders the cheapest per share. A refe
 volume (zero or unknown) is the least liquid case, not a free one: see ``impact_bps``.
 
 What a minute bar cannot give is the order book: the impact is a square-root assumption, not a
-measurement, and hidden or displayed depth is unknown.
+measurement, and hidden or displayed depth is unknown. That part cannot be computed away. It is
+bounded instead: ``stressed`` doubles everything assumed here, the simulators run again with it and with a
+fifth of the volume, and no verdict is positive unless the result survives both (``research.verdict``, ``ml.judged``).
 """
 
 from __future__ import annotations
@@ -33,6 +41,15 @@ SEC_PER_MILLION = ((date(2015, 2, 14), 18.4), (date(2016, 2, 16), 21.8), (date(2
 # 2024 were lower and are not listed there: the 2024 rate is charged, which errs on the dear side.
 TAF = ((date(2024, 1, 1), 0.000166, 8.30), (date(2026, 1, 1), 0.000195, 9.79), (date(2029, 1, 1), 0.000232, 11.61),
        (date(2030, 1, 1), 0.000240, 12.05), (date(2031, 1, 1), 0.000249, 12.50))
+
+
+BORROW_ANNUAL = 0.03          # of the value sold short, a year; charged for one day of 360
+SEC_MOST, TAF_MOST, TAF_CAP = 27.80e-6, 0.000195, 9.79         # the highest of 2016-2026
+
+
+def borrow_fee(value: float, annual: float = BORROW_ANNUAL) -> float:
+    """What it costs to borrow shares worth ``value`` dollars for one day."""
+    return abs(value) * annual / 360
 
 
 def _row(table, day: date):
@@ -57,17 +74,19 @@ class CostModel:
     half_spread_bps: float = 1.0      # floor paid on every market fill
     slippage_bps: float = 0.5         # floor for adverse move on market and stop fills
     commission_per_share: float = 0.0
-    sec_fee_rate: float = 27.80e-6    # per dollar sold (assumed; check current SEC rate)
-    taf_per_share: float = 0.000166   # FINRA TAF on shares sold (assumed)
-    taf_max: float = 8.30
+    sec_fee_rate: float = SEC_MOST    # per dollar sold, when no day is known
+    taf_per_share: float = TAF_MOST   # FINRA TAF on shares sold, when no day is known
+    taf_max: float = TAF_CAP
     # dynamic terms; 0 keeps the model fixed
     spread_range_frac: float = 0.0    # half-spread >= frac x previous bar range (bps)
     impact_coef: float = 0.0          # + coef x range_bps x sqrt(qty / (volume x volume_scale))
     volume_scale: float = 1.0         # > 1 when bar volume covers part of the market (IEX ~ 2-3 %)
     max_cost_bps: float = 100.0       # cap on spread + slippage for one fill (impact is never capped)
-    dated_fees: bool = False          # SEC and TAF rates of the day of the sale instead of the constants
+    dated_fees: bool | None = None    # the rates of the day of the sale; None = yes, unless this model names its own
 
     def __post_init__(self):
+        if self.dated_fees is None:
+            object.__setattr__(self, "dated_fees", (self.sec_fee_rate, self.taf_per_share, self.taf_max) == (SEC_MOST, TAF_MOST, TAF_CAP))
         for f in fields(self):
             v = getattr(self, f.name)
             if not math.isfinite(v) or v < 0 or (f.name == "volume_scale" and v == 0):
@@ -78,7 +97,11 @@ class CostModel:
         if not self.dated_fees:
             return self
         _, taf, most = _row(TAF, day)
-        return replace(self, sec_fee_rate=_row(SEC_PER_MILLION, day)[1] / 1e6, taf_per_share=taf, taf_max=most)
+        return replace(self, sec_fee_rate=_row(SEC_PER_MILLION, day)[1] / 1e6, taf_per_share=taf, taf_max=most, dated_fees=False)
+
+    def stressed(self, times: float = 2.0) -> "CostModel":
+        """Everything that is an assumption, ``times`` as dear. The published fees stay."""
+        return replace(self, **{k: getattr(self, k) * times for k in ("half_spread_bps", "slippage_bps", "spread_range_frac", "impact_coef", "max_cost_bps")})
 
     def cost_bps(self, ref_bar=None, qty: int = 0) -> float:
         """One-way market-order cost in bps, from what was known before the fill."""

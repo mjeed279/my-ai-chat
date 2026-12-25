@@ -12,7 +12,7 @@ def bars(rows, symbol="T", start=datetime(2026, 1, 5, 9, 40)):
     """rows of (open, high, low, close), one minute apart."""
     out = []
     for i, (o, h, l, c) in enumerate(rows):
-        out.append(Bar(symbol, start + timedelta(minutes=i), o, h, l, c, 1000))
+        out.append(Bar(symbol, start + timedelta(minutes=i), o, h, l, c, 10_000))        # a tenth of it fills every order of these tests
     return out
 
 

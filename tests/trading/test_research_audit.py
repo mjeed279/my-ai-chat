@@ -202,7 +202,8 @@ class Ml(unittest.TestCase):
     def test_a_candidate_must_survive_the_loss_limits(self):
         rng = np.random.default_rng(0)
         good = [trade(v, d) for d, v in zip(DAYS, 60 + 20 * rng.normal(size=400))]
-        self.assertEqual(self.ml.summarize(good, DAYS, 1)["verdict"], "candidate_for_paper_trading")
+        fine = {k: good for k in self.ml.LIQUIDITY}
+        self.assertEqual(self.ml.summarize(good, DAYS, 1, fine)["verdict"], "candidate_for_paper_trading")
         crash = [trade(-450, d) for d in DAYS[:5]] + good[5:]
         s = self.ml.summarize(crash, DAYS, 1)
         self.assertEqual((s["verdict"], s["with_loss_limits"]["halted_on"]), ("stopped_by_loss_limits", str(DAYS[4])))
@@ -301,7 +302,7 @@ class Flow(unittest.TestCase):
     def test_the_decision_does_not_know_the_exit_spread(self):
         """Exits of the test days get a spread of 1,000 bps: the same trades are entered, and lose it."""
         f = self.flow
-        d = f.add_targets_and_cross(self.load(self.rows(25)), (5,))       # one fold: no altered day is ever trained on
+        d = f.add_targets_and_cross(self.load(self.rows(25, touch_size=6000.0, depth_imb=0.0)), (5,))       # one fold: no altered day is ever trained on
         dear = d.copy()
         late = dear["date"] >= sorted(d["date"].unique())[20]
         dear.loc[late, "exit_half_5"] = 1000.0
@@ -327,7 +328,7 @@ class Flow(unittest.TestCase):
     def test_orders_larger_than_the_touch_are_reported(self):
         f = self.flow
         for size, share in ((60.0, 0.0), (20.0, 1.0)):
-            x = f.add_targets_and_cross(self.load(self.rows(1).assign(touch_size=size)), (5,))
+            x = f.add_targets_and_cross(self.load(self.rows(1).assign(touch_size=size, depth_imb=0.0)), (5,))
             trades, lost = f._trade(x, np.ones(len(x), int), 5, 0.0)
             self.assertAlmostEqual(f._summary(trades, lost, sorted(x["date"].unique()), 1)["beyond_touch"], share, delta=.35 if share else 0)
 

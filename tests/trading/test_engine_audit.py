@@ -94,7 +94,7 @@ class SameMinute(unittest.TestCase):
         self.assertEqual(res.rejections["halted_daily_loss"], 1)
 
     def test_an_old_price_is_not_equity(self):
-        for gap, reason in ((3, 0), (12, 1)):
+        for gap, reason in ((2, 0), (3, 1), (12, 1)):              # one missing bar is accepted, two are not (five minutes were)
             rows = [one("A", i, 100) for i in (0, 1, 2, 2 + gap + 2)] + [one("B", i, 50) for i in range(20)]
             plan = Plan({("A", 0): Signal("A", 1, stop=99), ("B", 1 + gap): Signal("B", 1, stop=49)})
             res = Backtester(plan, lim(max_position_frac=0.5), FREE).run(rows)
@@ -137,7 +137,7 @@ class Volume(unittest.TestCase):
     def go(self, vols, plan, rows=None, **kw):
         rows = rows or [(100,) * 4] * len(vols)
         b = [Bar("T", T0 + timedelta(minutes=i), *r, v) for i, (r, v) in enumerate(zip(rows, vols))]
-        return Backtester(Script(plan), LOOSE, FREE, **kw).run(b)
+        return Backtester(Script(plan), LOOSE, FREE, **{"max_participation": 1.0, **kw}).run(b)      # the mechanics; the default share is tested below
 
     def test_an_entry_gets_what_the_bar_has(self):
         res = self.go([5000, 300, 5000], {0: Signal("T", 1, stop=99)})

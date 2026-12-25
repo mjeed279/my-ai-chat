@@ -2,6 +2,7 @@ import copy
 import json
 import os
 import unittest
+from dataclasses import replace
 from datetime import date, datetime, time, timedelta
 
 try:
@@ -12,6 +13,7 @@ except ImportError:
     HAVE = False
 
 from trading.data import synthetic
+from tests.trading.test_batch1b import liquid
 from trading.models import Bar
 
 PID = "qqq-2016-2023"
@@ -39,7 +41,7 @@ def group(bars):
 class Confirm(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.bars = synthetic(70, symbol="QQQ", seed=11, start=date(2019, 1, 7), daily_vol=0.02)
+        cls.bars = liquid(synthetic(70, symbol="QQQ", seed=11, start=date(2019, 1, 7), daily_vol=0.02))
         cls.cfg = small_cfg(cls.bars)
         cls.good = group(cls.bars)
         cls.res, cls.rets = C.simulate(cls.good, cls.cfg)
@@ -70,13 +72,13 @@ class Confirm(unittest.TestCase):
             self.assertEqual([t for t in self.res.trades if t.exit_ts <= cut], [t for t in res.trades if t.exit_ts <= cut])
 
     def test_same_trades_as_the_projects_evaluator(self):
-        from trading.costs import NBBO
+        from trading.costs import BORROW_ANNUAL, NBBO
         from trading.strategies.evaluate import evaluate
         cfg = copy.deepcopy(self.cfg)
         cfg["costs"].update(min_half_spread_usd=0.0, sec_fee_usd_per_million=[["2000-01-01", NBBO.sec_fee_rate * 1e6]])
         cfg["data"]["warmup_sessions"] = 20
-        res, _ = C.simulate(self.good, cfg, halt=True)
-        ev = evaluate(self.bars, allow_short=True, costs=NBBO, from_day=20, warmup=20)
+        res, _ = C.simulate(self.good, cfg, halt=True, borrow_rate=BORROW_ANNUAL)
+        ev = evaluate(self.bars, allow_short=True, costs=replace(NBBO, dated_fees=False, taf_per_share=cfg["costs"]["taf_per_share"]), from_day=20, warmup=20)
         self.assertEqual(len(res.trades), ev["summary"]["trades"])
         self.assertAlmostEqual(np.mean([t.r_multiple for t in res.trades]), ev["summary"]["avg_r"], places=9)
 

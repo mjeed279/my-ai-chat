@@ -50,13 +50,14 @@ class Regime(unittest.TestCase):
             write_regime_days(os.path.join(tmp, "SYN.csv"))
             rows = regime.prepare(tmp, ["SYN"], 15)
             r = regime.walk_forward(rows, 15, n_trials=20)
+        from trading.ml import RENT_BPS
         sel, mom, rev = r["select_any"], r["momentum"], r["reversal"]
         self.assertGreater(sel["net_bps_mean"], 0)
         self.assertGreater(sel["net_bps_mean"], mom["net_bps_mean"])
         self.assertGreater(sel["net_bps_mean"], rev["net_bps_mean"])
         by = r["family_by_regime_net_bps"]
         self.assertGreater(by["momentum"]["wild-trend"], 0)
-        self.assertGreater(by["reversal"]["calm-range"], 0)
+        self.assertGreater(by["reversal"]["calm-range"], -RENT_BPS / 2)      # the planted reversal pays the spread; the borrowed shares of its short half came later
         follow, revert = {"momentum", "orb", "vwap_trend"}, {"reversal", "vwap_revert"}
         picks = {(p["regime"], p["family"]) for p in r["picks_last_12"]}
         self.assertTrue(any(reg == "wild-trend" for reg, _ in picks))

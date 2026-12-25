@@ -13,6 +13,7 @@ except ImportError:
     HAVE = False
 
 from trading.data import synthetic
+from tests.trading.test_batch1b import liquid
 
 T0 = datetime(2026, 1, 5, 10)
 
@@ -27,7 +28,7 @@ class Leverage(unittest.TestCase):
     def test_matches_the_engine_trade_by_trade(self):
         _, cfg, _ = B.config("phase1")
         good = {}
-        for b in synthetic(120, symbol="QQQ", seed=5, start=date(2019, 1, 7), daily_vol=.02):
+        for b in liquid(synthetic(120, symbol="QQQ", seed=5, start=date(2019, 1, 7), daily_vol=.02)):
             good.setdefault(b.ts.date(), []).append(b)
         rows, _, eq = O.base_run(good, cfg)
         ps = [p for d in V.from_book(S.Book(rows, good, sorted(eq), cfg)) for p in d]

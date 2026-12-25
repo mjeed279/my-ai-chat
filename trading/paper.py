@@ -1240,7 +1240,7 @@ class Runner:
         except RuntimeError as e:
             if is_duplicate(e):              # another process restored it with the same id: looked at in seconds
                 return False
-            nb = None if self._flattening else self.safe_book()      # "insufficient quantity" may mean that a stop of the other process holds the shares
+            nb = None if self._flattening or isinstance(e, BrokerError) else self.safe_book()      # refused, not unanswered: "insufficient quantity" may mean that a stop of the other process holds the shares
             if nb is not None and (self.covered(nb) or abs(nb.qty - b.qty) > EPS):
                 self.log("protected_by_the_other", qty=nb.qty, error=str(e)[:100])
                 return False                 # looked at again within a second

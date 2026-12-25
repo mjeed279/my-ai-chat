@@ -42,13 +42,13 @@ class Filter(unittest.TestCase):
 class Closer(unittest.TestCase):
     """The independent closer: the moment at which it acts, and what counts as watching."""
 
-    def reason(self, late, bare=None, alone=None, qty=5, leaving=False, fine=None, new=False):
+    def reason(self, late, bare=None, alone=None, qty=5, leaving=False, fine=None, new=False, side=1):
         close, now = T + timedelta(hours=5), T
         r = SimpleNamespace(now=lambda: now, covered=lambda b: bare is None, log=lambda *a, **k: None)
         c = closer.Closer(r, lambda: alone is None)
         c.bare_since, c.alone_since = None if new else bare and now - bare, alone and now - alone
         c.fine_at = fine and now - fine
-        why = c.reason(SimpleNamespace(qty=qty, pending_exit=leaving), now + late if late else close)
+        why = c.reason(SimpleNamespace(qty=qty, pending_exit=leaving, entry_side=side), now + late if late else close)
         self.since = c.bare_since and now - c.bare_since
         return why
 
@@ -323,8 +323,26 @@ class Protect(unittest.TestCase):
         for bad in ({"status": "rejected"}, {"qty": "4"}, {"filled_qty": "1"}, {"status": RuntimeError("503")}):
             for closing in (False, True):                                       # an exit that is under way already is not begun again
                 r = self.runner(bad, _flattening=closing)
+                r.safe_book = lambda: self.book(5)                              # read again: still bare
                 self.assertIs(r.ensure_protection(self.book(5)), False, bad)
                 self.assertEqual((r.exposed, r.failed, r.blocks, self.closed), (True, True, {"protection_failed": True}, [] if closing else ["protection_failed"]))
+
+        for there, gone in ((self.book(5, {}), False), (self.book(0), False), (self.book(3), False), (self.book(5), True), (None, True)):
+            r = self.runner({"status": RuntimeError("403: insufficient qty available")})      # the other process was faster, or the shares are gone
+            r.safe_book = lambda there=there: there
+            self.assertIs(r.ensure_protection(self.book(5)), False)
+            self.assertEqual((r.failed, bool(r.blocks), self.closed), (gone, gone, ["protection_failed"] if gone else []))
+        r, looks = self.runner({"status": paper.BrokerError("no answer")}), []
+        r.safe_book = lambda: looks.append(1)
+        r.ensure_protection(self.book(5))
+        self.assertEqual((looks, self.closed), ([], ["protection_failed"]))     # it may have arrived: closing cancels it first
+
+    def test_after_ours_is_cancelled_only_an_unchanged_book_gets_a_new_one(self):
+        for nb, sends in ((self.book(5), True), (self.book(4), True), (self.book(5, n_stops=1), False), (self.book(5, {}), False), (self.book(-5), False), (self.book(5, pending_exit=True), False), (None, False)):
+            r = self.runner(wrong_price=lambda b, s: None, cancel_and_settle=lambda o: True)
+            r.safe_book = lambda nb=nb: nb
+            r.ensure_protection(self.book(5, {"qty": "7"}))
+            self.assertEqual([x[0] for x in self.sent], [nb.qty] if sends else [])
 
     def test_when_it_must_not_be_placed(self):
         for why, red in (("unknown", False), ("bare_too_long", True)):

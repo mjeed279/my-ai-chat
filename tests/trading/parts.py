@@ -1,4 +1,4 @@
-"""All tests, in parts that CI runs beside each other: ``python -m tests.trading.parts rest|0|1|2``. The slow modules are
+"""All tests, in parts that CI runs beside each other: ``python -m tests.trading.parts rest|0|..|9``. The slow modules are
 named; ``rest`` is everything that discovery finds but them, so a new test can be slow but never forgotten.
 No part is green with a skipped test that is not on the list in ci.py."""
 import sys
@@ -6,7 +6,8 @@ import unittest
 
 from tests.trading.ci import SKIPS, flaws
 
-SLOW = (("test_closer", "test_part_together"), ("test_dead_runner", "test_reviewer_e5"), ("test_stop_exit", "test_storm"))
+SLOW = (("test_closer", "test_part_together", "test_e5_rev_05_it_never_enters_never_adds_and_never_sells_what_is_not_ours_long", "test_e5_rev_05_short"), ("test_dead_runner",), ("test_stop_exit",), ("test_storm",),
+        *((f"test_e5_rev_05_{side}_beside_somebody_else_{i}",) for side in ("long", "short") for i in (1, 2, 3)))
 
 
 def cases(suite):

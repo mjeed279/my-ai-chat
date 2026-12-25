@@ -303,7 +303,10 @@ class StopProbe(Race):
                 self.alone(flat=True)
                 out["rounds"][-1]["complete"] = "refused" not in out["rounds"][-1]
                 self.sleep(2)
-        except BaseException as e:                            # whatever it was, a cancelled job included: the shares are sold and the evidence is written
+        except (KeyboardInterrupt, SystemExit):              # the job is being ended: sell first
+            self.close()
+            raise
+        except Exception as e:                                # whatever it was: the shares are sold and the evidence is written
             out["halted"] = f"{type(e).__name__}: {e}"[:300]
         try:                                                  # the evidence is written whatever happens
             self.close()

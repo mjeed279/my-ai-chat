@@ -42,9 +42,9 @@ class Filter(unittest.TestCase):
 class Closer(unittest.TestCase):
     """The independent closer: the moment at which it acts, and what counts as watching."""
 
-    def reason(self, late, bare=None, alone=None, qty=5, leaving=False, fine=None, new=False, side=1):
+    def reason(self, late, bare=None, alone=None, qty=5, leaving=False, fine=None, new=False, side=1, gone=None):
         close, now = T + timedelta(hours=5), T
-        r = SimpleNamespace(now=lambda: now, covered=lambda b: bare is None, log=lambda *a, **k: None)
+        r = SimpleNamespace(now=lambda: now, covered=lambda b: bare is None, log=lambda *a, **k: None, cancelled_elsewhere=lambda b: gone and now - gone)
         c = closer.Closer(r, lambda: alone is None)
         c.bare_since, c.alone_since = None if new else bare and now - bare, alone and now - alone
         c.fine_at = fine and now - fine
@@ -68,6 +68,10 @@ class Closer(unittest.TestCase):
         for fine, since in ((None, 0), (1, 0), (2, 0), (3, 1), (4, 2), (60, 2)):
             why = self.reason(None, bare=us, new=True, fine=fine and timedelta(seconds=fine))
             self.assertEqual((why, self.since), ("bare" if since == 2 else None, timedelta(seconds=since)), fine)
+        # A stop that somebody cancelled: the broker's own time counts, whenever we first saw it.
+        for gone, since in ((0, 0), (1.5, 1.5), (30, 2)):
+            self.reason(None, bare=us, new=True, fine=us, gone=timedelta(seconds=gone))
+            self.assertEqual(self.since, timedelta(seconds=since))
         self.assertEqual((self.reason(None, alone=closer.ALONE), self.reason(None, alone=closer.ALONE - us)), ("alone", None))
         self.assertIsNone(self.reason(closer.LEAD, qty=0))
 
@@ -445,7 +449,7 @@ class Protect(unittest.TestCase):
             r.settled = {o["id"]: {**o, **(settled or {})} for o in rows}
             self.log.append(("settled", [o["id"] for o in rows]))
             return (settled or {}).get("ok", True)
-        r.__dict__.update({"exit_mode": "cancel", "until": None, "close_utc": None, "exit_due": "x", "sleep": lambda s: clock.__setitem__(0, clock[0] + s), "safe_book": lambda: nxt(books), "broker_qty": position,
+        r.__dict__.update({"exit_mode": "cancel", "until": None, "close_utc": None, "exit_due": "x", "exposed_at": None, "sleep": lambda s: clock.__setitem__(0, clock[0] + s), "safe_book": lambda: nxt(books), "broker_qty": position,
                            "cancel_and_settle": settle, "ensure_protection": lambda b: self.log.append("protect"), "_wait": lambda i, **kw: {"id": i, "status": "filled"}, **k})
         r.broker.submit_market = market
         r.now = lambda: T.replace(tzinfo=timezone.utc) + timedelta(seconds=clock[0])
@@ -486,7 +490,9 @@ class Protect(unittest.TestCase):
         r, ok, sold, took = self.exit_([None], [5])
         self.assertEqual((ok, took, r.failed, self.log), (False, 10, True, ["flatten_failed"]))                   # five looks, two seconds apart
         r, ok, sold, took = self.exit_([self.book(5)], [5], None, [RuntimeError("503")] * 9)
-        self.assertEqual((ok, len(sold), took, r.exposed), (False, 5, 10, True))
+        self.assertEqual((ok, len(sold), took, r.exposed), (False, 5, 2, True))                                  # the stop is gone: 0.4 s apart
+        r, ok, sold, took = self.exit_([self.book(5)], [5], None, [RuntimeError("503")] * 9, exposed_at=T.replace(tzinfo=timezone.utc) - timedelta(seconds=15))
+        self.assertEqual((ok, len(sold), took), (False, 5, 10))                                                    # for so long already: slower again
         r, ok, sold, took = self.exit_([self.book(5), self.book(0)], [5, 0], None, [RuntimeError("client_order_id must be unique")])
         self.assertEqual((ok, took, self.log[0]), (True, 0, "flatten_dedup"))
         late = T.replace(tzinfo=timezone.utc)

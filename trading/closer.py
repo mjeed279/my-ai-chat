@@ -39,7 +39,7 @@ from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 from . import public, pulse
-from .paper import EPS, FINAL, STOPPING, AlpacaPaper, Runner, _http, at_work, iex_quote
+from .paper import EPS, FINAL, SETTLE_S, STOPPING, AlpacaPaper, Runner, _http, at_work, iex_quote, is_duplicate
 
 GRACE = timedelta(seconds=2)        # a living runner is mostly faster; when it is not, the broker takes only one of the two
 WAITS = timedelta(seconds=45)       # an exit of ours that works already is left alone for so long
@@ -132,7 +132,8 @@ class Closer:
             self.bare_since, self.fine_at = None, now
         elif self.bare_since is None:                # looks that failed since the last good one count as well, up to ``GRACE``
             since = now if self.fine_at is None else min(now, self.fine_at + LOOK_S * timedelta(seconds=1))
-            self.bare_since = max(since, now - GRACE)
+            gone = self.r.cancelled_elsewhere(b)      # an exit was begun: the broker says since when the stop is gone
+            self.bare_since = max(min(since, gone or now), now - GRACE)
         absent = False
         try:
             absent = not self.alive_fn()
@@ -211,6 +212,20 @@ class Closer:
         qty = r.broker_qty()[0]
         if not r.owns(b, qty) or b.pending_exit:
             return                                   # a fill in flight, others' shares, or an exit at work: looked at again at once
+        gone = r.cancelled_elsewhere(b)
+        if gone and r.now() - gone >= timedelta(seconds=SETTLE_S) and not b.stops() and b.key:
+            # Whoever cancelled the stop did not send the exit. Its own id, so the broker takes one of the two; only the
+            # position was asked for in between. (The long way round took four requests more: stress seed 266.)
+            cid = f"{r.prefix}-x-{b.key}-{b.n_exits}"
+            r.log("exit_finished_by_closer", qty=b.qty, order=cid)
+            try:
+                r.broker.submit_market(r.sym, abs(b.qty), -1 if b.qty > 0 else 1, cid)
+                r.confirmed[cid] = r.reads
+                r.log("order_confirmed", order=cid)
+            except RuntimeError as err:
+                if not is_duplicate(err):
+                    raise
+            return
         r.ensure_protection(b)                       # places the stop, or finishes the exit when a stop had been cancelled
 
     def pace(self) -> float:
@@ -372,7 +387,7 @@ def main(argv=None) -> int:
             public.show(line)
             out.write(line + "\n")
             out.flush()
-        beat = pulse.Pulse("paper-closer", every=60.0, sees=False).start()        # "alive" only after the first look
+        beat = pulse.Pulse("paper-closer", every=30.0, sees=False).start()        # "alive" only after the first look
         try:
             r = Runner(cfg, broker, lambda *x: [], log=log, sleep_fn=beat.sleep, quote_fn=lambda s: iex_quote(s, key, secret))
             seen = Aside(30, lambda: runner_at_work(repo, token)).start()

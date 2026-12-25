@@ -117,32 +117,57 @@ class CloseOnly(unittest.TestCase):
         clock.sleep(5)
         return r, b, clock
 
-    def test_e5_rev_05_it_never_enters_never_adds_and_never_sells_what_is_not_ours(self):
-        for path in (hold, short):
-            for shared in (False, True):
-                _, b, clock = self.account(path, shared)
-                c, _, w = beside(b, clock)
-                c.run(max_minutes=5)
-                requests = [n for n, m, p, _ in w.seen][:24]               # it looks every second now: up to the exit and past it
-                self.assertIn("POST", [m for _, m, _, _ in w.seen[:20]])
-                plans = [None] + [lambda i, m, p, at, k=k, f=f, when=when: (FAULTS[f], when) if i == k else None
-                                  for k in requests for f in ("timeout", "503") for when in ("before", "after")]
-                for i, plan in enumerate(plans):
-                    for together in ((False, True) if i % 7 == 0 else (False,)):
-                        r, b, clock = self.account(path, shared)
-                        start, theirs, entries = qty(b), (30 if shared else 0) * (1 if path is hold else -1), len(calls(b, "entry"))
-                        if together:
-                            b.before_market = lambda: r.flatten("strategy_exit")
-                        c, cr, w = beside(b, clock, plan=plan)
-                        c.run(max_minutes=20)
-                        label = (path.__name__, shared, i, together, kinds(cr)[-4:])
-                        self.assertEqual(len(calls(b, "entry")), entries, label)
-                        self.assertEqual(qty(b), theirs, label)
-                        sign = 1 if start > 0 else -1
-                        seen = [q * sign for _, q in w.signs]
-                        self.assertLessEqual(max(seen), abs(start), label)
-                        self.assertGreaterEqual(min(seen), abs(theirs), label)
-                        self.assertEqual(ours_working(b), [], label)
+    """Every single request of a watch of five minutes fails, in four ways, and the closer goes on for twenty: some 6500
+    sessions. Eight tests, so that CI can run them beside each other (parts.py)."""
+
+    def every_request(self, path, shared, part=0, of=1):
+        _, b, clock = self.account(path, shared)
+        c, _, w = beside(b, clock)
+        c.run(max_minutes=5)
+        requests = [n for n, m, p, _ in w.seen]
+        self.assertGreater(len(requests), 200)
+        plans = [None] + [lambda i, m, p, at, k=k, f=f, when=when: (FAULTS[f], when) if i == k else None
+                          for k in requests for f in ("timeout", "503") for when in ("before", "after")]
+        for i, plan in list(enumerate(plans))[part::of]:
+            for together in ((False, True) if i % 7 == 0 else (False,)):
+                r, b, clock = self.account(path, shared)
+                start, theirs, entries = qty(b), (30 if shared else 0) * (1 if path is hold else -1), len(calls(b, "entry"))
+                if together:
+                    b.before_market = lambda: r.flatten("strategy_exit")
+                c, cr, w = beside(b, clock, plan=plan)
+                c.run(max_minutes=20)
+                label = (path.__name__, shared, i, together, kinds(cr)[-4:])
+                self.assertEqual(len(calls(b, "entry")), entries, label)
+                self.assertEqual(qty(b), theirs, label)
+                sign = 1 if start > 0 else -1
+                seen = [q * sign for _, q in w.signs]
+                self.assertLessEqual(max(seen), abs(start), label)
+                self.assertGreaterEqual(min(seen), abs(theirs), label)
+                self.assertEqual(ours_working(b), [], label)
+
+    def test_e5_rev_05_it_never_enters_never_adds_and_never_sells_what_is_not_ours_long(self):
+        self.every_request(hold, False)
+
+    def test_e5_rev_05_long_beside_somebody_else_1(self):
+        self.every_request(hold, True, 0, 3)
+
+    def test_e5_rev_05_long_beside_somebody_else_2(self):
+        self.every_request(hold, True, 1, 3)
+
+    def test_e5_rev_05_long_beside_somebody_else_3(self):
+        self.every_request(hold, True, 2, 3)
+
+    def test_e5_rev_05_short(self):
+        self.every_request(short, False)
+
+    def test_e5_rev_05_short_beside_somebody_else_1(self):
+        self.every_request(short, True, 0, 3)
+
+    def test_e5_rev_05_short_beside_somebody_else_2(self):
+        self.every_request(short, True, 1, 3)
+
+    def test_e5_rev_05_short_beside_somebody_else_3(self):
+        self.every_request(short, True, 2, 3)
 
 
 class NotStarted(unittest.TestCase):

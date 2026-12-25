@@ -162,7 +162,7 @@ RESTORE_S = 20.0                          # a position bare for longer is closed
 DOUBT = 0.03                              # the broker's price of the position this far from a fresh bar: one of them is wrong
 SETTLE_S = 2.0                            # a stop cancelled by the other process so lately may be on its way to being replaced
 PULSE_S = 480.0                           # a heartbeat comes every three minutes; two may be lost
-CLOSER_PULSE_S = 150.0                    # the closer's comes every minute; no entry once two are missing
+CLOSER_PULSE_S = 75.0                     # the closer's comes every 30 s; no entry once two are missing
 LATE_BARS = timedelta(minutes=10)          # so far back the feed is asked again every minute for corrections
 JUMP_WAIT = timedelta(minutes=5)           # after a confirmed jump of the price: exits only
 RISK_SLACK = 1.1                          # what the real fill may risk, as a multiple of what the size was computed for
@@ -171,6 +171,23 @@ PART_WAIT_S = 1.5                         # a part of an order is without a stop
 PART_STEPS, PART_BUDGET_S = 7, 4.7        # what follows that wait takes about so many requests; all of it, from the entry on, must fit into this
 EXIT_WAIT_S = 10.0                        # then the next step; the stop works all the while
 ORDER = (dict, ("id", "status"))
+
+
+def usable(method: str, path: str, status: int, data) -> bool:
+    """Is this an answer to what was asked? A 200 with something else in it is as good as none: it is asked for again
+    at once, and it counts when we judge whether the broker is fit for an entry (seed 11: 40 % of such answers)."""
+    if status in TRANSIENT:
+        return False
+    if method == "DELETE":
+        return status != 200
+    if status not in (200, 201):
+        return True                          # a refusal is an answer
+    if method == "GET" and path.startswith(("/v2/orders?", "/v2/account/activities")):
+        return isinstance(data, list)
+    need = {"/v2/clock": ("is_open",), "/v2/account": ("status",)}.get(path) or (("qty",) if path.startswith("/v2/positions/") else ("id", "status") if path.startswith("/v2/orders") else None)
+    if need is None:
+        return data is not None
+    return isinstance(data, dict) and all(data.get(k) is not None for k in need)
 
 
 def shaped(data, shape, what: str):
@@ -240,7 +257,7 @@ class AlpacaPaper:
         t0, lame = self.mono(), True
         try:
             got = self.http(method, self.base + path, self.h, body)
-            lame = got[0] in TRANSIENT
+            lame = not usable(method, path, *got)
             if got[0] == 429:
                 self.told_off = self.mono()
             return got
@@ -272,8 +289,11 @@ class AlpacaPaper:
                 if last or self.mono() - t0 > RETRY_S:
                     raise
             else:
-                if status not in TRANSIENT or last or self.mono() - t0 > RETRY_S:
+                if usable(method, path, status, data) or last or self.mono() - t0 > RETRY_S:
                     return status, data
+                if status == 200:              # it answers fast, only not what was asked: no reason to wait long
+                    self.sleep(0.05)
+                    continue
             self.sleep(0.25 * 2 ** i)
 
     def _submit(self, body: dict, resend: bool = True) -> dict:
@@ -297,7 +317,11 @@ class AlpacaPaper:
             except BrokerError as e:
                 lost = e
             self.sleep(0.25 * 2 ** i)
-            found = self.by_client_id(cid)
+            try:
+                found = self.by_client_id(cid)
+            except BrokerError as e:           # not known whether it arrived. The same id again is safe: one is accepted
+                lost = e
+                continue
             if found:
                 return found
         raise lost
@@ -363,7 +387,11 @@ class AlpacaPaper:
             lost = e
         for i in range(3):
             self.sleep(0.25 * 2 ** i)
-            found = self.by_client_id(client_id)
+            try:
+                found = self.by_client_id(client_id)
+            except BrokerError as e:
+                lost = e
+                continue
             if found:
                 return found
         raise lost
@@ -771,6 +799,7 @@ class Runner:
                  control_fn=None, earlier_fn=None, raw_fn=None, closer_fn=None, quote_fn=None):
         self.closer_fn = closer_fn             # is the independent closer at work? None: nobody can be asked (tests)
         self.closer_seen: datetime | None = None
+        self.closer_beat: datetime | None = None   # the closer's own time of its last heartbeat that we read
         self.raw_fn = raw_fn                   # like bars_fn, in traded prices: our fills are marked with these
         self.raw: dict[datetime, float] = {}   # bar time -> traded close, for the days before today
         self.quote_fn = quote_fn               # symbol -> (bid, ask, the source's own time); only ``exit_mode: stop`` asks
@@ -1271,6 +1300,22 @@ class Runner:
                 return round(b.entry_price * (0.99 if b.qty > 0 else 1.01), 2)
         return None
 
+    def cancelled_elsewhere(self, b: Book) -> datetime | None:
+        """When somebody else last cancelled a stop of this position: an exit was begun, or a better stop is on its way
+        (``SETTLE_S``). None: nobody did. Only our own cancel of that very order counts as ours: a cancel of its parent that
+        came too late took nothing along."""
+        last = None
+        for o in self.orders_seen or [] if b.key else []:
+            for x in (o, *(o.get("legs") or [])):
+                mine = str(o.get("client_order_id", "")) == f"{self.prefix}-e-{b.key}" or str(x.get("client_order_id", "")).startswith(f"{self.prefix}-s-{b.key}-")
+                if x is not o and o.get("status") != "filled":
+                    continue                     # the sleeping stop of an entry that ended in part: ended with it, not by a seller
+                if mine and x.get("type") == "stop" and x.get("status") in ("canceled", "pending_cancel") and x["id"] not in self.cancelled:
+                    at = x.get("canceled_at") or x.get("updated_at")
+                    at = datetime.fromisoformat(at.replace("Z", "+00:00")) if at else self.now() - timedelta(seconds=SETTLE_S)
+                    last = at if last is None else max(last, at)
+        return last
+
     def not_ours_to_protect(self, b: Book, covered: bool = False) -> str | None:
         """Why a bare position must be closed instead of getting a stop, or None. Nobody can look and place
         in one step, so a stop is placed only while no other process of ours can be selling:
@@ -1281,18 +1326,10 @@ class Runner:
         now = self._local(self.now())
         if not time(9, 30) <= now.time() < close_time(now.date()):
             return None                              # nobody sells while the market is shut
-        why = None
-        if b.key and self.orders_seen:
-            for o in self.orders_seen:
-                for x in (o, *(o.get("legs") or [])):
-                    mine = str(o.get("client_order_id", "")) == f"{self.prefix}-e-{b.key}" or str(x.get("client_order_id", "")).startswith(f"{self.prefix}-s-{b.key}-")
-                    if x is not o and o.get("status") != "filled":
-                        continue                     # the sleeping stop of an entry that ended in part: ended with it, not by a seller
-                    if mine and x.get("type") == "stop" and x.get("status") in ("canceled", "pending_cancel") and x["id"] not in self.cancelled:
-                        at = x.get("canceled_at") or (x.get("updated_at") if x.get("status") == "pending_cancel" else None)
-                        if at and -5 < (self.now() - datetime.fromisoformat(at.replace("Z", "+00:00"))).total_seconds() < SETTLE_S:
-                            return "unknown"         # the other process may be putting a better one in its place this moment
-                        why = "stop_cancelled_elsewhere"
+        gone = self.cancelled_elsewhere(b)
+        if gone is not None and -5 < (self.now() - gone).total_seconds() < SETTLE_S:
+            return "unknown"                         # the other process may be putting a better one in its place this moment
+        why = "stop_cancelled_elsewhere" if gone else None
         if why is None:
             if covered:
                 self.safe_at = self.now()
@@ -1390,6 +1427,11 @@ class Runner:
         finally:
             self.until = None
 
+    def breath(self) -> None:
+        """Between two tries of an exit that got no answer. With the stop gone every second counts, for a while."""
+        fast = self.exposed and (self.exposed_at is None or (self.now() - self.exposed_at).total_seconds() < EXPOSED_FAST_S)
+        self.sleep(0.4 if fast else 2.0)
+
     def _flatten(self, why: str) -> bool:
         t0, before, cur, mismatch, moved, refused, near_looks, attempt = self.now(), None, {}, 0, 0, 0, 0, -1
         while attempt + 1 < {"replace": 8, "stop": 10}.get(self.exit_mode, 5) + near_looks:
@@ -1398,13 +1440,13 @@ class Runner:
                 break
             b = self.safe_book()
             if b is None:
-                self.sleep(2)
+                self.breath()
                 continue
             try:
                 qty, p = self.broker_qty()
             except RuntimeError as e:
                 self.log("flatten_retry", reason=why, error=str(e)[:160])
-                self.sleep(2)
+                self.breath()
                 continue
             if not self.owns(b, qty):
                 mismatch += 1
@@ -1537,7 +1579,7 @@ class Runner:
                 else:
                     cur = {"status": "error", "error": str(e)[:160]}
                     self.log("flatten_retry", reason=why, order=cid, error=cur["error"])
-                    self.sleep(2)
+                    self.breath()
         # could not close: cancel our working exits, then put the protection back. An exit that shares
         # its bracket with a working stop stays: cancelling it would take the stop away too.
         b = self.safe_book()
@@ -1721,6 +1763,10 @@ class Runner:
         if not qty:
             self.log("reject", reason=why if why != "ok" else "notional_cap", signal=sig.reason)
             return
+        slow = self.broker.slow() if hasattr(self.broker, "slow") else None       # once more: the looks since then count too
+        if slow or not self.closer_ready():
+            self.log("reject", reason="broker_slow" if slow else "closer_not_proven", signal=sig.reason, **({"note": slow} if slow else {}))
+            return
         t0 = self.now()
         self.stop_hint, self.safe_at = sig.stop, t0
         cid = f"{self.prefix}-e-{bar.ts:%Y%m%d%H%M}{'L' if sig.side > 0 else 'S'}"
@@ -1838,9 +1884,20 @@ class Runner:
             here, error = None, f"{type(e).__name__}: {e}"[:160]
         if here:
             self.closer_seen = self.now()
+            self.closer_beat = here if isinstance(here, datetime) else self.closer_seen
             self.unblock("closer_absent")
         elif here is False or self.closer_seen is None or self.now() - self.closer_seen > timedelta(minutes=3):
             self.block("closer_absent", error=error)
+
+    def closer_ready(self) -> bool:
+        """Right before an entry, not a minute earlier: the closer itself said within ``CLOSER_PULSE_S`` that its loop turns
+        and that it sees the broker. If what we have is older, it is asked for once more; no answer is a no here."""
+        if self.closer_fn is None:
+            return True
+        fresh = lambda: self.closer_beat is not None and -5 <= (self.now() - self.closer_beat).total_seconds() < CLOSER_PULSE_S  # noqa: E731
+        if not fresh():
+            self.look_for_the_closer()
+        return fresh() and "closer_absent" not in self.blocks
 
     def minute(self) -> Book | None:
         """Every minute, bars or not: book, protection, risk, a deferred exit."""
@@ -2098,12 +2155,12 @@ class Runner:
         return self.events
 
 
-def at_work(repo: str, token: str, workflow: str, sure: bool, http=_http, now=None) -> bool:
+def at_work(repo: str, token: str, workflow: str, sure: bool, http=_http, now=None) -> datetime | bool:
     """Is a run of that workflow at work? "in progress" says only that GitHub has not ended the job: a hung one
     looks the same. So its heartbeat (``pulse.py``) is asked for too. A run whose loop is reported stuck, or
     whose heartbeat is older than ``CLOSER_PULSE_S`` (three times ``PULSE_S`` without ``sure``), does not work, nor does one that says "blind". One without any heartbeat: with ``sure`` (may we
-    rely on it?) it does not count, because the first word comes only after the first look; without (is it proved to be absent?) it counts.
-    Raises when GitHub does not say."""
+    rely on it?) it does not count, however new it is; without (is it proved to be absent?) it counts.
+    The answer is the time of that heartbeat, or True when there is none to go by. Raises when GitHub does not say."""
     h, now = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json"}, now or datetime.now(timezone.utc)
     status, data = http("GET", f"https://api.github.com/repos/{repo}/actions/workflows/{workflow}/runs?status=in_progress&per_page=20", h, None)
     if status != 200 or not isinstance(data, dict) or not isinstance(data.get("workflow_runs"), list):
@@ -2120,7 +2177,7 @@ def at_work(repo: str, token: str, workflow: str, sure: bool, http=_http, now=No
         beats = sorted(((min(datetime.fromisoformat(t.replace("Z", "+00:00")) for t in (own, got or own)), w) for w, own, got in words), key=lambda x: x[0])
         if beats:                          # an old one may mean only that the heartbeat could not be written: no proof of absence for longer
             if beats[-1][1] == "alive" and (now - beats[-1][0]).total_seconds() < (CLOSER_PULSE_S if sure else 3 * PULSE_S):
-                return True
+                return beats[-1][0]
         elif not sure:
             return True
     return False

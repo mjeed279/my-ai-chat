@@ -248,8 +248,8 @@ class Protection(unittest.TestCase):
         def http(m, u, h, b=None):
             at_ = lambda m_: (now - timedelta(minutes=m_)).strftime("%Y-%m-%dT%H:%M:%SZ")
             return 200, [{"context": "pulse/paper-trading/1", "description": f"alive {at_(age)}"}] if "/statuses" in u else {"workflow_runs": [{"display_title": "run", "id": 1, "head_sha": "c", "run_started_at": at_(99)}]}
-        for age, entry, closer in ((5, True, True), (10, False, True), (30, False, False)):
-            self.assertEqual([paper.at_work("o/r", "t", "paper-trading.yml", sure, http, now) for sure in (True, False)], [entry, closer])
+        for age, entry, closer in ((1, True, True), (1.2, True, True), (1.3, False, True), (10, False, True), (30, False, False)):     # the closer's comes every 30 s
+            self.assertEqual([bool(paper.at_work("o/r", "t", "paper-trading.yml", sure, http, now)) for sure in (True, False)], [entry, closer])
 
     def test_28_a_broker_that_loses_answers_gets_no_entry(self):
         b = paper.AlpacaPaper("PK-test", "s", http=lambda *a: (200, []), sleep=lambda s: None)

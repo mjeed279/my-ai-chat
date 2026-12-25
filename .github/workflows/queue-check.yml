@@ -1,0 +1,13 @@
+name: Queue check
+on: { push: { branches: [claude/queue-check] } }
+permissions: {}
+concurrency:
+  group: queue-check-${{ 'a' == 'b' && 'control' || 'trading' }}
+  cancel-in-progress: false
+  queue: max
+jobs:
+  wait:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - run: sleep 45

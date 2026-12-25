@@ -250,7 +250,9 @@ class Costs(unittest.TestCase):
                                     (date(2026, 4, 3), 0, .000195, 9.79), (date(2026, 4, 4), 20.6, .000195, 9.79)):
             self.assertAlmostEqual(c.on(day).fees(-1, 10, 100), sec / 1e6 * 1000 + taf * 10)
             self.assertAlmostEqual(c.on(day).fees(-1, 10 ** 6, 1) - sec, most)
-        self.assertIs(NBBO.on(date(2026, 1, 5)), NBBO)
+        fixed = CostModel(dated_fees=False)                         # dated is the default since 2026-12-25; a model can still refuse it
+        self.assertIs(fixed.on(date(2026, 1, 5)), fixed)
+        self.assertEqual(NBBO.on(date(2026, 1, 5)).sec_fee_rate, 0)
         fees = [Backtester(Script({0: Signal("T", 1, stop=90)}), LOOSE, CostModel(dated_fees=x)).run(bars([(100,) * 4] * 3)).trades[0].fees for x in (False, True)]
         self.assertLess(fees[1], fees[0])                           # January 2026: no SEC fee
 

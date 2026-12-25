@@ -455,7 +455,8 @@ class Statistics(unittest.TestCase):
         from tests.trading.test_batch1b import group
         bars = synthetic(60, symbol="QQQ", seed=5, start=date(2019, 1, 7), daily_vol=.02)
         _, cfg, _ = B.config("phase1")
-        silent = [SimpleNamespace(**{**b.__dict__, "volume": float("nan")}) for b in bars]
+        # One known volume a day: without any the strategy enters nothing (note 124).
+        silent = [SimpleNamespace(**{**b.__dict__, "volume": b.volume if b.ts.time() == time(9, 30) else float("nan")}) for b in bars]
         rows, *_ = O.base_run(group(silent), cfg)
         self.assertTrue(rows)
         self.assertTrue(all(np.isnan(r.x[0]) for r in rows))

@@ -5,7 +5,7 @@ PSR and DSR assume independent days unless corrected. ``variance_inflation`` wid
 error for serial correlation and never narrows it. It takes the largest of several estimates of the
 long-run variance: Newey-West with the short standard lag, with the lag the data ask for, and the
 variance that a stationary bootstrap with blocks of 5, 10, 20 and 40 days would give (in closed form, nothing
-is drawn). Taking the largest costs power when there is no dependence, and it is still an estimate:
+is drawn; 40 needs 2,000 days). Taking the largest costs power when there is no dependence, and it is still an estimate:
 dependence much longer than 40 days leaves a trace that no sample of a few hundred days can show.
 For a verdict ``confirm.bootstrap`` remains the test.
 
@@ -59,7 +59,7 @@ def _inflation(rets: tuple) -> float:
     """How much more the mean of these returns varies than that of independent ones: 1 + 2 x a weighted sum
     of autocorrelations. The largest of: Bartlett weights up to lag 4 (n/100)^(2/9); the same up to the
     lag of Newey and West (1994), which grows with the persistence found; the weights of a stationary
-    bootstrap with each block length of ``BLOCKS`` that fits ten times into the sample (Politis and
+    bootstrap with each block length of ``BLOCKS`` that fits fifty times into the sample (a longer one is mostly noise) (Politis and
     Romano 1994, lemma 1). At least 1, so that a chance negative correlation cannot make a result look surer."""
     n = len(rets)
     if n < 3:
@@ -83,7 +83,7 @@ def _inflation(rets: tuple) -> float:
     ask = 1.1447 * ((slope / level) ** 2) ** (1 / 3) * n ** (1 / 3) if level > 0 else 0.0
     out = [1.0, bartlett(short), bartlett(max(1, min(n // 4, int(ask))))]
     for block in BLOCKS:
-        if n >= 10 * block:
+        if n >= 50 * block:
             q = 1 - 1 / block                   # weights below 1 in 1,000 are left out
             last = min(n - 1, int(math.log(1e-3) / math.log(q)))
             out.append(1 + 2 * sum(((1 - k / n) * q ** k + k / n * q ** (n - k)) * rho(k) for k in range(1, last + 1)))

@@ -33,7 +33,7 @@ class ResearchFactory(unittest.TestCase):
         # Two folds, with one training candidate and one OOS instance per fold.
         self.assertEqual(len(report["folds"]), 2)
         self.assertEqual(len(made), 8)            # and again for each of the two harsher runs
-        self.assertEqual(len({id(strategy) for strategy in made}), 4)
+        self.assertEqual(len({id(strategy) for strategy in made}), 8)
 
     def test_reused_instance_is_rejected_before_stale_state_can_fill(self):
         shared = OpeningRangeBreakout(minutes=5, r_target=1.0)

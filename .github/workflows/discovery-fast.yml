@@ -13,6 +13,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       jobs: ${{ steps.plan.outputs.jobs }}
+      after: ${{ steps.plan.outputs.after }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -23,6 +24,7 @@ jobs:
           import json
           j = json.load(open("discovery/fast.json"))
           print("jobs=" + json.dumps([{"cmd": c["cmd"], "part": f"{i}/{c['parts']}", "name": f"{c['name']}-{i}", "half": c.get("half", ""), "auctions": c.get("auctions", "")} for c in j["run"] for i in range(c["parts"])]))
+          print("after=" + j.get("after", ""))
           X
   search:
     needs: plan
@@ -70,3 +72,40 @@ jobs:
           name: search-${{ matrix.job.name }}
           path: out
           retention-days: 90
+  after:
+    needs: [plan, search]
+    if: needs.plan.outputs.after != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      CMD: ${{ needs.plan.outputs.after }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache/restore@v4
+        with:
+          path: data/panel.npz
+          key: panel-d1
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: out
+          key: auctions-a1
+          fail-on-cache-miss: true
+      - run: mv out/auctions.npz data/ && rm -r out
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: search-*
+          path: preds
+      - run: |
+          pip install -q --require-hashes --only-binary :all: -r trading/requirements-ml.lock.txt
+          mkdir -p out && python -m $CMD --panel data/panel.npz --preds preds --out out
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: after
+          path: out

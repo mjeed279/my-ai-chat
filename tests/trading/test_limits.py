@@ -656,16 +656,95 @@ class Decisions(unittest.TestCase):
             self.assertEqual(self.warmed(lambda x, m, d=d: (x, m) == (d, 59)), [*differ, *self.LOST], d)    # another check's minute
         self.assertEqual(self.warmed(lambda d, m: (d, m) == (before, 389)), self.LOST)              # the close before
         self.assertEqual(self.warmed(lambda d, m: (d, m) == (used[7], 389)), differ)                # an older close is never asked for
-        self.assertEqual(self.warmed(lambda d, m: (d, m) == (before, 28)), differ)                  # nor is a minute between two checks
+        self.assertEqual(self.warmed(lambda d, m: (d, m) == (before, 27)), differ)                  # nor is a minute between two checks
+        self.assertEqual(self.warmed(lambda d, m: (d, m) == (before, 28), spike=None), differ)      # the bar after the bell confirms it
+        self.assertEqual(self.warmed(lambda d, m: (d, m) == (before, 28)), self.LOST)               # here none does
         self.assertEqual(self.warmed(lambda d, m: d < used[0]), differ)                             # nor what is older than the measure
         self.assertEqual(self.warmed(lambda d, m: d <= used[0]), self.LOST)
 
-    def test_a_warm_up_minute_without_a_trade_is_no_gap(self):
-        """The bot read the same history in the morning, so it measured that session at the next bar too."""
+    def test_a_proof_of_no_trade_puts_no_other_minute_in_the_bells_place(self):
+        """ChatGPT, 2026-12-26: it does not say which bar the bot took instead. Between two checks it closes the gap."""
         d = date(2026, 12, 21)
         gone = lambda x, m: (x, m) == (d, 29)  # noqa: E731
-        self.assertEqual(self.warmed(gone, silent=(datetime(2026, 12, 21, 9, 59),)), ["1 decisions differ from the replay"])
-        self.assertEqual(self.warmed(gone, silent=(datetime(2026, 12, 21, 9, 58),)), self.LOST)
+        self.assertEqual(self.warmed(gone, silent=(datetime(2026, 12, 21, 9, 59),)), self.LOST)
+        before = lambda x, m: (x, m) == (date(2026, 12, 22), 28)  # noqa: E731
+        self.assertEqual(self.warmed(before, silent=(datetime(2026, 12, 22, 9, 58),)), ["1 decisions differ from the replay"])
+        self.assertEqual(self.warmed(before, silent=(datetime(2026, 12, 22, 9, 57),)), self.LOST)
+
+    def filtered(self, prices, gone=(), bar=None, log=(), silent=()):
+        """The replay of 2026-12-23 through the bot's filter, everything at 100 but ``prices`` {(date, minute): close}."""
+        from trading import decisions
+        from trading.data import trading_days
+        day, bars = date(2026, 12, 23), []
+        for d in trading_days(day - timedelta(days=30), day):
+            for m in range(390 if close_time(d) == time(16) else 210):
+                p = prices.get((d, m), 100.0)
+                if (d, m) not in gone:
+                    o, h, lo, c, v = (bar and bar(d, m)) or (p, p, p, p, 10.0)
+                    bars.append(Bar("QQQ", datetime.combine(d, time(9, 30)) + timedelta(minutes=m), o, h, lo, c, v))
+        return decisions.differences(str(day), NoiseBoundaryMomentum(allow_short=True), bars, list(log), datetime.fromisoformat, datetime(2026, 12, 23, 16), BarFilter(), frozenset(silent))[0]
+
+    def test_a_bell_that_the_filter_judged_by_a_gap_is_no_agreement(self):
+        """ChatGPT, 2026-12-26: without 09:58 the filter dropped 09:59 of the day before, 10:00 took its place, and the day agreed."""
+        differ, b, day = ["1 decisions differ from the replay"], date(2026, 12, 22), date(2026, 12, 23)
+        his = {(b, 27): 104.0, (b, 29): 96.0, (b, 30): 104.9, (day, 29): 100.31}
+        self.assertEqual(self.filtered(his), differ)
+        self.assertEqual(self.filtered(his, {(b, 28)}), self.LOST)
+        # The reverse: the filter hands the bell on only because 09:58 is missing, and drops it when that is there.
+        for at in ((b, 29), (day, 29)):
+            wrong = {(at[0], 28): 99.0, (day, 29): 100.15, at: 104.5}
+            self.assertEqual(self.filtered(wrong, {(at[0], 28)}), self.LOST, at)
+            self.assertEqual(self.filtered(wrong), self.LOST, at)                                   # dropped: another bar was measured
+        self.assertEqual(self.filtered({(day, 29): 100.15}, {(b, 30)}), differ)                     # a minute after the bell changes nothing
+        self.assertEqual(self.filtered({(day, 0): 130.0, (day, 29): 100.15}), self.LOST)            # the day's open, dropped
+        from trading.data import trading_days
+        old = trading_days(date(2026, 11, 20), b)[-15:]                                             # an open after a gap in the session before it
+        for gone in ({(old[7], 389)}, {(old[0], m) for m in range(390)}):
+            after = old[8] if len(gone) == 1 else old[1]
+            self.assertEqual(self.filtered({(day, 29): 100.15}, gone), differ)
+            self.assertEqual(self.filtered({(day, 29): 100.15, (after, 1): 101.5}, gone), self.LOST)
+
+    def test_a_gap_at_the_close_before_may_have_cut_another_wick(self):
+        b, day = date(2026, 12, 22), date(2026, 12, 23)
+        def bar(d, m):
+            if d == b and m >= 375:
+                return 100.0, 100.6, 100.0, 100.0, 10.0
+            if d == day and m == 10:
+                return 100.0, 104.0, 100.0, 100.0, 1e6
+            if d == day:
+                p = 100.0 if m < 29 else 101.0 if m < 59 else 100.5 if m == 59 else 103.0
+                return p, p, p, p, 10.0
+        log = [{"kind": "entry_sending", "order": "p-e-202612230959L", "t": "2026-12-23T10:00:03"},
+               {"kind": "exposure", "status": "ok", "start": "2026-12-23T10:00:04", "end": "2026-12-23T15:59:00"}]
+        differ = ["1 decisions differ from the replay"]
+        self.assertEqual(self.filtered({}, (), bar, log), differ)
+        self.assertEqual(self.filtered({}, {(b, 361)}, bar, log, {datetime(2026, 12, 22, 15, 31)}), differ)
+        for m, want in ((358, differ), (359, [*differ, *self.LOST]), (360, self.LOST), (380, self.LOST), (388, self.LOST)):       # 30 ranges, 16:00 back to 15:30
+            self.assertEqual(self.filtered({}, {(b, m)}, bar, log), want, m)
+
+    def test_what_is_certain_holds_for_any_missing_minute(self):
+        """Every bar called certain is handed on as well when the missing minute is there, whatever its close was."""
+        import random
+        from trading import decisions
+        rng, start, both = random.Random(7), datetime(2026, 12, 22, 9, 30), [0, 0]
+        for _ in range(400):
+            rows = []
+            for m in range(12):
+                p = 100 * (1 + rng.choice((0, 0.004, 0.012, -0.03, 0.045, 0.049, -0.049, 0.06, -0.06)))
+                rows.append(Bar("QQQ", start + timedelta(minutes=m), p, p, p, p, 10.0))
+            g = rng.randrange(1, 11)
+            sure = decisions.certain(rows[:g] + rows[g + 1:], BarFilter())[1]
+            both[0] += len(sure)
+            both[1] += 11 - len(sure)
+            for p in (50.0, 90.0, 94.0, 95.5, 97.0, 99.0, 100.0, 101.0, 103.0, 104.5, 106.0, 110.0, 200.0):
+                f = BarFilter()
+                real = {x.ts for b in rows[:g] + [Bar("QQQ", rows[g].ts, p, p, p, p, 10.0)] + rows[g + 1:] for x in f.take(b, b.ts + timedelta(minutes=1))}
+                self.assertLessEqual(sure, real)
+        self.assertGreater(min(both), 400)
+        flat = [Bar("QQQ", start + timedelta(minutes=m), 100.0, 100.0, 100.0, 100.0, 10.0) for m in range(6)]
+        flat[3] = replace(flat[3], high=110.0)                     # after the gap, a wick that is dropped confirms nothing
+        self.assertEqual(decisions.certain([flat[0], *flat[2:4]], BarFilter())[1], {start})
+        self.assertEqual(decisions.certain([flat[0], *flat[2:]], BarFilter())[1], {start, flat[4].ts, flat[5].ts})
 
     def test_half_days_and_holidays_in_the_warm_up_are_no_gaps(self):
         """2026-12-24 ends at 13:00 and 2026-12-25 has no session."""
@@ -731,8 +810,8 @@ class Decisions(unittest.TestCase):
         self.assertEqual(at(days=9), (False, False))
         self.assertEqual(at(trade_from=date(2027, 1, 1)), (True, True))      # silent by its rule, not for want of data
 
-    def test_a_bar_that_the_bots_filter_drops_is_not_missing(self):
-        """The bot's own filter dropped it too, and the bot decided at the next minute."""
+    def test_a_bell_that_the_bots_filter_drops_is_no_agreement(self):
+        """The next minute took its place here. The log does not say that it did so for the bot."""
         from dataclasses import replace as other
         from trading import decisions
         from trading.live_guard import BarFilter
@@ -741,7 +820,7 @@ class Decisions(unittest.TestCase):
         f = BarFilter()
         got = decisions.differences(d, NoiseBoundaryMomentum(allow_short=True), rows, self.logs[d], datetime.fromisoformat, datetime.fromisoformat(d + "T16:00:00"), f)
         self.assertIn(bell, [t for t, _ in f.dropped])
-        self.assertFalse([w for w in got[0] if "not_replayed" in w])
+        self.assertEqual(got[0], [f"decisions_not_replayed at {d}T16:00:00"])
 
     def test_the_checks_of_a_session_follow_its_hours(self):
         from trading import decisions

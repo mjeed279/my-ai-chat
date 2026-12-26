@@ -1,0 +1,42 @@
+name: IEX coverage of the replay (read-only)
+# How many sessions the replay of decisions could judge on IEX's history (trading/coverage.py). Counts only; it
+# reads market data and sends no order. The sample is fixed in the code. It runs when its own request changes.
+on:
+  push:
+    branches: ['claude/**']
+    paths: ['.github/workflows/iex-coverage.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: iex-coverage
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash
+jobs:
+  measure:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      ALPACA_PAPER_KEY_ID: ${{ secrets.ALPACA_PAPER_KEY_ID }}
+      ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Measure (standard library only)
+        run: python -m trading.coverage --out iex-coverage.json | tee coverage.txt
+      - name: Summary
+        if: always()
+        run: |
+          [ ! -s coverage.txt ] || { echo '```'; cat coverage.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: iex-coverage
+          path: iex-coverage.json
+          retention-days: 90

@@ -253,7 +253,7 @@ def main(argv=None):
     for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("part", "0/6"), ("last", "2021-12-31"), ("out", "out"), ("news", ""), ("pre", ""), ("late", ""), ("heads", ""), ("jobs", ""), ("weight", 0.0), ("alone", 0), ("pit", 0), ("holdout", ""), ("window", 99), ("refit", 12), ("first", 2), ("iterations", 600)):
         ap.add_argument("--" + k, default=d, type=type(d))
     a = ap.parse_args(argv)
-    if a.last >= S.HOLDOUT and a.holdout != "opened once, after the review":
+    if a.last >= S.HOLDOUT and a.holdout != "opened-once-after-the-review":
         raise SystemExit("these years are kept back")
     from catboost import CatBoostRegressor
     i = int(a.part.split("/")[0])

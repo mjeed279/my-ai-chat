@@ -204,7 +204,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     end = a.last
     a.last = a.settle or a.last                                                            # prices up to here, only to sell what is stuck
-    if a.last >= S.HOLDOUT and a.holdout != "opened once, after the review":
+    if a.last >= S.HOLDOUT and a.holdout != "opened-once-after-the-review":
         raise SystemExit("these years are kept back")
     p = G.Panel(a.panel, last=a.last)
     x, pre = dict(np.load(a.auctions)), dict(np.load(a.pre))

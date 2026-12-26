@@ -1,0 +1,14 @@
+{
+ "run": [
+  {
+   "name": "judge",
+   "parts": 5,
+   "cmd": "discovery.learn3 --pre data/pre.npz --late data/late.npz --alone 1 --pit 2 --refit 6 --jobs day:6:1,day:6:2,day:6:3,day:4:1,day:5:1 --last 2026-12-24 --holdout opened-once-after-the-review",
+   "auctions": "auctions-a1",
+   "pre": "pre-p3",
+   "late": "late-l3"
+  }
+ ],
+ "after": "discovery.honest --first 2024-01-02 --last 2026-12-10 --settle 2026-12-24 --holdout opened-once-after-the-review",
+ "after_pre": "pre-p3"
+}

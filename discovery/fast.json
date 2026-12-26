@@ -1,1 +1,1 @@
-{"run": [{"name": "firsthalf", "parts": 1, "cmd": "discovery.firsthalf --first 2017-01-03 --last 2021-12-31", "half": "h2"}]}
+{"run": [], "after": "discovery.honest --first 2022-01-03 --last 2023-12-14 --settle 2023-12-29", "preds": 51938967504}

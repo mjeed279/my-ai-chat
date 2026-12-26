@@ -23,13 +23,16 @@ A check that cannot be asked again is no agreement. Every check of the session i
 - the history lacks the minute that closed at its bell, or the session's first minute, which every check is measured from;
 - the history of the sessions before lacks a minute that the noise area is measured from (``warm``): the strategy would
   take the next bar in its place without a word, and another width of the area is another decision;
+- one of those minutes is there, but the bot's filter does not hand it on, or would perhaps have judged it otherwise with
+  a minute that is missing before it (``certain``): what the bot decided by is then not known;
 - the strategy lacked what it decides by (``ready``): the session's open, the close before it, enough warm-up, and
   for an entry a volume;
-- it held a position, a minute since the open is missing, and the answer hangs on the session's VWAP (``by_area``): one
+- it held a position, a minute since the open is missing (or one of the last minutes of the session before, by which the
+  filter cuts the first wicks: ``unmeasured``), and the answer hangs on the session's VWAP (``by_area``): one
   minute with a large volume can turn it, so no number of missing minutes is small enough. An entry asks only whether
   there was a volume at all, and an exit that the noise area alone demands comes at any VWAP: both are judged as always.
-A minute is no gap when the caller has evidence that nothing traded in it (``silent``). That its bar is missing is none,
-and that day's minute at the bell and its first one are needed even so.
+A minute is no gap when the caller has evidence that nothing traded in it (``silent``). That its bar is missing is none.
+The minutes that a check is measured from are needed even so: the evidence does not say what the bot used in their place.
 One such check is enough: the day has no whole evidence.
 The result is sentences without a price, a side or a time but the close (``public.py``), and the number of the undecided.
 """
@@ -103,7 +106,7 @@ def expected(bell: datetime, close: datetime) -> list[int]:
 def warm(strategy, day: date, checks: list[int], there: set[datetime]) -> set[int]:
     """The checks whose noise area is measured from the minutes it is defined by, in each of the ``lookback`` sessions
     before ``day``: the open, the minute at that check's bell, and of the last session the close. ``there``: the minutes
-    that have a bar, or proof that they need none. The calendar names the sessions, so one without any bar is missed too;
+    whose bar reached the strategy for certain. The calendar names the sessions, so one without any bar is missed too;
     a day with bars that it does not know is one the strategy has measured all the same."""
     seen = {t.date() for t in there if t.date() < day}
     before = sorted(seen | set(trading_days(day - timedelta(days=2 * strategy.lookback + 14), day - timedelta(days=1))))[-strategy.lookback:]
@@ -112,6 +115,52 @@ def warm(strategy, day: date, checks: list[int], there: set[datetime]) -> set[in
     if any(at(d, 0) not in there for d in before) or ends[before[-1]] - timedelta(minutes=1) not in there:
         return set()
     return {k for k in checks if all(at(d, EVERY * k - 1) in there for d in before if at(d, EVERY * k) <= ends[d])}   # a half day has no later check
+
+
+def certain(bars: list[Bar], filt, silent=frozenset()) -> tuple[list[Bar], set[datetime]]:
+    """(what the filter hands on, the minutes that it hands on whatever the missing minutes were).
+
+    The filter judges a bar by the last one it believed. After a gap nobody knows which that was: a bar may be dropped
+    here and not there, or the reverse. Two minutes in a row whose closes confirm each other pass from any last close, and
+    from the second on the filter is the same again. (Not so for a wick that a last close just inside the limit makes
+    extreme.) A session's first minute is needed by itself, so a gap there is not asked for. Without a filter every bar is handed on."""
+    if filt is None:
+        return bars, {b.ts for b in bars}
+    out, sure, loose, before = [], set(), False, None
+    for b in bars:
+        waits = filt.held is not None
+        out += filt.take(b, b.ts + timedelta(minutes=1))
+        if before is not None:
+            d, e = before.ts.date(), b.ts.date()
+            if d == e:
+                missing = [before.ts + timedelta(minutes=i) for i in range(1, int((b.ts - before.ts).total_seconds() // 60))]
+            else:
+                ends = datetime.combine(d, close_time(d))
+                missing = [before.ts + timedelta(minutes=i) for i in range(1, int((ends - before.ts).total_seconds() // 60))]
+                missing += [datetime.combine(x, time(9, 30)) for x in trading_days(d, e) if d < x < e]
+            if any(m not in silent for m in missing):
+                loose = True
+                if waits:                                        # the missing minute was to confirm it
+                    sure.discard(before.ts)
+            if loose and b.ts - before.ts == timedelta(minutes=1) and abs(b.close / before.close - 1) <= filt.confirm and filt.last is not None and filt.last.ts == b.ts:
+                loose = False
+                sure.add(before.ts)
+        if not loose:
+            sure.add(b.ts)
+        before = b
+    return out, sure & {b.ts for b in out}
+
+
+def unmeasured(bars: list[Bar], came: set[datetime], day: date, filt) -> bool:
+    """Is a minute missing among the ranges of the session before by which the filter cuts the wicks of ``day``? The VWAP
+    has them in it. ``bars``: what the filter handed on; ``came``: the minutes that are there, or proven to be without a trade."""
+    if filt is None:
+        return False
+    tail = [b.ts for b in bars if b.ts.date() < day][-filt.ranges.maxlen:]
+    if not tail:
+        return False
+    end = datetime.combine(tail[-1].date(), close_time(tail[-1].date()))
+    return any(tail[0] + timedelta(minutes=i) not in came for i in range(int((end - tail[0]).total_seconds() // 60)))
 
 
 def ready(strategy, bar: Bar, side: int) -> bool:
@@ -158,9 +207,8 @@ def differences(day: str, strategy, bars: list[Bar], events: list[dict], local, 
     bot makes it. ``bars``: its warm-up and that day, regular session. ``close``: the end of that session, New York.
     ``filt``: a fresh ``BarFilter`` of the bot. ``silent``: the minutes (their start, New York) proven to be without a trade."""
     tried, held, left, known = said(events, day, local)
-    came = {b.ts for b in bars}                          # before the filter: what it drops here the bot's own dropped too
-    if filt is not None:
-        bars = [x for b in bars for x in filt.take(b, b.ts + timedelta(minutes=1))]
+    came = {b.ts for b in bars}                          # what the source has; ``sure``: what the strategy got of it
+    bars, sure = certain(bars, filt, silent)
     today = [b for b in bars if b.ts.date().isoformat() == day]
     if not today:
         raise RuntimeError("no bars of that day to replay")
@@ -171,7 +219,8 @@ def differences(day: str, strategy, bars: list[Bar], events: list[dict], local, 
     n, undecided, seen, replayed = 0, 0, 0, set()
     bell = datetime.combine(today[0].ts.date(), time(9, 30))
     checks = expected(bell, close)
-    whole = {k for k in warm(strategy, bell.date(), checks, came | silent) if bell in came and bell + timedelta(minutes=EVERY * k - 1) in came}
+    whole = {k for k in warm(strategy, bell.date(), checks, sure) if bell in sure and bell + timedelta(minutes=EVERY * k - 1) in sure}
+    cuts = unmeasured(bars, came | silent, bell.date(), filt)
     for b in bars:
         t = b.ts + timedelta(minutes=1)
         k = int((t - bell).total_seconds() // 60) // EVERY
@@ -193,7 +242,7 @@ def differences(day: str, strategy, bars: list[Bar], events: list[dict], local, 
                 stopped = not gone and now[1] - t <= ACTS_WITHIN and not any(t <= x <= t + WAIT for x in other)
                 fits = lambda w: 1 in w and flat() if stopped and (mine or 1 in w) else int(gone) in w and not mine  # noqa: E731, B023
                 good = fits(want)
-                gap = any(m not in came and m not in silent for m in (bell + timedelta(minutes=i) for i in range(int((t - bell).total_seconds() // 60))))
+                gap = cuts or any(m not in came and m not in silent for m in (bell + timedelta(minutes=i) for i in range(int((t - bell).total_seconds() // 60))))
                 if side and gap and by_area(strategy, b, side) != {1}:
                     either = {fits({0}), fits({1})}              # what is wrong, or right, at any VWAP is still judged
                     hidden, good = len(either) > 1, True in either

@@ -21,6 +21,7 @@ from tests.trading.test_engine_audit import FREE, NAN, T0, Plan, lim, one, wire,
 from trading import Backtester, CostModel, RiskLimits, backtest, data, metrics
 from trading.costs import BORROW_ANNUAL, DYNAMIC, NBBO, TAF
 from trading.data import DataError, synthetic
+from trading.hours import close_time
 from trading.live_guard import BarFilter
 from trading.models import Bar, Position, Signal, bad_bar
 from trading.research import verdict
@@ -627,6 +628,59 @@ class Decisions(unittest.TestCase):
             self.assertEqual(self.held(103.0, side, gone=(44,), silent=(44,)), differ)              # proven: nothing traded in it
             self.assertEqual(self.held(103.0, side, gone=(44, 45), silent=(44,)), self.LOST)        # of the other one nothing is known
             self.assertEqual(self.held(103.0, side, gone=(59,), silent=(59,)), self.LOST)           # the bell's own minute
+
+    def warmed(self, gone=lambda d, m: False, silent=(), day=date(2026, 12, 23), spike=date(2026, 12, 22), extra=()):
+        """ChatGPT's second session of 2026-12-26: everything at 100, but 104 at 10:00 of ``spike`` and 100.15 at 09:59 of
+        ``day``. The area has no width, so the bot had to enter at 10:00, and its log is empty."""
+        from trading import decisions
+        from trading.data import trading_days
+        bars = []
+        for d in sorted({*trading_days(day - timedelta(days=30), day), *extra}):
+            for m in range(390 if close_time(d) == time(16) else 210):
+                p = 104.0 if (d, m) == (spike, 30) else 100.15 if (d, m) == (day, 29) else 100.0
+                if not gone(d, m):
+                    bars.append(Bar("QQQ", datetime.combine(d, time(9, 30)) + timedelta(minutes=m), p, p, p, p, 10.0))
+        return decisions.differences(str(day), NoiseBoundaryMomentum(allow_short=True), bars, [], datetime.fromisoformat, datetime.combine(day, close_time(day)), BarFilter(), frozenset(silent))[0]
+
+    def test_a_gap_in_the_warm_up_is_no_agreement(self):
+        """ChatGPT, 2026-12-26: without 09:59 of the day before, 10:00 took its place, the area grew and the entry was gone."""
+        differ, before = ["1 decisions differ from the replay"], date(2026, 12, 22)
+        self.assertEqual(self.warmed(), differ)
+        self.assertEqual(self.warmed(lambda d, m: (d, m) == (before, 29)), self.LOST)
+        from trading.data import trading_days
+        used = trading_days(date(2026, 11, 20), before)[-14:]
+        for d in (used[0], used[7], before):                       # each session of the area's measure
+            self.assertEqual(self.warmed(lambda x, m, d=d: (x, m) == (d, 29)), self.LOST, d)
+            self.assertEqual(self.warmed(lambda x, m, d=d: (x, m) == (d, 0)), self.LOST, d)
+            self.assertEqual(self.warmed(lambda x, m, d=d: x == d), self.LOST, d)                   # not one bar of it
+            self.assertEqual(self.warmed(lambda x, m, d=d: (x, m) == (d, 59)), [*differ, *self.LOST], d)    # another check's minute
+        self.assertEqual(self.warmed(lambda d, m: (d, m) == (before, 389)), self.LOST)              # the close before
+        self.assertEqual(self.warmed(lambda d, m: (d, m) == (used[7], 389)), differ)                # an older close is never asked for
+        self.assertEqual(self.warmed(lambda d, m: (d, m) == (before, 28)), differ)                  # nor is a minute between two checks
+        self.assertEqual(self.warmed(lambda d, m: d < used[0]), differ)                             # nor what is older than the measure
+        self.assertEqual(self.warmed(lambda d, m: d <= used[0]), self.LOST)
+
+    def test_a_warm_up_minute_without_a_trade_is_no_gap(self):
+        """The bot read the same history in the morning, so it measured that session at the next bar too."""
+        d = date(2026, 12, 21)
+        gone = lambda x, m: (x, m) == (d, 29)  # noqa: E731
+        self.assertEqual(self.warmed(gone, silent=(datetime(2026, 12, 21, 9, 59),)), ["1 decisions differ from the replay"])
+        self.assertEqual(self.warmed(gone, silent=(datetime(2026, 12, 21, 9, 58),)), self.LOST)
+
+    def test_half_days_and_holidays_in_the_warm_up_are_no_gaps(self):
+        """2026-12-24 ends at 13:00 and 2026-12-25 has no session."""
+        day, half = date(2026, 12, 28), date(2026, 12, 24)
+        lost = [f"decisions_not_replayed at {day}T16:00:00"]
+        ask = lambda gone=lambda d, m: False: self.warmed(gone, day=day, spike=None)  # noqa: E731
+        self.assertEqual(ask(), ["1 decisions differ from the replay"])
+        self.assertEqual(ask(lambda d, m: (d, m) == (half, 209))[-1:], lost)                      # its close, and its check at 13:00
+        self.assertEqual(ask(lambda d, m: d == half), lost)
+        off = {"day": day, "spike": None, "extra": (date(2026, 12, 25),)}          # bars on a day the calendar does not know: measured too
+        self.assertEqual(self.warmed(**off), ["1 decisions differ from the replay"])
+        self.assertEqual(self.warmed(lambda d, m: (d, m) == (date(2026, 12, 25), 29), **off), lost)
+        after = date(2026, 12, 29)                                 # then 12:59 is only the half day's last check
+        got = self.warmed(lambda d, m: (d, m) == (half, 209), day=after, spike=None)
+        self.assertEqual(got, ["1 decisions differ from the replay", f"decisions_not_replayed at {after}T16:00:00"])
 
     def test_a_gap_hides_nothing_that_no_vwap_could_change(self):
         for side in (1, -1):

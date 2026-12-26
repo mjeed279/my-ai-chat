@@ -87,7 +87,7 @@ def main(argv=None):
         z[(z < 0) & (r.random(z.shape) < part * np.nan_to_num(vol) / .045)] = 0
         tell(f"{part:.0%} of the shorts refused, more of the volatile", z)
     os.makedirs(a.out, exist_ok=True)
-    np.savez_compressed(os.path.join(a.out, "stress.npz"), days=p.days[k], net=net[k], weights=first[k].astype(np.float16))
+    np.savez_compressed(os.path.join(a.out, "stress.npz"), days=p.days[k], net=net[k], weights=first[k].astype(np.float32), gains=(first * au.paid["day"])[k].astype(np.float32))
     json.dump({"models": models, "rows": rows}, open(os.path.join(a.out, "stress.json"), "w"), indent=1)
 
 

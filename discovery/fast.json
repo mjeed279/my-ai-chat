@@ -1,1 +1,1 @@
-{"run": [{"name": "learn3v", "parts": 6, "cmd": "discovery.learn3 --pre data/pre.npz --first 5 --last 2023-12-31", "auctions": "auctions-a1", "pre": "pre-p2"}], "after": "discovery.recount --first 2022-01-01 --last 2023-12-31"}
+{"run": [{"name": "learn3q", "parts": 6, "cmd": "discovery.learn3 --pre data/pre.npz --refit 3 --last 2021-12-31", "auctions": "auctions-a1", "pre": "pre-p1"}], "after": "discovery.recount --last 2021-12-31"}

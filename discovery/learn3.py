@@ -161,7 +161,7 @@ def paid(a, w, what, bps):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("part", "0/6"), ("last", "2021-12-31"), ("out", "out"), ("news", ""), ("pre", ""), ("late", ""), ("first", 2), ("iterations", 600)):
+    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("part", "0/6"), ("last", "2021-12-31"), ("out", "out"), ("news", ""), ("pre", ""), ("late", ""), ("refit", 12), ("window", 99), ("first", 2), ("iterations", 600)):
         ap.add_argument("--" + k, default=d, type=type(d))
     a = ap.parse_args(argv)
     if a.last >= S.HOLDOUT:
@@ -178,10 +178,11 @@ def main(argv=None):
     extra = (news_blocks(a.news, p) if a.news else {}) | (morning_blocks(a.pre, p, au, what) if a.pre else {}) | (late_blocks(a.late, p, au) if a.late and what == "night" else {})
     X, names = features(p, au, ti, ni, extra)
     print(f"{X.shape} in {time.time() - t0:.0f} s", flush=True)
-    years, pred = np.array([d[:4] for d in p.days]), np.full(p.ret.shape, np.nan, np.float32)
-    for year in sorted(set(years[260:]))[a.first:]:
+    years, pred = np.array([f"{d[:4]}.{(int(d[5:7]) - 1) // a.refit + 1}" for d in p.days]), np.full(p.ret.shape, np.nan, np.float32)
+    begin = sorted({d[:4] for d in p.days[260:]})[a.first]
+    for year in sorted(y for y in set(years) if y[:4] >= begin):                  # a period of ``refit`` months, learned from all before it
         first = int(np.flatnonzero(years == year)[0])
-        tr, te = np.flatnonzero((ti < first - 4) & fine), np.flatnonzero(years[ti] == year)
+        tr, te = np.flatnonzero((ti < first - 4) & (ti >= first - 252 * a.window) & fine), np.flatnonzero(years[ti] == year)
         c = CatBoostRegressor(iterations=a.iterations, depth=depth, learning_rate=0.03, l2_leaf_reg=50, subsample=0.4, rsm=0.25, bootstrap_type="Bernoulli", random_seed=seed, thread_count=-1, verbose=False)
         c.fit(X[tr].astype(np.float32), y[tr])
         f = c.predict(X[te].astype(np.float32))

@@ -23,7 +23,8 @@ def main(argv=None):
     days, at = list(z["days"]), {d: i for i, d in enumerate(z["days"])}
     raw, close, factor, ao, ac, vo, vc, tape_o = z["raw"], z["c"], z["c"] / z["raw"], x["ao"], x["ac"], x["vo"], x["vc"], z["o"]
     mine, trades, worst = [], 0, []
-    for d, w, told in zip(s["days"], s["weights"], s["net"]):
+    gaps = []
+    for d, w, theirs in zip(s["days"], s["weights"], s["gains"]):
         t, cash = at[d], 0.0
         for j in np.flatnonzero(w):
             shares = round(float(w[j]) * 1e5 / max(float(raw[t, j]), 1.0))
@@ -42,11 +43,15 @@ def main(argv=None):
             fees = notional * 0.21e-4 + abs(shares) * 0.000166
             gain = shares * (sell - buy) - notional * push - fees
             cash += gain
+            gaps.append((abs(shares * (sell - buy) - 1e5 * float(theirs[j])), str(z["names"][j]), str(days[t + 1]), shares, buy, sell, float(w[j]) * 1e5, 1e5 * float(theirs[j]), float(factor[t, j]), f))
             trades += 1
             worst.append((gain, str(z["names"][j]), str(days[t + 1]), shares, round(buy, 2), round(sell, 2)))
         mine.append(cash / 1e5)
     mine, told = np.array(mine), s["net"].astype(float)
     print(json.dumps({"recount": {"days": len(mine), "trades": trades, "mean_bps": round(1e4 * mine.mean(), 3), "told_bps": round(1e4 * told.mean(), 3), "correlation": round(float(np.corrcoef(mine, told)[0, 1]), 5), "largest_gap_bps": round(float(1e4 * np.abs(mine - told).max()), 2)}}))
+    gaps.sort(reverse=True)
+    for x in gaps[:12]:
+        print("gap", x)
     worst.sort()
     print(json.dumps({"worst": worst[:8], "best": worst[-8:]}))
 

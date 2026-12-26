@@ -1,1 +1,1 @@
-{"run": [], "after": "discovery.stress --last 2021-12-31", "preds": 51892017305}
+{"run": [{"name": "learn3l", "parts": 6, "cmd": "discovery.learn3 --pre data/pre.npz --late data/late.npz --last 2021-12-31", "auctions": "auctions-a1", "pre": "pre-p1", "late": "late-l2"}], "after": "discovery.joint --last 2021-12-31 --gammas 20,50 --times 2"}

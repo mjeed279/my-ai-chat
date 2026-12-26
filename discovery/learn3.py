@@ -25,12 +25,16 @@ class Auctions:
         self.ao, self.ac, self.vo, self.vc = (z[k][:n] for k in ("ao", "ac", "vo", "vc"))
         for a, b in ((self.ao, p.o), (self.ac, p.c)):
             a[~(np.abs(a / b - 1) < 0.2)] = np.nan                           # a print 20 % away from the tape is an error of the record
+        self.no_close = np.isfinite(p.c) & ~np.isfinite(self.ac)
         f = lambda x: np.vstack([x[1:], np.full((1, x.shape[1]), np.nan, np.float32)])                  # noqa: E731
         self.day = self.ac / self.ao - 1
         self.night = self.ao / G.lag(self.ac, 1) - 1
         self.move = {"day": np.nan_to_num(f(self.day)), "night": np.nan_to_num(f(f(self.night)))}
         self.can = {"day": np.isfinite(f(self.day)), "night": np.isfinite(f(self.ac))}
-        for m in self.move.values():
+        out = np.where(np.isfinite(self.ac), self.ac, p.c)                    # no closing auction (halted, say): out at the last price of the tape, never forgotten
+        self.paid = {"day": np.nan_to_num(f(out / self.ao - 1)), "night": np.nan_to_num(f(f(np.where(np.isfinite(self.ao), self.ao, p.o) / G.lag(self.ac, 1) - 1)))}
+        self.fills = {"day": np.isfinite(f(self.ao)), "night": np.isfinite(f(self.ac))}                  # known at the auction itself: no print, no trade
+        for m in self.move.values():                                          # what is learned from; what is paid is never cut
             m[np.abs(m) > 1] = 0
         lv = lambda x: np.log(x + 1)                                                                      # noqa: E731
         self.blocks = {"a_day1": self.day, "a_night1": self.night, "a_open_gap": p.o / self.ao - 1, "a_vo": lv(self.vo) - lv(p.adv), "a_vc": lv(self.vc) - lv(p.adv), "a_vc_shock": self.vc / G.lag(G.rmean(self.vc, 21), 1),
@@ -112,9 +116,9 @@ def target(a, q, what):
 
 
 def paid(a, w, what, bps):
-    w = np.where(a.can[what], w, 0)
+    w = np.where(a.fills[what], w, 0)
     g = np.abs(w).sum(1)
-    return (w * a.move[what]).sum(1), 2 * g * bps * 1e-4 + g * S.SEC + np.maximum(-w, 0).sum(1) * S.BORROW * (what == "night")
+    return (w * a.paid[what]).sum(1), 2 * g * bps * 1e-4 + g * S.SEC + np.maximum(-w, 0).sum(1) * S.BORROW * (what == "night")
 
 
 def main(argv=None):

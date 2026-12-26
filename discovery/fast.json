@@ -1,11 +1,1 @@
-{
- "run": [
-  {
-   "name": "learn3",
-   "parts": 6,
-   "cmd": "discovery.learn3 --last 2021-12-31",
-   "auctions": "auctions-a1"
-  }
- ],
- "after": "discovery.book --last 2021-12-31"
-}
+{"run": [], "after": "discovery.book --last 2021-12-31", "preds": 51884616797}

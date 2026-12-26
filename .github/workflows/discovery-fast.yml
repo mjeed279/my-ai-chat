@@ -5,6 +5,7 @@ on:
     paths: ['discovery/fast.json']
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: discovery-fast-${{ github.sha }}
 jobs:
@@ -14,6 +15,7 @@ jobs:
     outputs:
       jobs: ${{ steps.plan.outputs.jobs }}
       after: ${{ steps.plan.outputs.after }}
+      preds: ${{ steps.plan.outputs.preds }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -25,9 +27,11 @@ jobs:
           j = json.load(open("discovery/fast.json"))
           print("jobs=" + json.dumps([{"cmd": c["cmd"], "part": f"{i}/{c['parts']}", "name": f"{c['name']}-{i}", "half": c.get("half", ""), "auctions": c.get("auctions", ""), "news": c.get("news", "")} for c in j["run"] for i in range(c["parts"])]))
           print("after=" + j.get("after", ""))
+          print("preds=" + str(j.get("preds", "")))
           X
   search:
     needs: plan
+    if: needs.plan.outputs.jobs != '[]'
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     strategy:
@@ -84,7 +88,7 @@ jobs:
           retention-days: 90
   after:
     needs: [plan, search]
-    if: needs.plan.outputs.after != ''
+    if: ${{ !cancelled() && needs.plan.outputs.after != '' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -111,6 +115,8 @@ jobs:
         with:
           pattern: search-*
           path: preds
+          run-id: ${{ needs.plan.outputs.preds || github.run_id }}
+          github-token: ${{ github.token }}
       - run: |
           pip install -q --require-hashes --only-binary :all: -r trading/requirements-ml.lock.txt
           mkdir -p out && python -m $CMD --panel data/panel.npz --preds preds --out out

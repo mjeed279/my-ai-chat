@@ -1,1 +1,1 @@
-{"run": [{"cmd": "discovery.news", "save": "news-n1"}], "try": 2}
+{"run": [{"cmd": "discovery.probe", "save": "none"}], "try": 4}

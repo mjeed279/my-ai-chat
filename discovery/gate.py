@@ -14,7 +14,7 @@ import numpy as np
 from discovery import score as S
 from discovery import signals as G
 from discovery.calendar_nyse import SHORT, sessions
-from discovery.honest import Incomplete, coverage, sample
+from discovery.honest import Incomplete, coverage, raw_prices, sample
 
 
 def main(argv=None):
@@ -32,7 +32,8 @@ def main(argv=None):
         if len(f["days"]) < n or not (f["days"][:n] == p.days).all() or not (f["names"] == p.names).all():
             raise Incomplete(f"{k}: other days or names than the panel")
         z[k] = f
-    opened, closed, morning, late = z["auctions"]["ao"][:n], z["auctions"]["ac"][:n], z["pre"]["p912"][:n], z["late"]["price"][:n]
+    r = raw_prices(p, z["auctions"], z["pre"], z["late"])                                 # what the ledger pays, from the same lines
+    opened, closed, morning, late = r["opened"], r["closed"], r["morning"], r["late"]
     if a.measure:
         at, rows = {str(d): i for i, d in enumerate(p.days)}, []
         for d in sessions(a.first, a.last):

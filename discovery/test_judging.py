@@ -12,7 +12,8 @@ import numpy as np
 
 from discovery import gate, learn3
 from discovery.calendar_nyse import sessions
-from discovery.honest import Incomplete
+from discovery.honest import Incomplete, Ledger, raw_prices
+from discovery.signals import Panel
 
 JUDGE = json.load(open(os.path.join(os.path.dirname(__file__), "judge.json")))
 SAYS = re.compile(r"correl|sharpe|\bnet\b|bps|drawdown|\"t\"|importance|profit|gain|return", re.I)
@@ -93,14 +94,65 @@ class Judging(unittest.TestCase):
                 self.assertEqual((code, self.learned), (3, False))
                 self.assertIsNone(SAYS.search(out), out)
 
+    def test_raw_prices_missing_under_whole_auctions(self):
+        """The auctions are all there, but the ledger could not turn them into money: found by the reviewer in v7."""
+        for day in ("2020-12-10", "2021-03-22"):                                                      # a judged day, a day to settle in
+            for bad in (np.nan, 0.0):
+                with self.subTest(day=day, bad=bad):
+                    days = invent(self.d)
+                    path = os.path.join(self.d, "panel.npz")
+                    z = dict(np.load(path))
+                    z["raw"][list(days).index(day)] = bad
+                    np.savez(path, **z)
+                    self.learned = False
+                    code, out = self.path()
+                    self.assertEqual((code, self.learned), (3, False))
+                    self.assertIn(f"{day}: ", out)
+
+    def test_the_gate_and_the_ledger_see_the_same(self):
+        days = invent(self.d)
+        f = {k: dict(np.load(os.path.join(self.d, k + ".npz"))) for k in ("panel", "auctions", "pre", "late")}
+        r = np.random.default_rng(1)
+        for k, n in (("panel", "raw"), ("panel", "c"), ("auctions", "ao"), ("auctions", "ac"), ("pre", "p912")):
+            f[k][n][r.random(f[k][n].shape) < .02] = np.nan
+            f[k][n][r.random(f[k][n].shape) < .01] = 0
+        np.savez(os.path.join(self.d, "panel.npz"), **f["panel"])
+        p = Panel(os.path.join(self.d, "panel.npz"))
+        with np.errstate(all="ignore"):
+            led, seen = Ledger(p, None, f["auctions"], f["pre"]), raw_prices(p, f["auctions"], f["pre"], f["late"])
+        for a, b in ((led.ao, seen["opened"]), (led.ac, seen["closed"]), (led.morning, seen["morning"])):
+            self.assertTrue(np.array_equal(a, b, equal_nan=True))
+            self.assertFalse((a <= 0).any())
+
+    def test_nothing_leaves_the_machine_before_the_verdict(self):
+        """The judging workflow: one machine; gate, learning, ledger in this order, and only the ledger's own files are kept, and only at the end."""
+        steps = open(os.path.join(os.path.dirname(__file__), "..", ".github", "workflows", "discovery-judge.yml")).read()
+        self.assertEqual(steps.count("runs-on:"), 1)
+        self.assertEqual(steps.count("upload-artifact"), 1)
+        self.assertNotIn("cache/save", steps)
+        self.assertNotIn("always()", steps)
+        fast = open(os.path.join(os.path.dirname(__file__), "..", ".github", "workflows", "discovery-fast.yml")).read()
+        self.assertIn('assert "holdout" not in json.dumps(j)', fast)
+        at = [steps.index(x) for x in ("run: python -m $GATE", "python -m $LEARN", "run: python -m $AFTER", "upload-artifact")]
+        self.assertEqual(at, sorted(at))
+        self.assertIn("path: verdict", steps[at[3]:])
+        self.assertIn("--out verdict", steps[at[2]:at[3]])
+        self.assertIn("--out predictions", steps[at[1]:at[2]])
+
     def test_the_plan_that_will_be_run(self):
         """The judging file itself: a gate over the same days, the phrase in every step, the learner's last day is the last one judged."""
         word = "--holdout opened-once-after-the-review"
-        self.assertTrue(all(word in x for x in (JUDGE["gate"], JUDGE["after"], *(c["cmd"] for c in JUDGE["run"]))))
+        self.assertEqual(set(JUDGE), {"gate", "learn", "parts", "after", "pre", "late"})
+        self.assertTrue(all(word in JUDGE[k] for k in ("gate", "learn", "after")))
         span = "--first 2024-01-02 --last 2026-12-10 --settle 2026-12-24"
         self.assertTrue(span in JUDGE["gate"] and span in JUDGE["after"])
-        self.assertTrue(all("--last 2026-12-10" in c["cmd"] and c["pre"] == JUDGE["after_pre"] and c["late"] == JUDGE["gate_late"] for c in JUDGE["run"]))
-        self.assertFalse(any("known" in x for x in (JUDGE["gate"], JUDGE["after"])))
+        self.assertIn("--last 2026-12-10", JUDGE["learn"])
+        self.assertEqual(JUDGE["parts"], len(JUDGE["learn"].split("--jobs ")[1].split(" ")[0].split(",")))
+        self.assertFalse(any("known" in JUDGE[k] for k in ("gate", "after")))
+        there = json.load(open(os.path.join(os.path.dirname(__file__), "rehearse.json")))                 # the rehearsal differs in days, the named hole and the word
+        for k in ("gate", "learn", "after"):
+            x = there[k].replace(" --known 2019-08-12", "").replace(" --silent 1", "").replace("2019-01-03", "2024-01-02").replace("2023-12-14", "2026-12-10").replace("2023-12-29", "2026-12-24")
+            self.assertEqual(x + " " + word, JUDGE[k])
 
     def test_the_phrase_alone_makes_the_learner_silent(self):
         invent(self.d)

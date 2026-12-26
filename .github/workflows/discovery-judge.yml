@@ -1,0 +1,72 @@
+name: Strategy search, judging
+# One machine from the gate to the verdict: predictions never leave it, and nothing is published unless the ledger finished.
+on:
+  push:
+    branches: [claude/alpha-search]
+    paths: ['discovery/judge-now.json']
+permissions:
+  contents: read
+concurrency:
+  group: discovery-judge
+jobs:
+  judge:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: The plan
+        id: plan
+        run: |
+          python3 - >> "$GITHUB_ENV" <<'X'
+          import json
+          n = json.load(open("discovery/judge-now.json"))["plan"]
+          assert n in ("judge", "rehearse")
+          j = json.load(open(f"discovery/{n}.json"))
+          for k, v in (("GATE", "gate"), ("LEARN", "learn"), ("AFTER", "after"), ("PARTS", "parts"), ("PRE", "pre"), ("LATE", "late")):
+              print(f"{k}={j[v]}")
+          X
+      - uses: actions/cache/restore@v4
+        with:
+          path: data/panel.npz
+          key: panel-d1
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: out
+          key: auctions-a1
+          fail-on-cache-miss: true
+      - run: mv out/auctions.npz data/ && rm -r out
+      - uses: actions/cache/restore@v4
+        with:
+          path: out
+          key: ${{ env.PRE }}
+          fail-on-cache-miss: true
+      - run: mv out/pre.npz data/ && rm -r out
+      - uses: actions/cache/restore@v4
+        with:
+          path: out
+          key: ${{ env.LATE }}
+          fail-on-cache-miss: true
+      - run: mv out/late.npz data/ && rm -r out
+      - run: |
+          pip install -q --require-hashes --only-binary :all: -r trading/requirements-ml.lock.txt
+      - run: |
+          sha256sum data/*.npz && lscpu | grep -E 'Model name|^CPU\(s\)'
+      - name: Gate
+        run: python -m $GATE --panel data/panel.npz
+      - name: Learn, in silence
+        run: |
+          for i in $(seq 0 $((PARTS - 1))); do
+            python -m $LEARN --panel data/panel.npz --part "$i/$PARTS" --out predictions
+          done
+      - name: Verdict
+        run: python -m $AFTER --panel data/panel.npz --preds predictions --out verdict
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verdict
+          path: verdict

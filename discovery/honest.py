@@ -156,18 +156,29 @@ def told(x, days, boot=False):
     return r
 
 
+def raw_prices(p, x, pre, late=None):
+    """The prices as the ledger pays them, before any split: the auctions through the day's factor, the morning as it was seen. The gate
+    asks this and nothing else, so what it finds whole is what the ledger will find. A price that is not above zero is no price."""
+    n, f = len(p.days), p.c / p.raw
+    m, k = np.full_like(p.raw, np.nan), min(n, len(pre["days"]))
+    m[:k] = pre["p912"][:k]
+    out = {"opened": x["ao"][:n] / f, "closed": x["ac"][:n] / f, "morning": m}
+    if late is not None:
+        out["late"] = late["price"][:n] * f
+    with np.errstate(all="ignore"):
+        return {a: np.where(np.isfinite(v) & (v > 0), v, np.nan) for a, v in out.items()}
+
+
 class Ledger:
     def __init__(self, p, z, x, pre):
         """Raw prices only. ``z``: the panel's file, ``x``: the auctions', ``pre``: the morning's."""
         n = len(p.days)
         f = p.c / p.raw
         self.p, self.f, self.n = p, f, n
-        self.ao, self.ac, self.vo, self.vc = x["ao"][:n] / f, x["ac"][:n] / f, x["vo"][:n], x["vc"][:n]
+        r = raw_prices(p, x, pre)
+        self.ao, self.ac, self.vo, self.vc = r["opened"], r["closed"], x["vo"][:n], x["vc"][:n]
         self.open, self.close = p.o / f, p.raw
-        m = np.full_like(p.raw, np.nan)
-        k = min(n, len(pre["days"]))
-        m[:k] = pre["p912"][:k]
-        self.morning = m
+        self.morning = m = r["morning"]
         with np.errstate(all="ignore"):
             self.ex = np.abs(m / G.lag(p.raw, 1) - 1) > .3                             # what the raw prices themselves say at 09:12
         self.sigma = np.nan_to_num(np.clip(G.rstd(p.ret, 63), .005, .3), nan=.05)

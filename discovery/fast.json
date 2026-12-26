@@ -1,1 +1,1 @@
-{"run": [{"name": "closes", "parts": 4, "cmd": "discovery.closes --last 2023-12-14", "auctions": "auctions-a1", "pre": "pre-p3", "late": "late-l3"}]}
+{"run": [], "after_pre": "pre-p3", "gate": "discovery.gate --measure 1"}

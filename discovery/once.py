@@ -32,6 +32,22 @@ def harmless(sha, ask):
         return False                                                                    # the push that took the file away started a run too; its steps tell
 
 
+def approved(sha, head, ask):
+    """What differs from the commit that was approved, or None. It was rehearsed to the end, and the commit that judges changes one file only."""
+    if not (isinstance(sha, str) and len(sha) == 40):
+        return "no approved commit is named"
+    if not harmless(sha, ask):
+        return "the approved commit was no rehearsal"
+    runs = ask(f"actions/workflows/{WORKFLOW}/runs?head_sha={sha}&per_page=100")["workflow_runs"]
+    if not any(r["head_sha"] == sha and r["status"] == "completed" and r["conclusion"] == "success" for r in runs):
+        return "the approved commit has no rehearsal that came to its end"
+    x = ask(f"compare/{sha}...{head}")
+    files = sorted(f["filename"] for f in x["files"])
+    if x["status"] != "ahead" or x["merge_base_commit"]["sha"] != sha or files != ["discovery/judge-now.json"]:
+        return f"{x['status']} of the approved commit, changed: {files[:10]}"
+    return None
+
+
 def used(run_id, attempt, ask=ask):
     """The earlier look, or None. Every doubt is an error."""
     if int(attempt) != 1:
@@ -66,3 +82,8 @@ if __name__ == "__main__":
     if before and sys.argv[1] != "rehearse":
         raise SystemExit("the look was used: " + before)
     print("earlier look:", before)
+    if sys.argv[1] != "rehearse":
+        wrong = approved(json.load(open("discovery/judge-now.json")).get("approved"), os.environ["GITHUB_SHA"], ask)
+        if wrong:
+            raise SystemExit("not what was approved: " + wrong)
+        print("the approved commit, and only the choice of the plan was changed")

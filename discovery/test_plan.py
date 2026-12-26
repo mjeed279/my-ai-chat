@@ -17,6 +17,7 @@ MIXED = [JUDGE, REHEARSE | {"after": JUDGE["after"]}, REHEARSE | {"gate": JUDGE[
          REHEARSE | {"after": REHEARSE["after"] + " --hold " + plan.WORD}, REHEARSE | {"after": REHEARSE["after"] + " --last 2026-12-10"}, REHEARSE | {"after": REHEARSE["after"] + " --last=2026-12-10"},
          REHEARSE | {"after": REHEARSE["after"].replace("discovery.honest", "discovery.stress")}, REHEARSE | {"learn": REHEARSE["learn"].replace(" --silent 1", "")}, REHEARSE | {"learn": REHEARSE["learn"].replace("--silent 1", "--silent 0")},
          REHEARSE | {"after": REHEARSE["after"].split(" --last")[0]}, REHEARSE | {"after": REHEARSE["after"] + "\nPLAN=judge"}, REHEARSE | {"pre": "x\nAFTER=y"}, REHEARSE | {"also": 1}, {}, None, []]
+OTHER = [x | {"data": x["data"] | {k: "0" * 64}} for x in (JUDGE, REHEARSE) for k in sorted(plan.DATA)]                  # one file changed, alone
 
 
 def step(c, s="completed", name="Verdict"):
@@ -52,16 +53,44 @@ class Plan(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 plan.check("judge", x)
 
+    def test_other_files_than_those_reviewed(self):
+        self.assertEqual(len(OTHER), 8)
+        for x in OTHER + [JUDGE | {"data": {}}, JUDGE | {"data": plan.DATA | {"more": "0" * 64}}, JUDGE | {"data": {k: v for k, v in plan.DATA.items() if k != "late"}}]:
+            for name in ("judge", "rehearse"):
+                with self.assertRaises(SystemExit):
+                    plan.check(name, x)
+
+    def test_only_the_commit_that_was_approved(self):
+        sha, head = "a" * 40, "b" * 40
+        good = {"status": "ahead", "merge_base_commit": {"sha": sha}, "files": [{"filename": "discovery/judge-now.json"}]}
+        run = {"head_sha": sha, "status": "completed", "conclusion": "success"}
+
+        def said(diff=good, run=run, name="rehearse", content=REHEARSE, sha=sha):
+            return once.approved(sha, head, lambda path, raw=False: diff if path == f"compare/{sha}...{head}" else {"workflow_runs": [run] if run else []} if path.startswith("actions/") else {"plan": name} if "judge-now" in path else content)
+        self.assertIsNone(said())
+        for f in ("discovery/honest.py", "discovery/judge.json", ".github/workflows/discovery-judge.yml", "trading/requirements-ml.lock.txt"):
+            self.assertIn(f, said(good | {"files": good["files"] + [{"filename": f}]}))
+        for diff in (good | {"files": []}, good | {"status": "diverged"}, good | {"status": "identical", "files": []}, good | {"merge_base_commit": {"sha": head}}):
+            self.assertIsNotNone(said(diff))
+        self.assertIsNotNone(said(run=None))
+        self.assertIsNotNone(said(run=run | {"conclusion": "failure"}))
+        self.assertIsNotNone(said(run=run | {"status": "in_progress", "conclusion": None}))
+        self.assertIsNotNone(said(run=run | {"head_sha": head}))
+        self.assertIsNotNone(said(name="judge", content=JUDGE))
+        self.assertIsNotNone(said(content=JUDGE))
+        for x in (None, "", "main", 5):
+            self.assertIsNotNone(said(sha=x))
+
     def test_refused_before_a_line_is_written(self):
         """As the workflow calls it: names and contents changed on the disk."""
         with tempfile.TemporaryDirectory() as d:
             here = os.getcwd()
             os.chdir(d)
             try:
-                for name, content, good in (("rehearse", REHEARSE, True), ("judge", JUDGE, True), ("rehearse", JUDGE, False), ("judge", REHEARSE, False), ("other", REHEARSE, False), ("../rehearse", REHEARSE, False)):
+                for name, content, good in (("rehearse", REHEARSE, True), ("judge", JUDGE, True), ("rehearse", JUDGE, False), ("judge", REHEARSE, False), ("other", REHEARSE, False), ("../rehearse", REHEARSE, False), *((n, x, False) for x in OTHER for n in ("judge", "rehearse"))):
                     shutil.rmtree("x", ignore_errors=True)
                     os.makedirs("x")
-                    json.dump({"plan": name}, open("x/judge-now.json", "w"))
+                    json.dump({"plan": name} | ({"approved": "a" * 40} if name == "judge" else {"try": 1}), open("x/judge-now.json", "w"))
                     json.dump(content, open(f"x/{os.path.basename(name)}.json", "w"))
                     if good:
                         self.assertIn(f"PLAN={name}", plan.main("x"))

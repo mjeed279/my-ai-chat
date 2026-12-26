@@ -3,7 +3,7 @@
     python -m discovery.plan judge-now >> "$GITHUB_ENV"
 
 A rehearsal is only a rehearsal if every one of its commands is of a known form and every date in them is before 2024. A plan to judge is only
-the one frozen here, letter by letter."""
+the one frozen here, letter by letter, over the four files frozen here."""
 import json
 import os
 import re
@@ -18,6 +18,12 @@ KEYS = {"gate", "learn", "after", "parts", "pre", "late", "data"}
 JUDGE = {"gate": f"discovery.gate --first 2024-01-02 --last 2026-12-10 --settle 2026-12-24 --holdout {WORD}",
          "learn": f"discovery.learn3 --pre data/pre.npz --late data/late.npz --alone 1 --pit 2 --refit 6 --jobs day:6:1,day:6:2,day:6:3,day:4:1,day:5:1 --last 2026-12-10 --holdout {WORD}",
          "after": f"discovery.honest --first 2024-01-02 --last 2026-12-10 --settle 2026-12-24 --holdout {WORD}", "parts": 5, "pre": "pre-p3", "late": "late-l3"}
+
+# the four files that were measured, rehearsed and reviewed; other files are another plan, and need another review
+DATA = {"auctions": "8f6b5d9ee4dab4d7bffe435b125ef68a210c5ddc4f1faaa6ae693dc2871ae1bf",
+        "late": "8b4124913da2d9f189bbad3bd411db826976cc2c6c44d9c49b0ab2a91065668d",
+        "panel": "e862e4e5a6b1ff510a3d60c6ec0c1ecb709b31c9e865c53c5a97f54dd863d501",
+        "pre": "b111206afd3f58025b2638b43545c551fcff4158d225244d42add7c99f40554a"}
 
 
 def not_a_rehearsal(plan):
@@ -50,11 +56,11 @@ def check(name, plan):
     if name == "rehearse":
         why = not_a_rehearsal(plan)
     elif name == "judge":
-        rest = dict(plan)
-        data = rest.pop("data", None)
-        why = None if rest == JUDGE and isinstance(data, dict) and set(data) == {"panel", "auctions", "pre", "late"} and all(re.fullmatch(r"[0-9a-f]{64}", str(h)) for h in data.values()) else "not the frozen plan"
+        why = None if isinstance(plan, dict) and {k: v for k, v in plan.items() if k != "data"} == JUDGE else "not the frozen plan"
     else:
         why = "neither judge nor rehearse"
+    if not why and plan["data"] != DATA:
+        why = f"not the files that were reviewed: {sorted(k for k in set(DATA) | set(plan['data']) if plan['data'].get(k) != DATA.get(k))}"
     if why:
         raise SystemExit(f"the plan {name!r} is refused: {why}")
     return plan
@@ -65,6 +71,8 @@ def main(folder=os.path.dirname(os.path.abspath(__file__))):
     name = read("judge-now")["plan"]
     if name not in ("judge", "rehearse"):
         raise SystemExit(f"the plan {name!r} is refused: neither judge nor rehearse")
+    if set(read("judge-now")) != ({"plan", "approved"} if name == "judge" else {"plan", "try"}):
+        raise SystemExit("judge-now.json: a judging plan names the commit that was approved, and nothing else")
     j = check(name, read(name))
     with open("data.sha256", "w") as f:
         f.writelines(f"{h}  data/{k}.npz\n" for k, h in j["data"].items())

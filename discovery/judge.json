@@ -10,5 +10,7 @@
   }
  ],
  "after": "discovery.honest --first 2024-01-02 --last 2026-12-10 --settle 2026-12-24 --holdout opened-once-after-the-review",
- "after_pre": "pre-p3"
+ "after_pre": "pre-p3",
+ "gate": "discovery.gate --first 2024-01-02 --last 2026-12-10 --settle 2026-12-24 --holdout opened-once-after-the-review",
+ "gate_late": "late-l3"
 }

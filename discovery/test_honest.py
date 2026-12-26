@@ -125,8 +125,9 @@ class Sample(unittest.TestCase):
 
     def setUp(self):
         self.days = np.array(sessions("2020-06-15", "2020-07-24"))
-        shape = (len(self.days), 600)
+        shape = (len(self.days), 1000)
         self.x = {"pred": np.ones(shape), "universe": np.ones(shape, bool), "opened": np.ones(shape), "closed": np.ones(shape), "morning": np.ones(shape)}
+        self.x_late = np.ones(shape)
 
     def go(self, days=None, **k):
         out = io.StringIO()
@@ -140,8 +141,8 @@ class Sample(unittest.TestCase):
                 return None, r["why"]
 
     def hole(self, k, day, share=1.0):
-        x = self.x[k].astype(float).copy()
-        x[list(self.days).index(day), :int(600 * share)] = np.nan
+        x = (self.x_late if k == "late" else self.x[k]).astype(float).copy()
+        x[list(self.days).index(day), :int(1000 * share)] = np.nan
         return {k: x}
 
     def test_whole(self):
@@ -160,9 +161,9 @@ class Sample(unittest.TestCase):
         self.assertEqual(why, ["2020-07-07: not in the panel", "2020-07-08: the day before it, 2020-07-07, is not in the panel"])
 
     def test_holes_in_the_prices(self):
-        self.assertEqual(self.go(**self.hole("opened", "2020-07-08"))[1], ["2020-07-08: missing data, opening auctions"])
-        self.assertEqual(self.go(**self.hole("closed", "2020-07-08"))[1], ["2020-07-08: missing data, closing auctions"])
-        self.assertEqual(self.go(**self.hole("morning", "2020-07-08"))[1], ["2020-07-08: missing data, prices by 09:12"])
+        self.assertEqual(self.go(**self.hole("opened", "2020-07-08"))[1], ["2020-07-08: missing data, opening auctions 0.000"])
+        self.assertEqual(self.go(**self.hole("closed", "2020-07-08"))[1], ["2020-07-08: missing data, closing auctions 0.000"])
+        self.assertEqual(self.go(**self.hole("morning", "2020-07-08"))[1], ["2020-07-08: missing data, prices by 09:12 0.000"])
 
     def test_a_hole_may_be_named_only_in_the_years_of_development(self):
         (on, plan), _ = self.go(known=("2020-07-08",), **self.hole("closed", "2020-07-08"))
@@ -171,6 +172,11 @@ class Sample(unittest.TestCase):
         with self.assertRaises(SystemExit) as e:
             sample("2020-06-29", "2020-07-10", "2020-07-24", self.days, **self.x, known=("2024-05-01",))
         self.assertNotIsInstance(e.exception, Incomplete)
+
+    def test_half_of_the_auctions_is_not_enough(self):
+        self.assertEqual(self.go(**self.hole("opened", "2020-07-08", .48))[1], ["2020-07-08: missing data, opening auctions 0.520"])
+        self.assertIsNone(self.go(**self.hole("opened", "2020-07-08", .05))[1])
+        self.assertEqual(self.go(late=self.hole("late", "2020-07-07")["late"], pred=None)[1], ["2020-07-08: missing data, prices at 15:33 0.000"])
 
     def test_the_days_to_settle_in_must_be_there(self):
         self.assertEqual(self.go(**self.hole("opened", "2020-07-20"))[1], ["2020-07-20: a day to settle in, missing data, opening auctions"])

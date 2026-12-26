@@ -1,1 +1,16 @@
-{"run": [], "after_pre": "pre-p3", "gate": "discovery.gate --measure 1"}
+{
+ "run": [
+  {
+   "name": "rehearse",
+   "parts": 5,
+   "cmd": "discovery.learn3 --pre data/pre.npz --late data/late.npz --alone 1 --pit 2 --refit 6 --jobs day:6:1,day:6:2,day:6:3,day:4:1,day:5:1 --last 2023-12-14 --silent 1",
+   "auctions": "auctions-a1",
+   "pre": "pre-p3",
+   "late": "late-l3"
+  }
+ ],
+ "after": "discovery.honest --first 2019-01-03 --last 2023-12-14 --settle 2023-12-29 --known 2019-08-12",
+ "after_pre": "pre-p3",
+ "gate": "discovery.gate --first 2019-01-03 --last 2023-12-14 --settle 2023-12-29",
+ "gate_late": "late-l3"
+}

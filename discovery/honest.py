@@ -69,7 +69,8 @@ def predictions(folder, manifest, days):
     return np.mean(out, 0)
 
 
-LIMITS = {}
+# from run 51961724887 (``gate --measure``, 1246 sessions of 2019-2023): twice the worst gap; for 09:12 half of the worst share
+LIMITS = {"universe": 1.0, "opening auctions": 0.928, "closing auctions": 0.81, "prices by 09:12": 0.126, "prices at 15:33": 0.956}
 
 
 def coverage(t, i, universe, opened, closed, morning, late=None):

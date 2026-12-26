@@ -142,7 +142,9 @@ class Match(unittest.TestCase):
         n, _, text = self.matches(feed=feed)
         self.assertEqual(n["corrected"], 0)
         with unittest.mock.patch.object(capture, "code_id", lambda: CODE):
-            self.assertEqual({k for k, v in compare(text, CFG, [b for b in history(breakout) if b.ts.day == 20]).items() if v}, {"same"})
+            got = compare(text, CFG, [b for b in history(breakout) if b.ts.day == 20])
+            self.assertEqual({k for k, v in got["last"].items() if v} | {k for k, v in got["decided"].items() if v}, {"same", "volume_same"})
+            self.assertEqual(got["revised"], 0)
 
     def test_the_counts(self):
         def feed(real, clock):
@@ -347,27 +349,173 @@ class NoInfluence(unittest.TestCase):
         self.assertEqual(again("".join(lines))["inputs"], "incomplete")
 
 
+def nothing(real, clock):
+    return lambda *a: []
+
+
+class Scope(unittest.TestCase):
+    """A whole file is not a whole day, and no decision is no agreement (ChatGPT, 20261226T075640Z)."""
+
+    def covers(self, *a, **k):
+        *_, text, rec = day(*a, **k)
+        self.assertIsNone(rec.broken)
+        got = again(text)
+        self.assertEqual(got["inputs"], "complete")
+        return got["scope"], got["decisions"], text
+
+    def test_a_whole_day(self):
+        sc, says, text = self.covers(minutes=400)
+        self.assertEqual((sc, says), ({"is": "whole", "ended": "session_end", "minutes": 385, "read": 385, "with_bar": 385}, "match"))
+        rows = parsed(text)
+        polls = [i for i, x in enumerate(rows) if x["kind"] == "bars"]
+        for name, x in {"one minute not asked about": [x for i, x in enumerate(rows) if i != polls[100] and not (x["kind"] == "decision" and i == polls[100] + 1)],
+                        "how it ended is not said": [x for x in rows if x["kind"] != "ran"],
+                        "handed over": [{**x, "ended": "handoff"} if x["kind"] == "ran" else x for x in rows]}.items():
+            with self.subTest(name):
+                self.assertEqual(again(forged(x))["scope"]["is"], "part")
+
+    def test_a_feed_without_a_bar(self):
+        sc, says, _ = self.covers(feed=nothing, minutes=400)
+        self.assertEqual((sc["is"], sc["read"], sc["with_bar"], says), ("whole", 385, 0, "no_decisions"))
+        sc, says, _ = self.covers(feed=nothing, minutes=10)
+        self.assertEqual((sc["is"], sc["ended"], sc["read"], says), ("part", "handoff", 5, "unknown"))
+        history_only = lambda real, clock: lambda *a: [b for b in real(*a) if b.ts.day != 20]  # noqa: E731
+        self.assertEqual(self.covers(feed=history_only, minutes=400)[1], "no_decisions")
+
+    def test_an_early_end_a_late_start_and_a_stop_are_part_of_a_day(self):
+        sc, says, _ = self.covers(minutes=10)
+        self.assertEqual((sc["is"], sc["ended"], sc["read"], says), ("part", "handoff", 5, "match"))
+        sc, _, _ = self.covers(start=utc(10, 47), minutes=400)
+        self.assertEqual((sc["is"], sc["ended"], sc["read"]), ("part", "session_end", 308))
+
+        def stop(r):
+            asked = [0]
+
+            def control():
+                asked[0] += 1
+                return asked[0] < 9, "test"
+            r.control_fn = control
+        sc, _, _ = self.covers(tamper=stop, minutes=400)
+        self.assertEqual((sc["is"], sc["ended"]), ("part", "emergency_stop"))
+
+    def test_minutes_that_could_not_be_read(self):
+        def feed(real, clock):
+            def f(*a):
+                if utc(11, 0) < clock.now() < utc(11, 4):
+                    raise RuntimeError("feed")
+                return real(*a)
+            return f
+        sc, says, _ = self.covers(feed=feed, minutes=400)
+        self.assertEqual((sc["is"], sc["ended"], sc["read"], says), ("part", "session_end", 381, "match"))
+
+    def test_an_incomplete_record_has_no_scope(self):
+        self.assertEqual(again("")["scope"], {"is": "unknown"})
+
+    def test_a_run_that_raised_and_was_closed(self):
+        r, *_ = make(DAWN)
+        lines, n, real = [], [0], r.bars_fn
+
+        def feed(*a):
+            n[0] += 1
+            if n[0] == 40:
+                raise KeyboardInterrupt
+            return real(*a)
+        r.bars_fn = feed
+        rec = Recorder(lines.append, CFG, CODE)
+        attach(r, rec)
+        with self.assertRaises(KeyboardInterrupt):
+            r.run()
+        self.assertTrue(rec.close())
+        got = again("".join(lines))
+        self.assertEqual((got["inputs"], got["scope"]["is"], got["scope"]["ended"]), ("complete", "part", "raised"))
+
+
 class Outside(unittest.TestCase):
-    def test_counts_and_no_verdict(self):
-        *_, text, _ = day(minutes=70)
-        ended = max(b[1] for x in parsed(text) if x["kind"] == "bars" for b in x["bars"])
-        today = [b for b in history(breakout) if b.ts.day == 20]
-        here = [b for b in today if b.ts.isoformat() <= ended]
-        with unittest.mock.patch.object(capture, "code_id", lambda: CODE):
-            whole = compare(text, CFG, today)
-            self.assertEqual({k: v for k, v in whole.items() if v}, {"same": len(here)})
-            other = [replace(here[0], close=here[0].close * 1.0001), replace(here[1], close=here[1].close * 1.001), *here[3:]]
-            self.assertEqual(compare(text, CFG, other), {"same": len(here) - 3, "near": 1, "far": 1, "only_bot": 1, "only_other": 0})
-            for by, kind in ((1.00019, "near"), (1.00021, "far"), (.99981, "near"), (.99979, "far")):
-                far = [replace(b, open=b.open / by, high=b.high / by, low=b.low / by, close=b.close / by) for b in here[:1]]
-                self.assertEqual(compare(text, CFG, far + here[1:])[kind], 1, by)
-            day_before = [b for b in history(breakout) if b.ts.day == 19]
-            self.assertEqual(compare(text, CFG, day_before + today), whole)                            # that day alone
-            missing = [x if x["kind"] != "bars" else {**x, "bars": [b for b in x["bars"] if "T09:41" not in b[1]]} for x in parsed(text)]
-            missing = [x for x in missing if not (x["kind"] == "decision" and "T09:41" in x["bar"][1])]
-            self.assertEqual(compare(forged(missing), CFG, today)["only_other"], 1)
-            with self.assertRaises(ValueError):
-                compare(text[:-1], CFG, today)
+    def setUp(self):
+        same_code = unittest.mock.patch.object(capture, "code_id", lambda: CODE)
+        same_code.start()
+        self.addCleanup(same_code.stop)
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = day(minutes=70)[3]
+        cls.today = [b for b in history(breakout) if b.ts.day == 20]
+        ended = max(b[1] for x in parsed(cls.text) if x["kind"] == "bars" for b in x["bars"])
+        cls.here = [b for b in cls.today if b.ts.isoformat() <= ended]
+
+    def last(self, other, text=None):
+        return {k: v for k, v in compare(text or self.text, CFG, other)["last"].items() if v}
+
+    def test_prices_and_no_verdict(self):
+        here, n = self.here, len(self.here)
+        whole = compare(self.text, CFG, self.today)
+        self.assertEqual(self.last(self.today), {"same": n, "volume_same": n})
+        self.assertEqual({k: v for k, v in whole["decided"].items() if v}, {"same": n, "volume_same": n})
+        self.assertEqual(whole["revised"], 0)
+        other = [replace(here[0], close=here[0].close * 1.0001), replace(here[1], close=here[1].close * 1.001), *here[3:]]
+        self.assertEqual(self.last(other), {"same": n - 3, "near": 1, "far": 1, "only_bot": 1, "volume_same": n - 1})
+        for by, kind in ((1.00019, "near"), (1.00021, "far"), (.99981, "near"), (.99979, "far")):
+            far = [replace(b, open=b.open / by, high=b.high / by, low=b.low / by, close=b.close / by) for b in here[:1]]
+            self.assertEqual(self.last(far + here[1:])[kind], 1, by)
+        day_before = [b for b in history(breakout) if b.ts.day == 19]
+        self.assertEqual(compare(self.text, CFG, day_before + self.today), whole)                      # that day alone
+        missing = [x if x["kind"] != "bars" else {**x, "bars": [b for b in x["bars"] if "T09:41" not in b[1]]} for x in parsed(self.text)]
+        missing = [x for x in missing if not (x["kind"] == "decision" and "T09:41" in x["bar"][1])]
+        self.assertEqual(self.last(self.today, forged(missing))["only_other"], 1)
+        with self.assertRaises(ValueError):
+            compare(self.text[:-1], CFG, self.today)
+
+    def test_the_volume_is_counted_apart(self):
+        here, n = self.here, len(self.here)
+        for volume, kind in ((here[0].volume + 1, "volume_other"), (0.0, "volume_other"), (float("nan"), "volume_unknown"),
+                             (float("inf"), "volume_unknown"), (-1.0, "volume_unknown"), (None, "volume_unknown")):
+            with self.subTest(volume):
+                self.assertEqual(self.last([replace(here[0], volume=volume), *here[1:]]), {"same": n, "volume_same": n - 1, kind: 1})
+
+    def test_a_price_that_is_none(self):
+        here, n = self.here, len(self.here)
+        for bad in (0.0, -1.0, float("nan"), float("inf"), None):
+            for field in ("open", "high", "low", "close"):
+                with self.subTest(field, bad=bad):
+                    self.assertEqual(self.last([replace(here[0], **{field: bad}), *here[1:]]), {"same": n - 1, "unusable": 1, "volume_same": n})
+
+    def test_what_came_is_compared_and_not_what_the_filter_made_of_it(self):
+        """A wick that the filter cuts, and a bar that it refuses: both came so, and the history has them so."""
+        for change, kind in ((lambda b: replace(b, high=b.high * 1.02), "same"), (lambda b: replace(b, low=0.0), "unusable")):
+            with self.subTest(kind):
+                fix = lambda b: change(b) if (b.ts.hour, b.ts.minute) == (10, 20) else b  # noqa: B023, E731
+                r, _, _, text, _ = day(feed=lambda real, clock: lambda *a: [fix(b) for b in real(*a)], minutes=70)      # noqa: B023
+                self.assertIn("wick_cut" if kind == "same" else "bar_dropped", [e["kind"] for e in r.events])
+                got, n = compare(text, CFG, [fix(b) for b in self.today]), len(self.here)
+                self.assertEqual(got["last"]["same"], n if kind == "same" else n - 1)
+                self.assertEqual((got["decided"]["same"], got["decided"]["far"], got["revised"]), (got["last"]["same"], 0, 0))
+                self.assertEqual(got["last"]["unusable"], kind == "unusable")
+                if kind == "unusable":                       # broken on the bot's side alone
+                    self.assertEqual(compare(text, CFG, self.today)["last"]["unusable"], 1)
+
+    def test_another_symbol_or_a_minute_twice_is_refused(self):
+        with self.assertRaisesRegex(ValueError, "symbol"):
+            compare(self.text, CFG, [replace(self.here[0], symbol="SPY"), *self.here[1:]])
+        with self.assertRaisesRegex(ValueError, "twice"):
+            compare(self.text, CFG, self.here + self.here[:1])
+        rows = [{**x, "bars": [["SPY", *b[1:]] for b in x["bars"]]} if x["kind"] == "bars" else x for x in parsed(self.text)]
+        rows = [{**x, "bar": ["SPY", *x["bar"][1:]]} if x["kind"] == "decision" else x for x in rows]
+        with self.assertRaisesRegex(ValueError, "symbol"):
+            compare(forged(rows), CFG, self.here)
+
+    def test_the_version_decided_on_and_the_last_one(self):
+        """The volume of 09:57 is corrected after its decision: the history agrees with the last version, not with that one."""
+        def fix(b):
+            return replace(b, volume=9e5) if (b.ts.hour, b.ts.minute) == (9, 57) else b
+
+        def feed(real, clock):
+            return lambda *a: [fix(b) if clock.now() >= utc(10, 0, 30) else b for b in real(*a)]
+        text = day(feed=feed, minutes=70)[3]
+        self.assertEqual(again(text)["counts"]["corrected"], 1)
+        got, n = compare(text, CFG, [fix(b) for b in self.today]), len(self.here)
+        self.assertEqual({k: v for k, v in got["decided"].items() if v}, {"same": n, "volume_same": n - 1, "volume_other": 1})
+        self.assertEqual({k: v for k, v in got["last"].items() if v}, {"same": n, "volume_same": n})
+        self.assertEqual(got["revised"], 1)
 
 
 class Code(unittest.TestCase):

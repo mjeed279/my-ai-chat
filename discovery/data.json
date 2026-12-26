@@ -1,1 +1,1 @@
-{"run": [{"cmd": "discovery.longrun --stage get", "save": "long-y1"}], "try": 12}
+{"run": [{"cmd": "discovery.premarket --last 2026-12-24", "save": "pre-p3"}, {"cmd": "discovery.late --last 2026-12-24 --rate 175", "save": "late-l3"}], "try": 13}

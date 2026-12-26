@@ -50,6 +50,20 @@ def predictions(folder, manifest, days):
     return np.mean(out, 0)
 
 
+def verdict(rows):
+    """The conditions written down before the judging years were opened. One that fails is enough to fail."""
+    r = {x["test"]: x for x in rows}
+    b, no = r["the book"], lambda k, c: r[k][c]["bps"]
+    n = b["notes"]
+    tests = {"t at real costs 3 or more": b["real"]["t"] >= 3, "t at doubled costs 2.3 or more": b["double"]["t"] >= 2.3, "bootstrap at doubled costs: 95 % range above zero": b["double"]["bootstrap"]["low_95_bps"] > 0,
+             "every year positive at doubled costs": min(b["double"]["years"].values()) > 0, "positive at doubled costs without the best 1 % of days": b["double"]["no_best_1pct_days"] > 0,
+             "positive at doubled costs without 25 best and 25 worst names": no("without its 25 best and 25 worst names", "double") > 0, "positive at real costs without the 25 best names": no("without its 25 best names", "real") > 0,
+             "positive at real costs with calm shorts only": no("only calm shorts", "real") > 0, "positive when illiquid": no("illiquid: 2 bp and three times the push", "real") > 0, "positive when nobody lends the hard names": no("nobody lends what moves over 7 % a day or rose 30 % in a week", "real") > 0,
+             "positive at doubled costs with orders refused and half filled": no("1 order in 20 refused, 1 in 5 half filled", "double") > 0, "fall of 10 % at most": b["real"]["drawdown_pct"] <= 10 and b["double"]["drawdown_pct"] <= 10,
+             "no profit with the names mixed up": no("names mixed up", "real") <= 0, "stuck at most in 1 trade of 200": n["stuck"] <= n["trades"] / 200, "never more than the account": n["gross_max"] <= 1.05}
+    print(json.dumps({"verdict": "PASS" if all(tests.values()) else "FAIL", "tests": {k: bool(v) for k, v in tests.items()}}))
+
+
 def draws(n, rng):
     """Indices of a stationary bootstrap, DRAWS x n, block by block of memory."""
     for _ in range(DRAWS):
@@ -220,6 +234,7 @@ def main(argv=None):
         j = np.flatnonzero(np.isfinite(pred[t]))
         mixed[t, j] = pred[t, rng.permutation(j)]
     tell("names mixed up", J.chosen(mixed, q, p, au, "day", GAMMA, TIMES, RULE, CAP))
+    verdict(rows)
     os.makedirs(a.out, exist_ok=True)
     np.savez_compressed(os.path.join(a.out, "honest.npz"), days=days, net=net)
     json.dump(rows, open(os.path.join(a.out, "honest.json"), "w"), indent=1)

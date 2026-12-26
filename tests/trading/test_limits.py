@@ -554,6 +554,63 @@ class Decisions(unittest.TestCase):
         self.assertRegex(said[-1], r"^\d+ decisions undecided$")
         self.assertEqual(public.verdict({"reasons": said})["reasons"], said)
 
+    def without(self, events, gone, day=None):
+        """The replay of ``day`` when the history lacks the bars that ``gone(date, minute of the session)`` names."""
+        from trading import decisions
+        day = day or self.day
+        minute = lambda b: (b.ts.hour - 9) * 60 + b.ts.minute - 30  # noqa: E731
+        rows = [b for b in self.bars if str(b.ts.date()) <= day and not gone(str(b.ts.date()), minute(b))]
+        return decisions.differences(day, NoiseBoundaryMomentum(allow_short=True), rows, events, datetime.fromisoformat, datetime.fromisoformat(f"{day}T16:00:00"))
+
+    def test_a_check_without_its_bars_is_no_agreement(self):
+        """ChatGPT, 2026-12-25: a whole window without bars was passed over, and the day agreed."""
+        from trading import public
+        day, e, lost = self.day, self.logs[self.day], [f"decisions_not_replayed at {self.day}T16:00:00"]
+        for k in range(1, 13):
+            a = 30 * k - 1
+            for name, gone in (("window", lambda d, m, a=a: d == day and a <= m < a + 30), ("bell", lambda d, m, a=a: d == day and m == a)):
+                self.assertEqual(self.without(e, gone), (lost, 0), (k, name))
+            self.assertEqual(self.without(e, lambda d, m, a=a: d == day and m == a - 1)[0], [], k)                  # another minute is no check
+        self.assertEqual(self.without(e, lambda d, m: d == day and m >= 59)[0], lost)      # the rest of the day
+        self.assertEqual(public.verdict({"reasons": lost})["reasons"], lost)
+
+    def test_a_replay_that_could_not_enter_is_no_agreement(self):
+        """Nothing logged, and a strategy that has lost its reference says nothing either: that agreed on every check."""
+        day = self.day
+        days = sorted({str(b.ts.date()) for b in self.bars})
+        i = days.index(day)
+        none = [f"decisions_not_replayed at {day}T16:00:00"]
+        self.assertIn("differ", self.without([], lambda d, m: False)[0][0])
+        for name, gone in (("first minute", lambda d, m: d == day and m == 0), ("first six", lambda d, m: d == day and m < 6),
+                           ("the close before", lambda d, m: d == days[i - 1] and m >= 379), ("warm-up", lambda d, m: d < days[i - 9])):
+            self.assertEqual(self.without([], gone)[0], none, name)
+            self.assertEqual(self.without(self.logs[day], gone)[0], none, name)
+
+    def test_a_missing_check_hides_no_other_difference(self):
+        day, e = self.day, self.logs[self.day]
+        early = {"kind": "entry_sending", "order": f"p-e-{day.replace('-', '')}0944L", "t": day + "T09:45:03"}
+        late = {"kind": "entry_sending", "order": f"p-e-{day.replace('-', '')}1558L", "t": day + "T15:59:03"}
+        for bad in (early, late):
+            self.assertEqual(self.without([*e, bad], lambda d, m: d == day and 209 <= m < 239)[0], ["1 decisions differ from the replay", f"decisions_not_replayed at {day}T16:00:00"])
+
+    def test_a_bar_that_the_bots_filter_drops_is_not_missing(self):
+        """The bot's own filter dropped it too, and the bot decided at the next minute."""
+        from dataclasses import replace as other
+        from trading import decisions
+        from trading.live_guard import BarFilter
+        d, bell = self.day, datetime.fromisoformat(self.day + "T12:59:00")
+        rows = [other(b, high=b.high * 1.5) if b.ts == bell else b for b in self.bars if str(b.ts.date()) <= d]
+        f = BarFilter()
+        got = decisions.differences(d, NoiseBoundaryMomentum(allow_short=True), rows, self.logs[d], datetime.fromisoformat, datetime.fromisoformat(d + "T16:00:00"), f)
+        self.assertIn(bell, [t for t, _ in f.dropped])
+        self.assertFalse([w for w in got[0] if "not_replayed" in w])
+
+    def test_the_checks_of_a_session_follow_its_hours(self):
+        from trading import decisions
+        bell = datetime(2026, 12, 24, 9, 30)
+        self.assertEqual(decisions.expected(bell, datetime(2026, 12, 24, 16)), list(range(1, 13)))
+        self.assertEqual(decisions.expected(bell, datetime(2026, 12, 24, 13)), list(range(1, 7)))
+
     def test_a_kept_day_stands_on_its_own_lines(self):
         """219: after 90 days there is nothing else."""
         from tests.trading import test_session as T

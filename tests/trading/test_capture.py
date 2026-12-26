@@ -365,7 +365,7 @@ class Scope(unittest.TestCase):
 
     def test_a_whole_day(self):
         sc, says, text = self.covers(minutes=400)
-        self.assertEqual((sc, says), ({"is": "whole", "ended": "session_end", "minutes": 385, "read": 385, "with_bar": 385}, "match"))
+        self.assertEqual((sc, says), ({"is": "whole", "ended": "session_end", "minutes": 385, "read": 385, "ever_came": 385, "in_time": 385}, "match"))
         rows = parsed(text)
         polls = [i for i, x in enumerate(rows) if x["kind"] == "bars"]
         for name, x in {"one minute not asked about": [x for i, x in enumerate(rows) if i != polls[100] and not (x["kind"] == "decision" and i == polls[100] + 1)],
@@ -376,17 +376,62 @@ class Scope(unittest.TestCase):
 
     def test_a_feed_without_a_bar(self):
         sc, says, _ = self.covers(feed=nothing, minutes=400)
-        self.assertEqual((sc["is"], sc["read"], sc["with_bar"], says), ("whole", 385, 0, "no_decisions"))
+        self.assertEqual((sc["is"], sc["read"], sc["ever_came"], sc["in_time"], says), ("whole", 385, 0, 0, "no_decisions"))
         sc, says, _ = self.covers(feed=nothing, minutes=10)
         self.assertEqual((sc["is"], sc["ended"], sc["read"], says), ("part", "handoff", 5, "unknown"))
         history_only = lambda real, clock: lambda *a: [b for b in real(*a) if b.ts.day != 20]  # noqa: E731
         self.assertEqual(self.covers(feed=history_only, minutes=400)[1], "no_decisions")
+
+    def test_every_bar_at_once_at_the_end_is_a_whole_day_and_not_a_feed_in_time(self):
+        """ChatGPT, 20261226T095438Z: 384 empty answers, then the whole day in the last one."""
+        def feed(real, clock):
+            return lambda *a: [b for b in real(*a) if b.ts.day != 20 or clock.now() >= utc(15, 55)]
+        sc, _, text = self.covers(feed=feed, minutes=400)
+        self.assertEqual((sc["is"], sc["read"], sc["ever_came"], sc["in_time"]), ("whole", 385, 385, 1))
+        self.assertGreater(sum(x["kind"] == "bars" and not x["bars"] for x in parsed(text)), 383)
+
+    def test_in_time_is_the_arrival_and_not_the_question(self):
+        """The answer for 10:14 is asked for 2 s after its close. It counts until 45 s after it, as for an entry."""
+        rows = parsed(self.covers(minutes=400)[2])
+        i = next(i for i, x in enumerate(rows) if x["kind"] == "bars" and x["bars"] and x["bars"][-1][1].endswith("T10:14:00"))
+        asked = capture.datetime.fromisoformat(rows[i]["asked"])
+        self.assertEqual(asked, utc(10, 15, 2))
+        for late, n in ((43, 385), (44, 384)):
+            with self.subTest(late):
+                x = {**rows[i], "came": (asked + timedelta(seconds=late)).isoformat()}
+                sc = again(forged(rows[:i] + [x] + rows[i + 1:]))["scope"]
+                self.assertEqual((sc["is"], sc["read"], sc["ever_came"], sc["in_time"]), ("whole", 385, 385, n))
+
+    def test_a_minute_that_comes_with_the_next_one_is_late(self):
+        def feed(real, clock):
+            def f(sym, s, e):
+                got = real(sym, s, e)
+                if not utc(10, 15) <= clock.now() < utc(10, 16):
+                    return got
+                return [b for b in got if b.ts != utc(10, 14).astimezone(ET).replace(tzinfo=None)]
+            return f
+        sc, _, _ = self.covers(feed=feed, minutes=400)       # 10:14 comes with the answer of 10:16
+        self.assertEqual((sc["is"], sc["ever_came"], sc["in_time"]), ("whole", 385, 384))
+
+    def test_an_unfinished_minute_has_not_come(self):
+        """10:14 is shown only while it runs, by an answer of 10:14:02, and never again."""
+        gap = utc(10, 14).astimezone(ET).replace(tzinfo=None)
+
+        def feed(real, clock):
+            def f(sym, s, e):
+                got = [b for b in real(sym, s, e) if b.ts != gap]
+                return got + [replace(got[-1], ts=gap)] if utc(10, 14) <= clock.now() < utc(10, 15) else got
+            return f
+        sc, _, text = self.covers(feed=feed, minutes=400)
+        self.assertTrue(any(b[1] == gap.isoformat() for x in parsed(text) if x["kind"] == "bars" for b in x["bars"]))
+        self.assertEqual((sc["is"], sc["ever_came"], sc["in_time"]), ("whole", 384, 384))
 
     def test_an_early_end_a_late_start_and_a_stop_are_part_of_a_day(self):
         sc, says, _ = self.covers(minutes=10)
         self.assertEqual((sc["is"], sc["ended"], sc["read"], says), ("part", "handoff", 5, "match"))
         sc, _, _ = self.covers(start=utc(10, 47), minutes=400)
         self.assertEqual((sc["is"], sc["ended"], sc["read"]), ("part", "session_end", 308))
+        self.assertEqual((sc["ever_came"], sc["in_time"]), (308, 308))                               # the minutes before it came too, unasked
 
         def stop(r):
             asked = [0]

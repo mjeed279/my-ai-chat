@@ -11,7 +11,8 @@ Four results are kept apart, and none stands for another:
   inputs      "complete" only when the record is whole and was made by this code with this configuration;
   scope       how much of the trading day the record covers, and how the run ended. A whole file of ten minutes is "part":
               it says nothing about the day. "whole": the run reached the session's end by itself, and every minute was
-              asked about in the minute after it. Whether the feed had a bar for it is another matter (``with_bar``);
+              asked about in the minute after it. That is no word about the feed: ``ever_came`` counts the minutes whose finished
+              bar came at any time of the run, ``in_time`` those whose bar was there while an entry on it was still allowed;
   decisions   "match" or "differ", about the decisions recorded and no others. "unknown" whenever the inputs are not complete.
               Without a single decision never a match: "no_decisions" on a whole day, "unknown" on a part of one;
   outside     ``compare``: the bars received against another source, as counts. Without it the bot vouches for itself.
@@ -228,16 +229,25 @@ def _backwards(found: list[dict]) -> bool:
 def scope(found: list[dict], cfg: dict) -> dict:
     """What part of its day a whole record covers. Counts and the kind of end, no time. The close is the calendar's: when
     the exchange closes earlier than that, the day counts as a part."""
-    here = Runner(cfg, None, None, log=lambda _: None)._local
+    r = Runner(cfg, None, None, log=lambda _: None)
+    here = r._local
     polls = [(here(datetime.fromisoformat(x["asked"])), x["bars"]) for x in found if x["kind"] == "bars"]
     day = polls[0][0].date()
     first, flat = datetime.combine(day, time(9, 30)), datetime.combine(day, close_time(day)) - FLAT
     minutes = {first + i * MINUTE for i in range((flat - first) // MINUTE)}
     read = {cut.replace(second=0, microsecond=0) - MINUTE for cut, _ in polls} & minutes
-    came = {b.ts for cut, bars in polls for b in map(bar, bars) if b.ts + MINUTE <= cut} & read
+    came: dict[datetime, datetime] = {}    # minute -> when its finished bar was first there: the arrival, not the question
+    for x in found:
+        if x["kind"] == "bars":
+            cut, there = here(datetime.fromisoformat(x["asked"])), here(datetime.fromisoformat(x["came"]))
+            for b in map(bar, x["bars"]):
+                if b.ts in read and b.ts + MINUTE <= cut:
+                    came[b.ts] = min(came.get(b.ts, there), there)
+    in_time = sum(there - (t + MINUTE) <= r.max_lateness for t, there in came.items())
     ended = found[-2]["ended"] if found[-2]["kind"] == "ran" else "not said"
     whole = ended == "session_end" and read == minutes
-    return {"is": "whole" if whole else "part", "ended": ended, "minutes": len(minutes), "read": len(read), "with_bar": len(came)}
+    return {"is": "whole" if whole else "part", "ended": ended, "minutes": len(minutes), "read": len(read),
+            "ever_came": len(came), "in_time": in_time}
 
 
 def _again(found: list[dict], cfg: dict) -> tuple[dict, dict[datetime, Bar], dict[datetime, Bar]]:

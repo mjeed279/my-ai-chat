@@ -1,0 +1,184 @@
+{
+ "note": "history read again now, not what the bot received live; counts only; no strategy result",
+ "symbol": "QQQ",
+ "feed": "iex",
+ "sample": [
+  "2020-09-01",
+  "2023-12-29"
+ ],
+ "commit": "1398b5e9ae2d9ad708c4dbf3d6c5b94cafa7d20d",
+ "code_sha256": {
+  "decisions.py": "ad5bab898825a4956cf84be2ed1e46e33384a729c88bc5d6caefdc0a288d6fbc",
+  "live_guard.py": "e618b64618f060e9bf80b5c96cd53f4a8a6ab9655ab20834a83313dd1db9bfde",
+  "strategies/noise.py": "52ccea234ddf5c81302254197c2a418be87d1f38ca5f3d3f5d2352b533dde54b",
+  "hours.py": "c21d620b4c2505a361eebf3e2df86a39ed8d2ddfdc20a5eee87d7038e4b2be6e",
+  "data.py": "73366de0125c19f5a8ee019ae8a9a362242fd98c3ffe4f93219d0dc3e68110a7",
+  "coverage.py": "1ff15e8a2372e049e36acd8bc46e5b2204b1318a2f58fd9ae9db8fab29aac2b0"
+ },
+ "bars_sha256": "78839c7c9c40d8c42c4c3598a8505cae6b889435d4b9ef995cb7dca7c919f0af",
+ "read_errors": {},
+ "full_days": {
+  "sessions": 832,
+  "unread": 0,
+  "read": 832,
+  "own": 267,
+  "flat": 0,
+  "long": 0,
+  "short": 0,
+  "minutes": {
+   "open": {
+    "ok": 832
+   },
+   "bell": {
+    "missing": 881,
+    "ok": 8502,
+    "undetermined": 601
+   },
+   "close": {
+    "ok": 831,
+    "undetermined": 1
+   }
+  },
+  "minutes_without_a_bar": 28335,
+  "undetermined_minutes": 18695,
+  "sessions_without_a_gap": 17
+ },
+ "half_days": {
+  "sessions": 6,
+  "unread": 0,
+  "read": 6,
+  "own": 5,
+  "flat": 0,
+  "long": 0,
+  "short": 0,
+  "minutes": {
+   "open": {
+    "ok": 6
+   },
+   "bell": {
+    "ok": 35,
+    "undetermined": 1
+   },
+   "close": {
+    "ok": 6
+   }
+  },
+  "minutes_without_a_bar": 80,
+  "undetermined_minutes": 61,
+  "sessions_without_a_gap": 0
+ },
+ "full_days_by_year": {
+  "2020": {
+   "sessions": 83,
+   "unread": 0,
+   "read": 83,
+   "own": 11,
+   "flat": 0,
+   "long": 0,
+   "short": 0,
+   "minutes": {
+    "open": {
+     "ok": 83
+    },
+    "bell": {
+     "missing": 132,
+     "ok": 771,
+     "undetermined": 93
+    },
+    "close": {
+     "ok": 83
+    }
+   },
+   "minutes_without_a_bar": 4210,
+   "undetermined_minutes": 2600,
+   "sessions_without_a_gap": 0
+  },
+  "2021": {
+   "sessions": 251,
+   "unread": 0,
+   "read": 251,
+   "own": 29,
+   "flat": 0,
+   "long": 0,
+   "short": 0,
+   "minutes": {
+    "open": {
+     "ok": 251
+    },
+    "bell": {
+     "missing": 526,
+     "ok": 2218,
+     "undetermined": 268
+    },
+    "close": {
+     "ok": 250,
+     "undetermined": 1
+    }
+   },
+   "minutes_without_a_bar": 16153,
+   "undetermined_minutes": 9023,
+   "sessions_without_a_gap": 1
+  },
+  "2022": {
+   "sessions": 250,
+   "unread": 0,
+   "read": 250,
+   "own": 126,
+   "flat": 0,
+   "long": 0,
+   "short": 0,
+   "minutes": {
+    "open": {
+     "ok": 250
+    },
+    "bell": {
+     "missing": 104,
+     "ok": 2783,
+     "undetermined": 113
+    },
+    "close": {
+     "ok": 250
+    }
+   },
+   "minutes_without_a_bar": 3703,
+   "undetermined_minutes": 3260,
+   "sessions_without_a_gap": 13
+  },
+  "2023": {
+   "sessions": 248,
+   "unread": 0,
+   "read": 248,
+   "own": 101,
+   "flat": 0,
+   "long": 0,
+   "short": 0,
+   "minutes": {
+    "open": {
+     "ok": 248
+    },
+    "bell": {
+     "missing": 119,
+     "ok": 2730,
+     "undetermined": 127
+    },
+    "close": {
+     "ok": 248
+    }
+   },
+   "minutes_without_a_bar": 4269,
+   "undetermined_minutes": 3812,
+   "sessions_without_a_gap": 3
+  }
+ },
+ "flat_lost_by": {
+  "own and warm-up: missing + undetermined": 565,
+  "own: missing": 1,
+  "warm-up: missing + undetermined": 271,
+  "warm-up: undetermined": 1
+ },
+ "missing_needed_minutes": {
+  "trades in the history": 623,
+  "no trade in the history": 258,
+  "not asked": 0
+ }
+}

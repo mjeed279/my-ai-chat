@@ -44,21 +44,26 @@ def main(argv=None):
     one = day + night
     u, vol = p.universe, np.clip(G.rstd(p.ret, 63), .008, .15)
     ext = lambda x, c: (G.crank(x, u) > c)                                                                # noqa: E731
-    e = {"results": f["n_results"] > 0, "report": f["n_report1"] > 0, "offering": f["n_offering1"] > 0, "holder": f["n_holder1"] > 0, "late": f["n_late1"] > 0, "other8k": f["n_other8k1"] > 0}
-    after = G.lag(e["results"].astype(np.float32), 1) > 0
-    for name, x in (("ret", p.ret), ("night", p.night), ("day", p.day)):
-        z = x / vol
-        for c in (1, 2, 4):
-            e[f"results_{name}_up{c}"], e[f"results_{name}_down{c}"] = after & (z > c), after & (z < -c)
-    e["gapped_up_faded"], e["gapped_down_bought"] = after & (p.night / vol > 1) & (p.day < 0), after & (p.night / vol < -1) & (p.day > 0)
-    e["before_results"] = (f["n_since_results"] >= 58) & (f["n_since_results"] <= 62)
-    for w in (1, 5, 21):
-        b, s = f[f"n_bought{w}"], f[f"n_sold{w}"]
-        e[f"insider_buy{w}"], e[f"insider_buy_big{w}"], e[f"insider_sale{w}"], e[f"insider_sale_big{w}"] = b > 0, b > .01, s > 0, s > .1
-        e[f"insider_cluster{w}"] = f[f"n_buyers{w}"] >= 3
+    e = {}
+    if "n_results" in f:
+        e = {"results": f["n_results"] > 0, "report": f["n_report1"] > 0, "offering": f["n_offering1"] > 0, "holder": f["n_holder1"] > 0, "late": f["n_late1"] > 0, "other8k": f["n_other8k1"] > 0}
+        after = G.lag(e["results"].astype(np.float32), 1) > 0
+        for name, x in (("ret", p.ret), ("night", p.night), ("day", p.day)):
+            z = x / vol
+            for c in (1, 2, 4):
+                e[f"results_{name}_up{c}"], e[f"results_{name}_down{c}"] = after & (z > c), after & (z < -c)
+        e["gapped_up_faded"], e["gapped_down_bought"] = after & (p.night / vol > 1) & (p.day < 0), after & (p.night / vol < -1) & (p.day > 0)
+        e["before_results"] = (f["n_since_results"] >= 58) & (f["n_since_results"] <= 62)
+        for w in (1, 5, 21):
+            b, s = f[f"n_bought{w}"], f[f"n_sold{w}"]
+            e[f"insider_buy{w}"], e[f"insider_buy_big{w}"], e[f"insider_sale{w}"], e[f"insider_sale_big{w}"] = b > 0, b > .01, s > 0, s > .1
+            e[f"insider_cluster{w}"] = f[f"n_buyers{w}"] >= 3
     for w in (1, 3, 5, 21):
         e[f"short_much{w}"], e[f"short_little{w}"] = ext(f[f"n_short{w}"], .9), ext(-f[f"n_short{w}"], .9)
     e["short_burst"], e["short_gone"] = f["n_short_shock"] > 2, f["n_short_shock"] < -2
+    for w in (1, 5, 21):
+        e[f"off_much{w}"], e[f"off_little{w}"] = ext(f[f"n_off{w}"], .9), ext(-f[f"n_off{w}"], .9)
+    e["off_burst"] = ext(f["n_off_new"], .95)
     when = {"": np.ones((T, N), bool), "fallen": ext(-G.rsum(p.ret, 21), .5), "risen": ext(G.rsum(p.ret, 21), .5), "large": p.place < 300, "small": p.place >= 500, "just_down": p.ret / vol < -1, "just_up": p.ret / vol > 1, "volume": p.v / G.lag(p.adv, 1) > 2}
     cost, years, rows, series = S.costs(p), np.array([d[:4] for d in p.days[start:-3]]), [], []
     for (name, x), (cond, c), hold in itertools.product(e.items(), when.items(), ("day", "night", 1, 3, 5, 10, 21, 63)):

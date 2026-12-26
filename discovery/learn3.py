@@ -199,20 +199,22 @@ def paid(a, w, what, bps):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("part", "0/6"), ("last", "2021-12-31"), ("out", "out"), ("news", ""), ("pre", ""), ("late", ""), ("heads", ""), ("refit", 12), ("window", 99), ("first", 2), ("iterations", 600)):
+    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("part", "0/6"), ("last", "2021-12-31"), ("out", "out"), ("news", ""), ("pre", ""), ("late", ""), ("heads", ""), ("jobs", ""), ("weight", 0.0), ("window", 99), ("refit", 12), ("first", 2), ("iterations", 600)):
         ap.add_argument("--" + k, default=d, type=type(d))
     a = ap.parse_args(argv)
     if a.last >= S.HOLDOUT:
         raise SystemExit("these years are kept back")
     from catboost import CatBoostRegressor
     i = int(a.part.split("/")[0])
-    what, depth, seed = JOBS[i]
+    jobs = [(w, int(d), int(z)) for w, d, z in (x.split(":") for x in a.jobs.split(","))] if a.jobs else JOBS
+    what, depth, seed = jobs[i]
     p, t0 = G.Panel(a.panel, last=a.last), time.time()
     au, q = Auctions(a.auctions, p), Neutral(p)
     y = target(au, q, what)
     ti, pi = np.nonzero(q.ok)
     ni, y = q.idx[ti, pi], y[ti, pi].astype(np.float32)
     fine = au.can[what][ti, ni]
+    heavy = np.clip(q.vol[ti, pi] / 0.025, .2, 4) ** a.weight                      # the wide movers pay for their costs: learn them harder
     extra = (news_blocks(a.news, p) if a.news else {}) | (morning_blocks(a.pre, p, au, what) if a.pre else {}) | (late_blocks(a.late, p, au) if a.late and what == "night" else {})
     if a.heads:
         h, new, every = headline_blocks(a.heads, p)
@@ -230,7 +232,7 @@ def main(argv=None):
         first = int(np.flatnonzero(years == year)[0])
         tr, te = np.flatnonzero((ti < first - 4) & (ti >= first - 252 * a.window) & fine), np.flatnonzero(years[ti] == year)
         c = CatBoostRegressor(iterations=a.iterations, depth=depth, learning_rate=0.03, l2_leaf_reg=50, subsample=0.4, rsm=0.25, bootstrap_type="Bernoulli", random_seed=seed, thread_count=-1, verbose=False)
-        c.fit(X[tr].astype(np.float32), y[tr])
+        c.fit(X[tr].astype(np.float32), y[tr], sample_weight=heavy[tr] if a.weight else None)
         f = c.predict(X[te].astype(np.float32))
         pred[ti[te], ni[te]] = f
         print(f"{what} depth {depth} {year}: correlation {np.corrcoef(f, y[te])[0, 1]:.4f}, {time.time() - t0:.0f} s; " + str(sorted(zip(np.round(c.get_feature_importance(), 1).tolist(), names))[::-1][:8]), flush=True)

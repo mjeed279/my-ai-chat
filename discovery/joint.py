@@ -90,14 +90,15 @@ def account(p, au, wd, wn, equity=1e5):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("preds", ""), ("last", "2021-12-31"), ("first", ""), ("out", "out"), ("day", "6,8,10,15"), ("night", "4,6,8,10"), ("rules", "no_ssr,calm_shorts"), ("gammas", ""), ("times", "1,2")):
+    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("preds", ""), ("last", "2021-12-31"), ("first", ""), ("out", "out"), ("day", "6,8,10,15"), ("night", "4,6,8,10"), ("rules", "no_ssr,calm_shorts"), ("gammas", ""), ("caps", "0.02"), ("only", ""), ("times", "1,2")):
         ap.add_argument("--" + k, default=d, type=type(d))
     a = ap.parse_args(argv)
     if a.last >= S.HOLDOUT:
         raise SystemExit("these years are kept back")
     p = G.Panel(a.panel, last=a.last)
     au, q, rows, series = Auctions(a.auctions, p), Neutral(p), [], []
-    (pd, nd), (pn, nn) = read(a.preds, "day", len(p.days)), read(a.preds, "night", len(p.days))
+    (pd, nd), (pn, nn) = read(a.preds, "day", len(p.days)), read(a.preds, "night", len(p.days)) if a.only != "day" else (None, 0)
+    pn = pd if pn is None else pn
     on = np.flatnonzero(np.isfinite(pd).any(1) & np.isfinite(pn).any(1) & (p.days >= (a.first or "0")))
     k = on[on < len(p.days) - 2]
     for rule in a.rules.split(","):
@@ -115,12 +116,14 @@ def main(argv=None):
             series.append((g - c)[k].astype(np.float32))
             print(json.dumps(r), flush=True)
     zero = np.zeros_like(p.ret)
-    for rule, times, gamma in itertools.product(a.rules.split(","), a.times.split(",") if a.gammas else (), a.gammas.split(",")):
-        wd, wn = (chosen(x, q, p, au, what, float(gamma), float(times), rule) for x, what in ((pd, "day"), (pn, "night")))
+    for rule, times, gamma, cap in itertools.product(a.rules.split(","), a.times.split(",") if a.gammas else (), a.gammas.split(","), a.caps.split(",")):
+        wd, wn = (chosen(x, q, p, au, what, float(gamma), float(times), rule, float(cap)) if a.only in ("", what) else zero for x, what in ((pd, "day"), (pn, "night")))
         for name, d, n in (("both", wd, wn), ("day", wd, zero), ("night", zero, wn)):
+            if a.only and name != a.only:
+                continue
             d, n, turned = real_orders(p, au, d, n)
             g, c, turn = account(p, au, d, n)
-            r = {"rule": f"{rule}*{times}g{gamma} {name}", "turned": turned, "edge_day": 0.0, "edge_night": 0.0, "models": [nd, nn], "turnover": round(float(turn[k].mean()), 2), "gross_day": round(float(np.abs(d[k]).sum(1).mean()), 2), "gross_night": round(float(np.abs(n[k]).sum(1).mean()), 2),
+            r = {"rule": f"{rule}*{times}g{gamma}c{cap} {name}", "turned": turned, "edge_day": 0.0, "edge_night": 0.0, "models": [nd, nn], "turnover": round(float(turn[k].mean()), 2), "gross_day": round(float(np.abs(d[k]).sum(1).mean()), 2), "gross_night": round(float(np.abs(n[k]).sum(1).mean()), 2),
                  "names_day": round(float((np.abs(d[k]) > 1e-4).sum(1).mean()), 1), "names_night": round(float((np.abs(n[k]) > 1e-4).sum(1).mean()), 1), "left_common": round(float(np.mean([np.linalg.norm(q.Q[t, q.ok[t]].T @ (d[t, q.idx[t, q.ok[t]]] * q.vol[t, q.ok[t]])) / (np.linalg.norm(d[t, q.idx[t, q.ok[t]]] * q.vol[t, q.ok[t]]) + 1e-9) for t in k[::20]])), 3),
                  "before": B.told(g[k], p.days[k]), "real": B.told((g - c)[k], p.days[k]), "double": B.told((g - 2 * c)[k], p.days[k])}
             rows.append(r)

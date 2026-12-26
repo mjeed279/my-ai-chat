@@ -25,9 +25,41 @@ def read(folder, what, n):
     return np.mean([np.load(f)["pred"][:n].astype(np.float32) for f in files], 0), len(files)
 
 
-def chosen(pred, q, p, au, what, gamma, times=1.0, rule="no_ssr", cap=0.02, equity=1e5, steps=12):
+def best(e, v, A, fixed, k, risk, up, down, cap, price=None, tries=500, small=1e-9):
+    """The w that maximises  sum(e w - fixed |w| - k |w|^1.5 - risk w^2 / 2)  with  A'(w v) = 0,  0 <= w <= cap where ``up``, -cap <= w <= 0 where ``down``.
+    The gain is strictly concave, so there is one such w. Its prices of the common bets are the lowest point of a convex function:
+    Newton steps, each made shorter until that function falls. Not found: an error, never a book that is half ready."""
+    def book(price):
+        f = e - v * (A @ price)
+        m = np.maximum(np.abs(f) - fixed, 0)
+        r = (-1.5 * k + np.sqrt(2.25 * k * k + 4 * risk * m)) / (2 * risk)                          # m = 1.5 k sqrt(w) + risk w
+        r = np.where((f > 0) & ~up | (f < 0) & ~down, 0, np.minimum(r, np.sqrt(cap)))
+        size = r * r
+        return np.sign(f) * size, r, float((np.abs(f) * size - fixed * size - k * size * r - risk * size * size / 2).sum())
+    price = np.zeros(A.shape[1]) if price is None else np.asarray(price, np.float64)
+    w, r, high = book(price)
+    for _ in range(tries):
+        left = A.T @ (w * v)
+        if np.abs(left).max() < small:
+            return w
+        slope = np.where((r > 0) & (r < np.sqrt(cap)), 1 / (risk + .75 * k / np.maximum(r, 1e-9)), 0)
+        H = (A * (slope * v * v)[:, None]).T @ A
+        step = np.linalg.solve(H + np.eye(len(H)) * (np.trace(H) / len(H) * 1e-6 + 1e-9), left)
+        size, gain = 1.0, float(left @ step)
+        while size > 1e-12:
+            w1, r1, high1 = book(price + size * step)
+            if high1 <= high - 1e-4 * size * gain or np.abs(A.T @ (w1 * v)).max() < np.abs(left).max() * (1 - 1e-4 * size) and high1 <= high + 1e-15:
+                break
+            size /= 2
+        else:
+            raise RuntimeError(f"no best book: {np.abs(left).max()} of the common bets is left")
+        price, w, r, high = price + size * step, w1, r1, high1
+    raise RuntimeError(f"no best book after {tries} steps: {np.abs(A.T @ (w * v)).max()} of the common bets is left")
+
+
+def chosen(pred, q, p, au, what, gamma, times=1.0, rule="no_ssr", cap=0.02, equity=1e5, start=None):
     """The book that is best after its own costs: expected move less fees, less the push of the order (known from the last 21 auctions),
-    less risk; nothing left of the common bets (their prices are found by a few Newton steps); gross at most 1."""
+    less risk; nothing left of the common bets; gross at most 1. The one best book is searched until it is found (``best``), from any start."""
     buy, sell = B.allowed(p, rule)
     usual = [G.rmean(x, 21) for x in ((au.vo, au.vc) if what == "day" else (au.vc, au.vo))]
     out = np.zeros(pred.shape, np.float32)
@@ -37,20 +69,7 @@ def chosen(pred, q, p, au, what, gamma, times=1.0, rule="no_ssr", cap=0.02, equi
         e = np.nan_to_num(pred[t, j]).astype(np.float64) * 3 * v
         fixed = times * (2e-4 + S.SEC)
         k = times * 0.1 * v * sum(np.sqrt(equity / np.maximum(np.nan_to_num(x[t, j], nan=1e5), 1e5)) for x in usual)
-        up, down, price = buy[t, j], sell[t, j], np.zeros(A.shape[1])
-        risk = gamma * v * v
-        for _ in range(steps):
-            f = e - v * (A @ price)
-            m = np.abs(f) - fixed
-            # m = 1.5 k sqrt(w) + risk w
-            r = np.where(m > 0, (-1.5 * k + np.sqrt(2.25 * k * k + 4 * risk * np.maximum(m, 0))) / (2 * risk), 0)
-            w = np.sign(f) * np.minimum(r * r, cap)
-            w = np.where((w > 0) & ~up | (w < 0) & ~down, 0, w)
-            left = A.T @ (w * v)
-            free = (w != 0) & (np.abs(w) < cap)
-            slope = np.where(free, 1 / (risk + .75 * k / np.maximum(r, 1e-3)), 0)
-            H = (A * (slope * v * v)[:, None]).T @ A
-            price = price + 0.7 * np.linalg.solve(H + np.eye(len(H)) * (np.trace(H) / len(H) * .02 + 1e-9), left)
+        w = best(e, v, A, fixed, k, gamma * v * v, buy[t, j], sell[t, j], cap, None if start is None else start(t, A.shape[1]))
         out[t, j] = w / max(1.0, np.abs(w).sum())
     return out
 

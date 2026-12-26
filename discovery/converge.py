@@ -1,5 +1,5 @@
 """Is the book the same book on every machine? Development years only.   python -m discovery.converge --panel P --preds DIR
-The prices of the common bets are found by 12 Newton steps. What is left of the bets, and how far is the book from the one after 200 steps?"""
+The best book is searched from the start used and from two others far away: is it one book, and what is left of the common bets?"""
 import argparse
 import json
 
@@ -21,13 +21,14 @@ def main(argv=None):
     p = G.Panel(a.panel, last=a.last)
     au, q, pred = Auctions(a.auctions, p), Neutral(p), predictions(a.preds, "discovery/manifest.json", p.days)
     on = np.flatnonzero(np.isfinite(pred).any(1))
-    books = {n: J.chosen(pred, q, p, au, "day", GAMMA, TIMES, RULE, CAP, steps=n) for n in (12, 13, 50, 200, 201)}
-    left = {n: np.array([np.linalg.norm(q.Q[t, q.ok[t]].T @ (w[t, q.idx[t, q.ok[t]]] * q.vol[t, q.ok[t]])) / (np.linalg.norm(w[t] ) * .03 + 1e-9) for t in on]) for n, w in books.items()}
+    far = lambda size: lambda t, n: np.random.default_rng([size, int(t)]).normal(0, size / 100, n)                          # noqa: E731
+    books = {n: J.chosen(pred, q, p, au, "day", GAMMA, TIMES, RULE, CAP, start=x) for n, x in (("zero", None), ("near", far(1)), ("far", far(30)))}
+    left = {n: np.array([np.abs(q.Q[t, q.ok[t]].T @ (w[t, q.idx[t, q.ok[t]]].astype(float) * q.vol[t, q.ok[t]])).max() for t in on]) for n, w in books.items()}
     for n in books:
-        print(json.dumps({"steps": n, "left_median": round(float(np.median(left[n])), 5), "left_p99": round(float(np.quantile(left[n], .99)), 4), "left_max": round(float(left[n].max()), 3), "days_over_1pct": int((left[n] > .01).sum())}))
-    for x, y in ((12, 13), (12, 200), (50, 200), (200, 201)):
+        print(json.dumps({"start": n, "left_max": float(left[n].max()), "empty_days": int((np.abs(books[n][on]).sum(1) == 0).sum()), "gross_lowest": np.sort(np.abs(books[n][on]).sum(1))[:12].round(4).tolist()}))
+    for x, y in (("zero", "near"), ("zero", "far")):
         d = np.abs(books[x][on] - books[y][on]).sum(1) / np.maximum(np.abs(books[y][on]).sum(1), 1e-9)
-        print(json.dumps({"books": [x, y], "part_that_differs_median": round(float(np.median(d)), 5), "p99": round(float(np.quantile(d, .99)), 4), "max": round(float(d.max()), 3), "days_over_1pct": int((d > .01).sum()), "of": len(on), "worst": [str(p.days[on[i]]) for i in np.argsort(-d)[:5]]}))
+        print(json.dumps({"books": [x, y], "part_that_differs_median": float(np.median(d)), "p99": float(np.quantile(d, .99)), "max": float(d.max()), "days_over_1pct": int((d > .01).sum()), "of": len(on), "worst": [str(p.days[on[i]]) for i in np.argsort(-d)[:5]]}))
 
 
 if __name__ == "__main__":

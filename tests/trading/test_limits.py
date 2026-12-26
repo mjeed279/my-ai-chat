@@ -570,7 +570,7 @@ class Decisions(unittest.TestCase):
             a = 30 * k - 1
             for name, gone in (("window", lambda d, m, a=a: d == day and a <= m < a + 30), ("bell", lambda d, m, a=a: d == day and m == a)):
                 self.assertEqual(self.without(e, gone), (lost, 0), (k, name))
-            self.assertEqual(self.without(e, lambda d, m, a=a: d == day and m == a - 1)[0], [], k)                  # another minute is no check
+            self.assertIn(self.without(e, lambda d, m, a=a: d == day and m == a - 1)[0], ([], lost), k)             # another minute is no check, but part of the VWAP
         self.assertEqual(self.without(e, lambda d, m: d == day and m >= 59)[0], lost)      # the rest of the day
         self.assertEqual(public.verdict({"reasons": lost})["reasons"], lost)
 
@@ -592,6 +592,90 @@ class Decisions(unittest.TestCase):
         late = {"kind": "entry_sending", "order": f"p-e-{day.replace('-', '')}1558L", "t": day + "T15:59:03"}
         for bad in (early, late):
             self.assertEqual(self.without([*e, bad], lambda d, m: d == day and 209 <= m < 239)[0], ["1 decisions differ from the replay", f"decisions_not_replayed at {day}T16:00:00"])
+
+    def held(self, later, side=1, gone=(), silent=(), more=(), left=False, short=True, bell=101.5, end="15:59:00", volume=1):
+        """ChatGPT's session of 2026-12-26, or its mirror: entered at 10:00, 103 with a large volume at 10:15, and
+        ``bell`` at 10:30, ``later`` after it. By the VWAP the bot had to leave at 10:30; its log says that it stayed to the end."""
+        from trading import decisions
+        day, bars = date(2026, 12, 23), []
+        minute = lambda m: datetime(2026, 12, 23, 9, 30) + timedelta(minutes=m)  # noqa: E731
+        for i in range(21, -1, -1):
+            d = day - timedelta(days=i)
+            for m in range(390 if d.weekday() < 5 else 0):
+                p, v = 100.0, 10.0
+                if not i:
+                    p = 100.0 if m < 29 else 101.0 if m < 59 else bell if m < 60 else later
+                    p, v = (103.0, 100000.0) if m == 45 else (p, v)
+                p = p if side > 0 else 200 - p
+                if i or m not in gone:
+                    bars.append(Bar("QQQ", datetime.combine(d, time(9, 30)) + timedelta(minutes=m), p, p, p, p, v if i else v * volume))
+        log = [{"kind": "entry_sending", "order": f"p-e-202612230959{'L' if side > 0 else 'S'}", "t": "2026-12-23T10:00:03"},
+               {"kind": "exposure", "status": "ok", "start": "2026-12-23T10:00:04", "end": "2026-12-23T10:30:04" if left else f"2026-12-23T{end}"}, *more]
+        if left:
+            log.append({"kind": "flatten", "reason": "noise trail", "t": "2026-12-23T10:30:03"})
+        return decisions.differences(str(day), NoiseBoundaryMomentum(allow_short=short), bars, log, datetime.fromisoformat, datetime(2026, 12, 23, 16), BarFilter(), frozenset(minute(m) for m in silent))[0]
+
+    LOST = ["decisions_not_replayed at 2026-12-23T16:00:00"]
+
+    def test_a_minute_that_may_have_turned_the_vwap_is_no_agreement(self):
+        """ChatGPT, 2026-12-26: without 10:15 alone the exit of 10:30 was gone from the replay, and the day agreed."""
+        differ = ["1 decisions differ from the replay"]
+        for side in (1, -1):
+            self.assertEqual(self.held(103.0, side), differ)
+            for m in (1, 45, 44, 58):                             # large or small: nobody knows which it was
+                self.assertEqual(self.held(103.0, side, gone=(m,)), self.LOST, (side, m))
+            self.assertEqual(self.held(103.0, side, gone=(44,), silent=(44,)), differ)              # proven: nothing traded in it
+            self.assertEqual(self.held(103.0, side, gone=(44, 45), silent=(44,)), self.LOST)        # of the other one nothing is known
+            self.assertEqual(self.held(103.0, side, gone=(59,), silent=(59,)), self.LOST)           # the bell's own minute
+
+    def test_a_gap_hides_nothing_that_no_vwap_could_change(self):
+        for side in (1, -1):
+            for gone in ((), (45,)):                              # back inside the area: out at any VWAP
+                self.assertRegex(self.held(99.0, side, gone, bell=99.0)[0], r"^\d+ decisions differ from the replay$")
+                if side > 0:                                       # flat below the area, a bot that may short would have to
+                    self.assertEqual(self.held(99.0, side, gone, left=True, short=False, bell=99.0), [])
+            again = {"kind": "entry_sending", "order": "p-e-202612231029L", "t": "2026-12-23T10:30:03"}
+            self.assertEqual(self.held(103.0, side, (45,), more=(again,)), ["1 decisions differ from the replay", *self.LOST])      # an entry while it held
+            # Wrong at any VWAP: that check has been judged, and nothing else of the day hangs on the gap.
+            self.assertEqual(self.held(100.0, side, (45,), more=(again,), end="10:45:00"), ["1 decisions differ from the replay"])
+
+    def test_the_area_alone_knows_no_volume(self):
+        from trading import decisions
+        s, start = NoiseBoundaryMomentum(), datetime(2026, 1, 5, 9, 30)
+        for m in range(29):
+            s.on_bar(Bar("QQQ", start + timedelta(minutes=m), 100, 100, 100, 100, 10.0), None)
+        b = Bar("QQQ", start + timedelta(minutes=29), 101, 104, 101, 101, 1e6)         # its own mean price is above its close
+        self.assertEqual((decisions.answers(s, b, 1), decisions.by_area(s, b, 1)), ({1}, {0}))
+
+    def test_a_session_without_a_volume_is_not_replayed(self):
+        self.assertEqual(self.held(103.0, volume=0), self.LOST)
+
+    def test_a_minute_less_never_accuses_a_faultless_bot(self):
+        from trading import decisions
+        seen = set()
+        for day, e in self.logs.items():
+            for m in (10, 100, 200, 300):
+                lost = datetime.fromisoformat(day + "T09:30:00") + timedelta(minutes=m)
+                rows = [b for b in self.bars if str(b.ts.date()) <= day and b.ts != lost]
+                got = decisions.differences(day, NoiseBoundaryMomentum(allow_short=True), rows, e, datetime.fromisoformat, datetime.fromisoformat(f"{day}T16:00:00"))[0]
+                self.assertIn(got, ([], [f"decisions_not_replayed at {day}T16:00:00"]), (day, m))
+                seen.add(bool(got))
+        self.assertEqual(seen, {True, False})
+
+    def test_ready_asks_what_the_strategy_has_and_not_what_it_says(self):
+        from trading import decisions
+        def at(volume=10.0, days=15, **k):
+            s, start = NoiseBoundaryMomentum(allow_short=True, **k), datetime(2026, 1, 5, 9, 30)
+            dates = [d for d in (start + timedelta(days=i) for i in range(40)) if d.weekday() < 5][:days]
+            for d in dates:
+                for m in range(390 if d != dates[-1] else 29):
+                    s.on_bar(Bar("QQQ", d + timedelta(minutes=m), 100, 100, 100, 100, volume if d == dates[-1] else 10.0), None)
+            b = Bar("QQQ", dates[-1] + timedelta(minutes=29), 100, 100, 100, 100, volume)
+            return decisions.ready(s, b, 0), decisions.ready(s, b, 1)
+        self.assertEqual(at(), (True, True))
+        self.assertEqual(at(volume=0.0), (False, True))           # no VWAP, no entry; an exit needs none
+        self.assertEqual(at(days=9), (False, False))
+        self.assertEqual(at(trade_from=date(2027, 1, 1)), (True, True))      # silent by its rule, not for want of data
 
     def test_a_bar_that_the_bots_filter_drops_is_not_missing(self):
         """The bot's own filter dropped it too, and the bot decided at the next minute."""

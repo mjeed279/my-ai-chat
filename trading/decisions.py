@@ -21,7 +21,13 @@ Two things may come between the bell and the bot, and neither is a wrong decisio
 A check that cannot be asked again is no agreement. Every check of the session is expected (``expected``), and one is
 ``not replayed``, never a difference and never silence, when
 - the history lacks the minute that closed at its bell, or the session's first minute, which every check is measured from;
-- the strategy could not have entered there at any price (``blind``): its warm-up or the close before that day is missing.
+- the strategy lacked what it decides by (``ready``): the session's open, the close before it, enough warm-up, and
+  for an entry a volume;
+- it held a position, a minute since the open is missing, and the answer hangs on the session's VWAP (``by_area``): one
+  minute with a large volume can turn it, so no number of missing minutes is small enough. An entry asks only whether
+  there was a volume at all, and an exit that the noise area alone demands comes at any VWAP: both are judged as always.
+A minute is no gap when the caller has evidence that nothing traded in it (``silent``). That its bar is missing is none,
+and the minute at the bell and the first one are needed even so.
 One such check is enough: the day has no whole evidence.
 The result is sentences without a price, a side or a time but the close (``public.py``), and the number of the undecided.
 """
@@ -90,13 +96,22 @@ def expected(bell: datetime, close: datetime) -> list[int]:
     return [k for k in range(1, 24 * 60 // EVERY) if bell + timedelta(minutes=EVERY * k) < close - timedelta(minutes=5)]
 
 
-def blind(strategy, bar: Bar) -> bool:
-    """Flat, it would enter neither at half this close nor half above it: no price could have made it speak."""
-    for x in (0.5, 1.5):
-        c = bar.close * x
-        if any(s.side for s in copy.deepcopy(strategy).on_bar(replace(bar, close=c, high=max(bar.high, c), low=min(bar.low, c)), None) or []):
-            return False
-    return True
+def ready(strategy, bar: Bar, side: int) -> bool:
+    """Has it at this bar what it decides by? Asked of its state, not of its signals: silence may be its answer."""
+    after = copy.deepcopy(strategy)
+    after.on_bar(bar, None)
+    d = after.today[bar.symbol]
+    check = int((bar.ts + timedelta(minutes=1) - datetime.combine(d.date, after.session_open)).total_seconds() // 60) // after.every
+    return d.valid and d.prev_close is not None and after.sigma(bar.symbol, check) is not None and (side != 0 or d.vol > 0)
+
+
+def by_area(strategy, bar: Bar, side: int) -> set[int]:
+    """``answers`` without a VWAP. {1}: it leaves whatever the VWAP was, for a VWAP can only add a reason to leave."""
+    bare = copy.deepcopy(strategy)
+    d = bare.today.get(bar.symbol)
+    if d is not None:
+        d.pv = d.vol = 0.0
+    return answers(bare, replace(bar, volume=0.0), side)
 
 
 def corrections(events: list[dict], day: str, local) -> list[tuple[datetime, datetime, datetime | None]]:
@@ -120,10 +135,10 @@ def corrections(events: list[dict], day: str, local) -> list[tuple[datetime, dat
     return out + ([(refused, datetime.max, None)] if refused else [])
 
 
-def differences(day: str, strategy, bars: list[Bar], events: list[dict], local, close: datetime, filt=None) -> tuple[list[str], int]:
+def differences(day: str, strategy, bars: list[Bar], events: list[dict], local, close: datetime, filt=None, silent=frozenset()) -> tuple[list[str], int]:
     """(what does not agree, [] when nothing; how many decisions are undecided). ``strategy``: a fresh one, as the
     bot makes it. ``bars``: its warm-up and that day, regular session. ``close``: the end of that session, New York.
-    ``filt``: a fresh ``BarFilter`` of the bot."""
+    ``filt``: a fresh ``BarFilter`` of the bot. ``silent``: the minutes (their start, New York) proven to be without a trade."""
     tried, held, left, known = said(events, day, local)
     came = {b.ts for b in bars}                          # before the filter: what it drops here the bot's own dropped too
     if filt is not None:
@@ -144,13 +159,13 @@ def differences(day: str, strategy, bars: list[Bar], events: list[dict], local, 
         k = int((t - bell).total_seconds() // 60) // EVERY
         if b.ts.date() == bell.date() and k > seen and t < close - timedelta(minutes=5):
             seen = k
-            if k not in whole or blind(strategy, b):
+            now = next(((a, z) for a, z in held if a <= t < z), None)
+            if k not in whole or not ready(strategy, b, 0 if now is None else 1):
                 strategy.on_bar(b, None)
                 continue
-            replayed.add(k)
+            hidden = False                                       # does the answer hang on a minute that nobody has?
             mine = tried.get(k, set())
             flat = lambda: mine <= answers(strategy, b, 0) - {0} if mine else 0 in answers(strategy, b, 0)  # noqa: E731, B023
-            now = next(((a, z) for a, z in held if a <= t < z), None)
             if now is None:
                 good = flat()
             else:
@@ -158,7 +173,14 @@ def differences(day: str, strategy, bars: list[Bar], events: list[dict], local, 
                 gone = any(timedelta(0) <= x - t <= WAIT for x in left)
                 want = answers(strategy, b, side) if side else set()
                 stopped = not gone and now[1] - t <= ACTS_WITHIN and not any(t <= x <= t + WAIT for x in other)
-                good = 1 in want and flat() if stopped and (mine or 1 in want) else int(gone) in want and not mine
+                fits = lambda w: 1 in w and flat() if stopped and (mine or 1 in w) else int(gone) in w and not mine  # noqa: E731, B023
+                good = fits(want)
+                gap = any(m not in came and m not in silent for m in (bell + timedelta(minutes=i) for i in range(int((t - bell).total_seconds() // 60))))
+                if side and gap and by_area(strategy, b, side) != {1}:
+                    either = {fits({0}), fits({1})}              # what is wrong, or right, at any VWAP is still judged
+                    hidden, good = len(either) > 1, True in either
+            if not hidden:
+                replayed.add(k)
             if not good:
                 if any(a <= t <= z and (first is None or first <= b.ts) for a, z, first in fixed):
                     undecided += 1

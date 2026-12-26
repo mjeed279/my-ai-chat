@@ -1,0 +1,44 @@
+name: Strategy search, data (research only, sends no orders)
+on:
+  push:
+    branches: [claude/alpha-search]
+    paths: ['discovery/data.json']
+permissions:
+  contents: read
+concurrency:
+  group: discovery-data-${{ github.sha }}
+jobs:
+  data:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 330
+    env:
+      ALPACA_PAPER_KEY_ID: ${{ secrets.ALPACA_PAPER_KEY_ID }}
+      ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          echo "CMD=$(python -c "import json;print(json.load(open('discovery/data.json'))['cmd'])")" >> "$GITHUB_ENV"
+          echo "SAVE=$(python -c "import json;print(json.load(open('discovery/data.json')).get('save') or 'none')")" >> "$GITHUB_ENV"
+      - uses: actions/cache/restore@v4
+        with:
+          path: data/panel.npz
+          key: panel-d1
+          fail-on-cache-miss: true
+      - run: |
+          pip install -q --require-hashes --only-binary :all: -r trading/requirements-ml.lock.txt
+          mkdir -p out && python -m $CMD --panel data/panel.npz --out out
+      - if: env.SAVE != 'none'
+        uses: actions/cache/save@v4
+        with:
+          path: out
+          key: ${{ env.SAVE }}
+      - if: env.SAVE == 'none'
+        uses: actions/upload-artifact@v4
+        with:
+          name: data-result
+          path: out

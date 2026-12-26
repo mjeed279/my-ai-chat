@@ -70,7 +70,8 @@ def morning_blocks(path, p, a, what, pit=False):
     last, volume, mean, first = get("p912"), get("v912"), get("w912"), get("first")
     gap = last * factor / before - 1
     if pit:                                                                                # raw price against raw price; nothing that was adjusted later
-        gap = np.where(announced(p), np.nan, last / G.lag(p.raw, 1) - 1)
+        gap = last / G.lag(p.raw, 1) - 1
+        gap = np.where(np.abs(gap) > .3, np.nan, gap) if pit == 2 else np.where(announced(p), np.nan, gap)      # 2: a split is only what can be seen at 09:12
     gap[np.abs(gap) > 1] = np.nan
     x = {"m_gap": gap, "m_gap_vwap": last / mean - 1, "m_gap_way": last / first - 1, "m_volume": np.log(np.nan_to_num(volume) + 1) - np.log(G.lag(p.adv, 1) + 1), "m_volume_shock": np.log(np.nan_to_num(volume) + 1e4) - np.log(G.lag(G.rmean(np.nan_to_num(volume), 21), 1) + 1e4)}
     x["m_quiet_gap"] = gap / (1 + np.nan_to_num(volume) / (G.lag(p.adv, 1) * .01 + 1))
@@ -265,7 +266,7 @@ def main(argv=None):
     ni, y = q.idx[ti, pi], y[ti, pi].astype(np.float32)
     fine = au.can[what][ti, ni]
     heavy = np.clip(q.vol[ti, pi] / 0.025, .2, 4) ** a.weight                      # the wide movers pay for their costs: learn them harder
-    extra = (news_blocks(a.news, p) if a.news else {}) | (morning_blocks(a.pre, p, au, what, bool(a.pit)) if a.pre else {}) | (late_blocks(a.late, p, au) if a.late and what == "night" else {})
+    extra = (news_blocks(a.news, p) if a.news else {}) | (morning_blocks(a.pre, p, au, what, a.pit) if a.pre else {}) | (late_blocks(a.late, p, au) if a.late and what == "night" else {})
     if a.heads:
         h, new, every = headline_blocks(a.heads, p)
         vol = G.rstd(p.ret, 63)

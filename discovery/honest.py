@@ -1,4 +1,4 @@
-"""The day book kept like a ledger, order by order, with exits that could really have been made. (v4 of the accounts)
+"""The day book kept like a ledger, order by order, with exits that could really have been made. (v5 of the accounts)
 
     python -m discovery.honest --panel P --auctions A --pre F --preds DIR --manifest discovery/manifest.json --first 2019-01-02 --last 2023-12-29 --out out
 
@@ -6,8 +6,13 @@ Dates are the days of the trades, not of the decisions.
 - An order for the opening auction is filled if the auction was printed. If that print is 20 % or more away from the tape, the trade is kept
   and the WORSE of the two prices for us is taken. The closing auction likewise.
 - No closing auction: the position is stuck. It is valued at the last price but sold only in the next opening auction there is, at three
-  times the usual cost; none in ten sessions: all of it is lost. Every such night is counted as a breach of "no positions overnight".
-- Shares are counted from the raw price of 09:12, or the raw close of the evening. No trade on the day of a split or of a dividend over 0.2 %.
+  times the usual cost; none in ten sessions, or no data to show one: all of it is lost. Every such night is counted as a breach of "no
+  positions overnight". The result is booked on the day of the exit; an exit after the last day that is judged is booked on that last day
+  and counted. Prices after the last day serve for nothing else. Every cent of every position must be in the series, or the run stops.
+- What is stuck takes up the account: its last value and the new orders together stay within it, because its sale in an opening auction does
+  not pay for the purchases of the same auction. New orders are cut in proportion, before the opening, by what is known then.
+- Shares are counted from the raw price of 09:12, or the raw close of the evening. No trade if
+  the price of 09:12 is over 30 % away from the raw close (a split, or a storm): seen that morning, nothing is taken from later adjustments.
 - Fall of the account from its highest value, the starting balance included, in parts of the starting balance.
 - t: Newey-West with 10 lags, fixed. Bootstrap: stationary, blocks of 10 days on average, 10,000 draws, seed 20261226."""
 import argparse
@@ -20,7 +25,7 @@ import numpy as np
 from discovery import joint as J
 from discovery import score as S
 from discovery import signals as G
-from discovery.learn3 import Auctions, announced
+from discovery.learn3 import Auctions
 from discovery.risk import Neutral
 
 GAMMA, TIMES, RULE, CAP, EQUITY, LAGS, BLOCK, DRAWS, SEED = 100.0, 2.0, "no_ssr", 0.02, 1e5, 10, 10, 10000, 20261226
@@ -94,33 +99,40 @@ class Ledger:
         self.p, self.f, self.n = p, f, n
         self.ao, self.ac, self.vo, self.vc = x["ao"][:n] / f, x["ac"][:n] / f, x["vo"][:n], x["vc"][:n]
         self.open, self.close = p.o / f, p.raw
-        self.ex = announced(p)
         m = np.full_like(p.raw, np.nan)
         k = min(n, len(pre["days"]))
         m[:k] = pre["p912"][:k]
         self.morning = m
+        with np.errstate(all="ignore"):
+            self.ex = np.abs(m / G.lag(p.raw, 1) - 1) > .3                             # what the raw prices themselves say at 09:12
         self.sigma = np.nan_to_num(np.clip(G.rstd(p.ret, 63), .005, .3), nan=.05)
 
     def run(self, wish, on, equity=EQUITY, push=.1, base=1e-4, drop=None, part=None):
         """``wish``: rows of decisions. Returns the day's result, its cost, both in parts of the equity and by day of trade, and the notes."""
         gain, cost, late = np.zeros(self.n), np.zeros(self.n), []
         names = np.zeros((2, wish.shape[1]))
-        big, gross, trades, notes, short_gain = 0.0, [], 0, {"stuck": 0, "lost": 0, "far_open": 0, "far_close": 0, "no_trade_split_or_dividend": 0, "no_opening_auction": 0, "stuck_gain": 0.0, "far_gain": 0.0, "stuck_dollars_max": 0.0}, np.zeros(wish.shape[1])
+        big, gross, trades, notes, short_gain = 0.0, [], 0, {"stuck": 0, "lost": 0, "far_open": 0, "far_close": 0, "no_trade_gap_over_30pct": 0, "no_opening_auction": 0, "stuck_gain": 0.0, "far_gain": 0.0, "stuck_dollars_max": 0.0, "settled_after_the_end": 0, "settled_after_the_end_gain": 0.0, "days_cut_for_room": 0}, np.zeros(wish.shape[1])
+        end, held, items = int(max(on)) + 1, [], 0.0                                           # held: (first day it is free again, dollars at the last price)
         for t in on:
             d, stuck = t + 1, 0.0
             j = np.flatnonzero(wish[t])
+            room = sum(v for y, v in held if y >= d) / equity                                  # sold in this very opening: still in the way
             if not len(j):
-                gross.append(0.0)
+                gross.append(room)
                 continue
             w = wish[t, j].astype(float)
             ref = np.where(np.isfinite(self.morning[d, j]) & (self.morning[d, j] > 0), self.morning[d, j], self.close[t, j]).astype(float)
+            planned = np.abs(w).sum()
+            if planned + room > 1 and room > 0:
+                w = w * max(0.0, 1 - room) / planned
+                notes["days_cut_for_room"] += 1
             shares = np.round(w * equity / np.maximum(ref, 1))
             if part is not None:
                 shares = np.trunc(shares * part[t, j])
             if drop is not None:
                 shares = np.where(drop[t, j], 0, shares)
             ex = self.ex[d, j] & (shares != 0)
-            notes["no_trade_split_or_dividend"] += int(ex.sum())
+            notes["no_trade_gap_over_30pct"] += int(ex.sum())
             miss = ~np.isfinite(self.ao[d, j]) & (shares != 0) & ~ex
             notes["no_opening_auction"] += int(miss.sum())
             shares = np.where(ex | miss, 0, shares)
@@ -144,6 +156,10 @@ class Ledger:
             g = shares * (np.where(none, 0, out) - entry)
             for i in np.flatnonzero(none):
                 y = next((y for y in range(d + 1, min(d + 11, self.n)) if np.isfinite(self.ao[y, j[i]])), None)
+                value = abs(shares[i]) * float(last[i] if np.isfinite(last[i]) else entry[i])
+                held.append((y if y is not None else d + 10, value))
+                if y is not None and y > end:
+                    notes["settled_after_the_end"] += 1
                 notes["stuck"] += 1
                 stuck += size[i]
                 if y is None:
@@ -156,31 +172,38 @@ class Ledger:
                     g[i] = shares[i] * (float(self.ao[y, j[i]]) * split - entry[i])
                     back[i] *= 3
                     late.append((str(self.p.names[j[i]]), str(self.p.days[d]), str(self.p.days[y]), round(float(g[i]))))
-                    gain[y] += g[i]
-                    cost[y] += back[i]
+                    gain[min(y, end)] += g[i]
+                    cost[min(y, end)] += back[i]
+                    if y > end:
+                        notes["settled_after_the_end_gain"] += float(g[i] - back[i])
                 notes["stuck_gain"] += float(g[i])
             fine = ~none
             gain[d] += g[fine].sum()
             cost[d] += fee.sum() + back[fine].sum()
             notes["far_gain"] += float(g[far | farc].sum())
             notes["stuck_dollars_max"] = max(notes["stuck_dollars_max"], stuck)
+            items += float((g - fee - back).sum())
             np.add.at(names[0], j, g - fee - back)
             np.add.at(short_gain, j[side < 0], (g - fee - back)[side < 0])
             trades += len(j)
-            gross.append(size.sum() / equity)
+            gross.append(size.sum() / equity + room)
             big = max(big, float(size.max() / equity) if len(size) else 0)
         notes |= {"trades": trades, "gross": round(float(np.mean(gross)), 3), "gross_max": round(float(np.max(gross)), 3), "largest_position": round(big, 4), "trades_a_day": round(trades / len(on), 1)}
-        for q in ("stuck_gain", "far_gain", "stuck_dollars_max"):
-            notes[q] = round(notes[q])
         d = np.asarray(on) + 1
+        if abs(gain[d].sum() - cost[d].sum() - items) > 1e-6 * max(1, abs(items)) + .01:
+            raise SystemExit(f"the series has {gain[d].sum() - cost[d].sum():.2f}, the positions {items:.2f}")
+        for q in ("stuck_gain", "far_gain", "stuck_dollars_max", "settled_after_the_end_gain"):
+            notes[q] = round(notes[q])
         return gain[d] / equity, cost[d] / equity, notes, names[0], short_gain, late
 
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("pre", "data/pre.npz"), ("preds", ""), ("manifest", "discovery/manifest.json"), ("last", "2023-12-29"), ("first", "2019-01-02"), ("out", "out"), ("holdout", "")):
+    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("pre", "data/pre.npz"), ("preds", ""), ("manifest", "discovery/manifest.json"), ("last", "2023-12-29"), ("first", "2019-01-02"), ("out", "out"), ("holdout", ""), ("settle", "")):
         ap.add_argument("--" + k, default=d)
     a = ap.parse_args(argv)
+    end = a.last
+    a.last = a.settle or a.last                                                            # prices up to here, only to sell what is stuck
     if a.last >= S.HOLDOUT and a.holdout != "opened once, after the review":
         raise SystemExit("these years are kept back")
     p = G.Panel(a.panel, last=a.last)
@@ -191,7 +214,7 @@ def main(argv=None):
     pred, au, q = predictions(a.preds, a.manifest, p.days), Auctions(a.auctions, p), Neutral(p)
     book = J.chosen(pred, q, p, au, "day", GAMMA, TIMES, RULE, CAP)
     L = Ledger(p, None, x, pre)
-    on = np.array([t for t in range(len(p.days) - 1) if a.first <= str(p.days[t + 1]) and np.isfinite(pred[t]).any()])
+    on = np.array([t for t in range(len(p.days) - 1) if a.first <= str(p.days[t + 1]) <= end and np.isfinite(pred[t]).any()])
     days = p.days[on + 1]
     print(f"trades from {days[0]} to {days[-1]}, {len(days)} days; decisions from {p.days[on[0]]} to {p.days[on[-1]]}")
     ys = np.array([str(d)[:4] for d in days])
@@ -199,7 +222,7 @@ def main(argv=None):
         r = on[ys == y]
         u, d = p.universe[r], r + 1
         print(json.dumps({"year": y, "shares_a_day": round(float(u.sum(1).mean())), "with_prediction": round(float(np.isfinite(pred[r])[u].mean()), 4), "opening_auction": round(float(np.isfinite(L.ao[d])[u].mean()), 4), "closing_auction": round(float(np.isfinite(L.ac[d])[u].mean()), 4), "traded_next_day": round(float(np.isfinite(p.c[d])[u].mean()), 4),
-                          "price_by_0912": round(float(np.isfinite(L.morning[d])[u].mean()), 4), "split_or_dividend": round(float(L.ex[d][u].mean()), 4), "companies": int(u.any(0).sum()), "of_them_dead_by_the_end_of_the_data": int((u.any(0) & ~np.load(a.panel)["active"]).sum())}))
+                          "price_by_0912": round(float(np.isfinite(L.morning[d])[u].mean()), 4), "gap_over_30pct": round(float(L.ex[d][u].mean()), 4), "companies": int(u.any(0).sum()), "of_them_dead_by_the_end_of_the_data": int((u.any(0) & ~np.load(a.panel)["active"]).sum())}))
     rows, rng, vol = [], np.random.default_rng(SEED), G.rstd(p.ret, 63)
 
     def tell(name, wish, boot=False, times=2, **kw):

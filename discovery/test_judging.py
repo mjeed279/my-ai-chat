@@ -7,6 +7,7 @@ import os
 import re
 import tempfile
 import unittest
+import urllib.error
 
 import numpy as np
 
@@ -137,6 +138,8 @@ class Judging(unittest.TestCase):
                 if path.startswith("actions/workflows/"):
                     return {"total_count": len(runs) + 1, "workflow_runs": [{"id": 99, "head_sha": "now", "run_attempt": 1}] + [{"id": i, "head_sha": str(i), "run_attempt": len(r[1])} for i, r in enumerate(runs)]}
                 if path.startswith("contents/"):
+                    if runs[int(path.split("=")[1])][0] is None:
+                        raise urllib.error.HTTPError(path, 404, "Not Found", None, None)
                     return {"plan": runs[int(path.split("=")[1])][0]}
                 i, k = int(path.split("/")[2]), int(path.split("/")[4])
                 return runs[i][1][k - 1]
@@ -145,6 +148,8 @@ class Judging(unittest.TestCase):
         self.assertIsNone(once.used("99", "1", hub(("rehearse", [step("success")]), ("judge", [step("skipped")]))))      # stopped at the gate
         for c, s in (("success", "completed"), ("failure", "completed"), (None, "in_progress"), ("cancelled", "completed")):
             self.assertIn("run 1,", once.used("99", "1", hub(("rehearse", [step("success")]), ("judge", [step(c, s)]))))
+        self.assertIsNone(once.used("99", "1", hub((None, [step("skipped")]))))                          # the run of a push that took the plan away
+        self.assertIn("run 0", once.used("99", "1", hub((None, [step("success")]))))
         self.assertIn("attempt 1", once.used("99", "1", hub(("judge", [step("success"), step("skipped")]))))
         self.assertIn("attempt 2", once.used("99", "2", hub()))
         with self.assertRaises(RuntimeError):

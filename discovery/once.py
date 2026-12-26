@@ -8,6 +8,7 @@ broke while learning in silence, showed nothing and do not count. If GitHub does
 import json
 import os
 import sys
+import urllib.error
 import urllib.request
 
 WORKFLOW, STEP = "discovery-judge.yml", "Verdict"
@@ -35,7 +36,13 @@ def used(run_id, attempt, ask=ask):
             seen += 1
             if r["id"] == int(run_id):
                 continue
-            if ask(f"contents/discovery/judge-now.json?ref={r['head_sha']}", True)["plan"] != "judge":
+            try:
+                plan = ask(f"contents/discovery/judge-now.json?ref={r['head_sha']}", True)["plan"]
+            except urllib.error.HTTPError as e:
+                if e.code != 404:
+                    raise
+                plan = "unknown"                                                        # the push that took the file away started a run too; its steps tell
+            if plan == "rehearse":
                 continue
             for k in range(1, r["run_attempt"] + 1):
                 for job in ask(f"actions/runs/{r['id']}/attempts/{k}/jobs?per_page=100")["jobs"]:

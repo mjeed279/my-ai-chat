@@ -25,7 +25,7 @@ def read(folder, what, n):
     return np.mean([np.load(f)["pred"][:n].astype(np.float32) for f in files], 0), len(files)
 
 
-def chosen(pred, q, p, au, what, gamma, times=1.0, rule="no_ssr", cap=0.02, equity=1e5):
+def chosen(pred, q, p, au, what, gamma, times=1.0, rule="no_ssr", cap=0.02, equity=1e5, steps=12):
     """The book that is best after its own costs: expected move less fees, less the push of the order (known from the last 21 auctions),
     less risk; nothing left of the common bets (their prices are found by a few Newton steps); gross at most 1."""
     buy, sell = B.allowed(p, rule)
@@ -39,7 +39,7 @@ def chosen(pred, q, p, au, what, gamma, times=1.0, rule="no_ssr", cap=0.02, equi
         k = times * 0.1 * v * sum(np.sqrt(equity / np.maximum(np.nan_to_num(x[t, j], nan=1e5), 1e5)) for x in usual)
         up, down, price = buy[t, j], sell[t, j], np.zeros(A.shape[1])
         risk = gamma * v * v
-        for _ in range(12):
+        for _ in range(steps):
             f = e - v * (A @ price)
             m = np.abs(f) - fixed
             # m = 1.5 k sqrt(w) + risk w

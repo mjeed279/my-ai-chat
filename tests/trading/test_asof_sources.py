@@ -307,8 +307,8 @@ class Measured(Case):
         self.bad("not said to be UTC", self.ask, (0, "2026-12-28T15:00:00.5", 1))
 
     def test_one_that_disagrees(self):
-        self.bad("larger difference", self.ask, (0, .5, 1), (0, 903, 900))    # waited long, yet stamped 3 s after it was seen
-        self.bad("larger difference", self.ask, (0, .5, 1), (100, 90, 900))
+        self.bad("cannot both be true", self.ask, (0, .5, 1), (0, 903, 900))    # waited long, yet stamped 3 s after it was seen
+        self.bad("cannot both be true", self.ask, (0, .5, 1), (100, 90, 900))
         self.assertEqual(self.ask((0, .5, 1), (0, 901.5, 900.9)).skew, .6)    # .5 at least: no contradiction
         self.assertEqual(self.ask((0, .5, 1), (0, 901.5, 900.8)).skew, .6)    # .6 at least: still none
         self.bad("went back", self.ask, (0, .5, 1), (10, 9, 9))
@@ -332,6 +332,18 @@ class Measured(Case):
             got = self.ask((0, .5 + off(.5), 1), (100, 100.5 + off(100.5), 101), width=3, drift=Drift(.01, t(0), t(101)))
             for s in range(102):
                 self.assertGreaterEqual(got.skew, abs(off(s)))
+
+    def test_fills_that_contradict_the_drift(self):
+        """ChatGPT's case: no difference, and 10 s later 10 s of it, with a drift of 0. That is no wide margin but a wrong bound."""
+        two = (0, .05, .1), (10, 20.05, 10.1)
+        for fills in (two, two[::-1], ((0, .05, .1), (10, .05, 10.1))):
+            for rate in (0, .5, .95):
+                self.bad("cannot both be true", self.ask, *fills, drift=Drift(rate, t(0), t(20)))
+            self.assertGreater(self.ask(*fills, drift=Drift(1, t(0), t(20))).skew, 10)
+        self.bad("cannot both be true", self.ask, (0, .05, .1), (5, 5.05, 5.1), (10, 11.05, 10.1), drift=Drift(0, t(0), t(20)))
+        # .01 wide on either side of .05: 9.88 s at least between the two, over 10.1 s at most
+        self.bad("cannot both be true", self.ask, *two, drift=Drift(9.87 / 10.1, t(0), t(20)))
+        self.assertGreater(self.ask(*two, drift=Drift(9.89 / 10.1, t(0), t(20))).skew, 10)
 
     def test_a_break_of_the_clocks(self):
         """What lies outside of the time that the drift is proven for covers nothing and contradicts nothing."""

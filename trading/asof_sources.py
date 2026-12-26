@@ -27,6 +27,7 @@ measured  The largest difference between the bot's clock and the clock that stam
 
           Between two fills nothing is measured. That takes a proven bound for how fast the two clocks part, over a time in which
           neither was set, stopped or restarted (``Drift``); it is added for the whole time that is covered. Without one: ``Bad``.
+          Every two fills have to agree under that bound; if they do not, it is wrong, and no wider margin makes up for it.
           The bot's own clock, however well it is known, says nothing about the clock that stamps the executions.
 
 What stays open: no source has been read for its ``Terms`` and no ``Drift`` has been proven, and none is proposed here. Until then
@@ -39,6 +40,7 @@ import math
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from itertools import combinations
 
 from .asof_record import Bad, text, utc
 
@@ -252,7 +254,7 @@ def measured(fills: list[dict], sent: dict[str, datetime], seen: dict[str, datet
         raise Bad("nothing proves how far the clocks part between two fills")
     if type(drift.rate) not in (int, float) or not math.isfinite(drift.rate) or drift.rate < 0:
         raise ValueError("rate: seconds in one second")
-    used, near = [], []
+    used, known = [], []
     for f in listed(fills, "fills"):
         if not isinstance(f, dict):
             raise Bad("a fill that is none")
@@ -264,13 +266,14 @@ def measured(fills: list[dict], sent: dict[str, datetime], seen: dict[str, datet
         if a < drift.began or b > drift.ended:
             continue
         low, high = ts - b - grain(f["ts"]), ts - a + grain(f["ts"])        # the broker's clock less the bot's lies between them
-        near.append(max(low, -high, timedelta(0)))                          # so it is at least this far from 0
+        known.append((a, b, low.total_seconds(), high.total_seconds()))
         if high - low <= width:
-            used.append((a, b, max(-low, high)))                            # and at most this far
+            used.append((a, b, max(-low, high)))                            # so it is at most this far from 0
     if not used:
         raise Bad("no fill that measures the clocks")
     began, ended = min(a for a, *_ in used), max(b for _, b, _ in used)
     skew = max(far for *_, far in used).total_seconds() + drift.rate * (ended - began).total_seconds()
-    if max(near).total_seconds() > skew:
-        raise Bad("a fill shows a larger difference")
+    for (a, b, low, high), (c, d, least, most) in combinations(known, 2):
+        if max(low - most, least - high) > drift.rate * max(d - a, b - c).total_seconds():      # the longest that can lie between the two
+            raise Bad("two fills that cannot both be true under this drift")
     return Clocks(began, ended, skew)

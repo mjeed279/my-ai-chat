@@ -129,6 +129,47 @@ def headline_blocks(path, p):
     return {k: np.asarray(v, np.float32) for k, v in out.items()}, new > 0, every > 0
 
 
+def own_part(x, q, vol):
+    """What is left of a move after what the shares have in common that day (the risk model's bets, fitted on the shares that have a value)."""
+    out = np.full(x.shape, np.nan, np.float32)
+    for t in np.flatnonzero(q.ok.any(1)):
+        n = q.ok[t]
+        j = q.idx[t, n]
+        v = np.clip(x[t, j] / q.vol[t, n], -8, 8)
+        ok = np.isfinite(v)
+        if ok.sum() < 60:
+            continue
+        A = q.Q[t, n][ok].astype(np.float64)
+        w = v[ok].astype(np.float64)
+        b = np.linalg.solve(A.T @ A + 1e-3 * np.eye(A.shape[1]), A.T @ np.clip(w, -3, 3))
+        out[t, j[ok]] = w - A @ b
+    return out
+
+
+def alone_blocks(p, a, q, extra, late):
+    """Moves without the crowd: the gap, yesterday's day, night and last half hour, each as the share's own part; and how they add up."""
+    vol, x = G.rstd(p.ret, 63), {"ret": p.ret, "day": a.day, "night": a.night}
+    if "m_gap" in extra:
+        x["gap"] = extra["m_gap"]
+    if late:
+        z, n = np.load(late), len(p.days)
+        price = np.vstack([z["price"][:n], np.full((max(0, n - len(z["days"])), len(p.names)), np.nan, np.float32)]) * p.c / p.raw
+        x["last"], x["till_late"] = a.ac / price - 1, price / a.ao - 1
+    out = {f"o_{k}": own_part(v, q, vol) for k, v in x.items()}
+    for k in ("ret", "day", "night") + (("last",) if late else ()):
+        for w in (3, 5, 10, 21):
+            out[f"o_{k}{w}"] = G.rsum(out[f"o_{k}"], w)
+    if "gap" in x:
+        g = np.nan_to_num(out["o_gap"])
+        out["o_gap_ret"], out["o_gap_day"], out["o_gap_5"], out["o_gap_size"] = g + out["o_ret"], g + out["o_day"], g + out["o_ret5"], np.abs(out["o_gap"])
+        out["o_gap_against"] = g * np.sign(np.nan_to_num(out["o_ret"]))
+        if late:
+            out["o_gap_last"] = g + out["o_last"]
+    shock = np.log(p.v / G.lag(p.adv, 1))
+    out["o_ret_volume"], out["o_day_volume"] = out["o_ret"] * shock, out["o_day"] * shock
+    return {k: np.asarray(v, np.float32) for k, v in out.items()}
+
+
 def news_blocks(path, p):
     """Filings, insiders, short selling. A share without news is plain zero, not unknown."""
     z, n = np.load(path), len(p.days)
@@ -199,7 +240,7 @@ def paid(a, w, what, bps):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("part", "0/6"), ("last", "2021-12-31"), ("out", "out"), ("news", ""), ("pre", ""), ("late", ""), ("heads", ""), ("jobs", ""), ("weight", 0.0), ("window", 99), ("refit", 12), ("first", 2), ("iterations", 600)):
+    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("part", "0/6"), ("last", "2021-12-31"), ("out", "out"), ("news", ""), ("pre", ""), ("late", ""), ("heads", ""), ("jobs", ""), ("weight", 0.0), ("alone", 0), ("window", 99), ("refit", 12), ("first", 2), ("iterations", 600)):
         ap.add_argument("--" + k, default=d, type=type(d))
     a = ap.parse_args(argv)
     if a.last >= S.HOLDOUT:
@@ -224,6 +265,8 @@ def main(argv=None):
             h[f"h_{k}_told"], h[f"h_{k}_untold"] = np.where(on, x, 0).astype(np.float32), np.where(on, 0, x).astype(np.float32)
         h["h_tone_ret"] = h["h_tone"] * (extra["m_gap_vol"] if a.pre else p.ret / vol)
         extra |= h
+    if a.alone:
+        extra |= alone_blocks(p, au, q, extra, a.late)
     X, names = features(p, au, ti, ni, extra)
     print(f"{X.shape} in {time.time() - t0:.0f} s", flush=True)
     years, pred = np.array([f"{d[:4]}.{(int(d[5:7]) - 1) // a.refit + 1}" for d in p.days]), np.full(p.ret.shape, np.nan, np.float32)

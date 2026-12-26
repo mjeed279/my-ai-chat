@@ -1,1 +1,1 @@
-{"run": [{"cmd": "discovery.news", "save": "news-n2"}], "try": 7}
+{"run": [{"cmd": "discovery.premarket --last 2021-12-31", "save": "pre-p1"}, {"cmd": "discovery.halfhours --last 2021-12-31", "save": "half-h2"}], "try": 8}

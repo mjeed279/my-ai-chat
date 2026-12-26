@@ -8,7 +8,7 @@ import unittest.mock
 from dataclasses import replace
 from datetime import timedelta
 
-from tests.trading.test_paper import CFG, breakout, calls, drift, history, make, utc
+from tests.trading.test_paper import CFG, ET, breakout, calls, drift, history, make, utc
 from trading import capture
 from trading.capture import Recorder, attach, compare, link, replay
 from trading.models import Signal
@@ -131,6 +131,34 @@ class Match(unittest.TestCase):
         bars = [x["bar"][1] for x in parsed(text) if x["kind"] == "decision"]
         self.assertEqual(len(bars), len(set(bars)))
 
+    def test_a_minute_that_is_not_finished_is_recorded_and_not_used(self):
+        def feed(real, clock):
+            data = [b for b in history(breakout) if b.ts.day == 20]
+
+            def f(sym, s, e):
+                now = e.astimezone(ET).replace(tzinfo=None)
+                return real(sym, s, e) + [replace(b, close=b.close + .05, high=b.high + .05) for b in data if b.ts <= now < b.ts + timedelta(minutes=1)]
+            return f
+        n, _, text = self.matches(feed=feed)
+        self.assertEqual(n["corrected"], 0)
+        with unittest.mock.patch.object(capture, "code_id", lambda: CODE):
+            self.assertEqual({k for k, v in compare(text, CFG, [b for b in history(breakout) if b.ts.day == 20]).items() if v}, {"same"})
+
+    def test_the_counts(self):
+        def feed(real, clock):
+            fails = {40, 41, 42}
+            n = [0]
+
+            def f(*a):
+                n[0] += 1
+                if n[0] in fails:
+                    raise RuntimeError("feed")
+                return real(*a)
+            return f
+        n, _, text = self.matches(feed=feed)
+        rows = parsed(text)
+        self.assertEqual(n, {"decisions": sum(x["kind"] == "decision" for x in rows), "differ": 0, "corrected": 0, "unread": 3})
+
     def test_a_warm_up_that_failed_first(self):
         def feed(real, clock):
             fails = [RuntimeError("feed")] * 2
@@ -207,7 +235,7 @@ class Incomplete(unittest.TestCase):
     def test_every_single_line_lost_or_moved(self):
         lines = self.text.splitlines(keepends=True)
         for i in range(len(lines)):
-            self.refused("".join(lines[:i] + lines[i + 1:]))
+            self.refused("".join(lines[:i] + lines[i + 1:]), f"line {i + 1} is" if i < len(lines) - 1 else "no end")
             if i:
                 self.refused("".join(lines[:i - 1] + [lines[i], lines[i - 1]] + lines[i + 1:]), "not the one")
 
@@ -229,6 +257,7 @@ class Incomplete(unittest.TestCase):
     def test_other_code_or_configuration(self):
         self.refused(self.text, "other code", code="d" * 64)
         self.refused(self.text, "other code", code=None)
+        self.assertEqual(again(self.text, cfg=dict(reversed(CFG.items())))["decisions"], "match")      # the order of the keys says nothing
         for change in ({"allow_short": False}, {"max_lateness_s": 46}, {"new": 1}):
             self.refused(self.text, "configuration", cfg={**CFG, **change})
 
@@ -329,6 +358,11 @@ class Outside(unittest.TestCase):
             self.assertEqual({k: v for k, v in whole.items() if v}, {"same": len(here)})
             other = [replace(here[0], close=here[0].close * 1.0001), replace(here[1], close=here[1].close * 1.001), *here[3:]]
             self.assertEqual(compare(text, CFG, other), {"same": len(here) - 3, "near": 1, "far": 1, "only_bot": 1, "only_other": 0})
+            for by, kind in ((1.00019, "near"), (1.00021, "far"), (.99981, "near"), (.99979, "far")):
+                far = [replace(b, open=b.open / by, high=b.high / by, low=b.low / by, close=b.close / by) for b in here[:1]]
+                self.assertEqual(compare(text, CFG, far + here[1:])[kind], 1, by)
+            day_before = [b for b in history(breakout) if b.ts.day == 19]
+            self.assertEqual(compare(text, CFG, day_before + today), whole)                            # that day alone
             missing = [x if x["kind"] != "bars" else {**x, "bars": [b for b in x["bars"] if "T09:41" not in b[1]]} for x in parsed(text)]
             missing = [x for x in missing if not (x["kind"] == "decision" and "T09:41" in x["bar"][1])]
             self.assertEqual(compare(forged(missing), CFG, today)["only_other"], 1)

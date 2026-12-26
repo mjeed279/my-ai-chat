@@ -13,6 +13,9 @@ One file holds one day. Every line is a JSON object with ``"v": 1``, a ``kind``,
   orders     account, symbol, began, ended, source, whole, rows  rows: id, qty, symbol, ours; qty: what was filled, signed
   events     account, symbol, began, ended, source, whole, rows  everything else that moved shares (the list in ``asof.py``);
                                                                  one row, whatever it holds, and nothing in that scope is judged
+  close      record, day, lines, decisions, last                 the last line, once: which record this is, the day in New York,
+                                                                 how many lines stand before it, how many decisions, and for every
+                                                                 run its last ``n``, null for a run that decided nothing
 
 Times are UTC and say so ("Z" or "+00:00"). Quantities are numbers, signed; never text, never a truth value.
 
@@ -27,8 +30,15 @@ counts the numbers missing between the decisions of a run.
 
 Every decision keeps its verdict, to look for faults. Only ``certified`` may be used as evidence or as a sign of readiness:
 the decisions that are "proven" in a file without a flaw. Any line unread, damaged or contradicted, any number skipped, any read
-without its decision, and nothing of that file is certified; ``flaws`` says what was found. A file cut off after a whole line
-shows no flaw here: that needs a closing line with the number of lines, which whoever writes the record has to add.
+without its decision, any decision of another day, and nothing of that file is certified; ``flaws`` says what was found.
+
+A file cut off after a whole line shows it by its closing line alone. It has to be there once (a second one is a flaw even when it
+says the same), as the last line, and to say what the reader counts and what the caller asked for: ``day`` and ``record`` come from
+whoever opens the file, never from the file. ``lines`` counts what was written, so a line that is there twice counts twice and one
+that cannot be read counts too; ``decisions`` counts each id once. Empty lines are none.
+
+Two things are kept apart. ``flaws`` is about the file: is all of it here, as it was written. Whether the evidence was enough at its
+source (``whole``, ``ours``, ``measured``) is in the verdicts: a file without a flaw proves nothing about that, and the other way round.
 This finds damage, not a forger; the digests of ``capture.py`` and the seal are not part of it.
 """
 
@@ -37,11 +47,13 @@ from __future__ import annotations
 import json
 import math
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from .asof import Decision, Fill, Read, Scope, judge
 
 VERSION = 1
+NY = ZoneInfo("America/New_York")
 FIELDS = {
     "run": {"run", "account", "began"},
     "decision": {"run", "n", "symbol", "account", "at", "told"},
@@ -51,6 +63,7 @@ FIELDS = {
     "fills": {"account", "symbol", "began", "ended", "source", "whole", "rows"},
     "orders": {"account", "symbol", "began", "ended", "source", "whole", "rows"},
     "events": {"account", "symbol", "began", "ended", "source", "whole", "rows"},
+    "close": {"record", "day", "lines", "decisions", "last"},
 }
 NAMES = {"run": ("run",), "decision": ("run", "n"), "read": ("decision",), "clock": ("run",), "position": ("account", "symbol", "edge"),
          "fills": ("account", "symbol"), "orders": ("account", "symbol"), "events": ("account", "symbol")}
@@ -104,13 +117,18 @@ class Book:
 
     def __init__(self, lines):
         self.rows: dict[tuple, dict[str, dict]] = {}       # (kind, name...) -> {its text in one fixed form: the line}
-        self.unread = 0
+        self.closes: list[tuple[int, dict]] = []           # (how many lines stand before it, the line)
+        self.lines = self.unread = 0
         for line in lines:
             if not line.strip():
                 continue
+            self.lines += 1
             try:
                 row = json.loads(line, object_pairs_hook=once)
                 kind = row["kind"]
+                if kind == "close":
+                    self.closes.append((self.lines - 1, row))
+                    continue
                 name = tuple(row[k] for k in NAMES[kind])
                 if not all(type(x) is int and x >= 0 if k == "n" else isinstance(x, str) and x.strip() for k, x in zip(NAMES[kind], name)):
                     raise ValueError
@@ -201,17 +219,48 @@ def judge_one(book: Book, run: str, n: int) -> tuple[str, str]:
         return "unproven", "a time that cannot be reckoned with"
 
 
-def review(lines) -> dict:
-    """``lines``: of one day's record, text or bytes. Every decision named in it gets its verdict, whatever became of the others."""
+def open_end(book: Book, day: str, record: str, seen: dict[str, set]) -> list[str]:
+    """Why the closing line does not show that the file is whole. ``seen``: the numbers of the decisions of every run named in it."""
+    if len(book.closes) != 1:
+        return [f"close: {'not recorded' if not book.closes else 'recorded more than once'}"]
+    before, row = book.closes[0]
+    if before != book.lines - 1:
+        return ["close: not the last line"]
+    want = {"v": VERSION, "kind": "close", "record": record, "day": day, "lines": before, "decisions": sum(map(len, seen.values())),
+            "last": {run: max(ns, default=None) for run, ns in seen.items()}}
+    if row.keys() != want.keys():
+        return ["close: fields missing or unknown"]
+    same = lambda a, b: json.dumps(a, sort_keys=True) == json.dumps(b, sort_keys=True)  # noqa: E731  (in Python 1 == True == 1.0)
+    return [f"close: another {k}" for k in want if not same(row[k], want[k])]
+
+
+def on(row: dict, day: str) -> bool:
+    """A time that is none belongs to no other day: its decision is unproven by itself."""
+    try:
+        return utc(row.get("at")).astimezone(NY).date().isoformat() == day
+    except Bad:
+        return True
+    except OverflowError:
+        return False
+
+
+def review(lines, day: str, record: str) -> dict:
+    """``lines``: of one day's record, text or bytes; ``day`` ("2026-12-28") and ``record``: which one the caller means to read.
+    Every decision named in it gets its verdict, whatever became of the others."""
+    if date.fromisoformat(day).isoformat() != day:
+        raise ValueError("day: YYYY-MM-DD")
+    text(record)
     book = Book(lines)
     asked = sorted(k[1:] for k in book.rows if k[0] == "decision")
     known = {f"{run}:{n}" for run, n in asked}
-    seen: dict[str, set] = {}
+    seen: dict[str, set] = {k[1]: set() for k in book.rows if k[0] in ("run", "clock")}
     for run, n in asked:
         seen.setdefault(run, set()).add(n)
     verdicts = {f"{run}:{n}": judge_one(book, run, n) for run, n in asked}
-    skipped = sum(max(ns) + 1 - len(ns) for ns in seen.values())
+    skipped = sum(max(ns) + 1 - len(ns) for ns in seen.values() if ns)
     alone = sum(k[0] == "read" and k[1] not in known for k in book.rows)
-    flaws = [f"{what}: {n}" for what, n in (("lines unread", book.unread), ("decisions skipped", skipped), ("reads without a decision", alone)) if n] + book.flaws()
+    other = sum(not all(on(row, day) for row in rows.values()) for k, rows in book.rows.items() if k[0] == "decision")
+    flaws = [f"{what}: {n}" for what, n in (("lines unread", book.unread), ("decisions skipped", skipped), ("reads without a decision", alone),
+                                              ("decisions of another day", other)) if n] + book.flaws() + open_end(book, day, record, seen)
     return {"verdicts": verdicts, "counts": dict(Counter(v for v, _ in verdicts.values())), "unread": book.unread, "skipped": skipped,
             "reads_without_decision": alone, "flaws": flaws, "certified": [] if flaws else [d for d, (v, _) in verdicts.items() if v == "proven"]}

@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from trading.asof_record import FIELDS, judge_one, review, Book
 
 T = datetime(2026, 12, 28, 15, 0, 0, tzinfo=timezone.utc)
+DAY, RECORD = "2026-12-28", "made-up-1"
 A, B = "run-1.1", "run-1.2"                # one job and its second attempt
 
 
@@ -48,9 +49,31 @@ def one(rows, kind, **name):
     return found[0]
 
 
+def ending(raws, **other):
+    """The closing line that a faithful writer puts after these lines. Counted here on its own, not by the reader."""
+    raws, last, ids = [x for x in raws if x.strip()], {}, set()
+    for x in raws:
+        try:
+            row = json.loads(x)
+            kind, run, n = row["kind"], row["run"], row.get("n")
+        except (ValueError, KeyError, TypeError, RecursionError):
+            continue
+        if kind in ("run", "clock") and isinstance(run, str) and run.strip():
+            last.setdefault(run, None)
+        if kind == "decision" and isinstance(run, str) and run.strip() and type(n) is int and n >= 0:
+            ids.add((run, n))
+            last[run] = n if last.get(run) is None else max(last[run], n)
+    return json.dumps(line("close", **{"record": RECORD, "day": DAY, "lines": len(raws), "decisions": len(ids), "last": last, **other}))
+
+
+def closed(raws):
+    raws = list(raws)
+    return review(raws + [ending(raws)], DAY, RECORD)
+
+
 class Record(unittest.TestCase):
     def ask(self, rows, extra=()):
-        return review([json.dumps(r) for r in rows] + list(extra))
+        return closed([json.dumps(r) for r in rows] + list(extra))
 
     def says(self, rows, extra=(), why="", **bad):
         """``bad``: which decisions are not proven any more (a0, a1, b0), and their verdict; the others have to stay proven."""
@@ -70,7 +93,7 @@ class Record(unittest.TestCase):
                          {"counts": {"proven": 3}, "unread": 0, "skipped": 0, "reads_without_decision": 0})
         self.assertEqual(self.ask(reversed(day())), {**got, "verdicts": got["verdicts"]})                 # the order of the lines says nothing
         self.assertEqual((got["flaws"], got["certified"]), ([], list(ALL)))
-        self.assertEqual(review([]), {"verdicts": {}, "counts": {}, "unread": 0, "skipped": 0, "reads_without_decision": 0, "flaws": [], "certified": []})
+        self.assertEqual(closed([]), {"verdicts": {}, "counts": {}, "unread": 0, "skipped": 0, "reads_without_decision": 0, "flaws": [], "certified": []})
         self.says(day(), ["", "  \n", b"\n"])
 
     def test_a_quantity_that_was_not_so(self):
@@ -100,7 +123,7 @@ class Record(unittest.TestCase):
                     '{"v": 1, "kind": "decision", "run": "run-1.1"}', '{"v": 1, "kind": "decision", "run": "run-1.1", "n": true}',
                     '{"v": 1, "kind": "decision", "run": "run-1.1", "n": -1}', '{"v": 1, "kind": "read", "decision": " "}'):
             with self.subTest(bad[:40]):
-                got = review(rows[:5] + [bad] + rows[5:])
+                got = closed(rows[:5] + [bad] + rows[5:])
                 self.assertEqual((got["counts"], got["unread"]), ({"proven": 3}, 1))
                 self.assertEqual((got["flaws"], got["certified"]), (["lines unread: 1"], []))
 
@@ -209,9 +232,9 @@ class Record(unittest.TestCase):
     def test_a_field_given_twice(self):
         rows = [json.dumps(r) for r in day()]
         i = next(i for i, r in enumerate(rows) if '"told": 5' in r)
-        self.assertEqual(review(rows[:i] + [rows[i].replace('"told": 5', '"told": 0, "told": 5')] + rows[i + 1:])["verdicts"][f"{A}:1"][0], "unproven")
+        self.assertEqual(closed(rows[:i] + [rows[i].replace('"told": 5', '"told": 0, "told": 5')] + rows[i + 1:])["verdicts"][f"{A}:1"][0], "unproven")
         i = next(i for i, r in enumerate(rows) if '"filled": {"e": 5}' in r)
-        self.assertEqual(review(rows[:i] + [rows[i].replace('{"e": 5}', '{"e": 0, "e": 5}')] + rows[i + 1:])["verdicts"][f"{A}:1"][0], "unproven")
+        self.assertEqual(closed(rows[:i] + [rows[i].replace('{"e": 5}', '{"e": 0, "e": 5}')] + rows[i + 1:])["verdicts"][f"{A}:1"][0], "unproven")
 
     def test_a_listing_that_does_not_reach(self):
         for kind in ("fills", "orders", "events"):
@@ -299,7 +322,7 @@ class Record(unittest.TestCase):
         for bad in ("NaN", "Infinity", "-Infinity", "1e999", '"5"', "true", "9" * 400, "9" * 5000):
             with self.subTest(bad[:10]):
                 rows = [json.dumps(r).replace('"told": 5', f'"told": {bad}') for r in day()]
-                got = review(rows)
+                got = closed(rows)
                 self.assertEqual(got["verdicts"].get(f"{A}:1", ("unproven",))[0], "unproven")
                 self.assertEqual(got["counts"]["proven"], 2)
 
@@ -310,10 +333,108 @@ class Record(unittest.TestCase):
         got = self.ask(day() + [line("decision", run=B, n=10**12)])                                       # damaged: a number far away
         self.assertEqual((got["counts"], got["skipped"]), ({"proven": 3, "unproven": 1}, 10**12 - 1))
 
+    def kept(self, lines, *flaws, day=DAY, record=RECORD):
+        """The verdicts stay for diagnosis; with a flaw nothing is certified."""
+        got = review(lines, day, record)
+        self.assertEqual(got["flaws"], list(flaws))
+        self.assertEqual(got["certified"], [] if flaws else [d for d, (v, _) in got["verdicts"].items() if v == "proven"])
+        return got
+
+    def test_a_file_cut_off_after_a_whole_line(self):
+        """Found by the reviewer: without its last decision and read the file showed no flaw, and the two before were certified."""
+        rows = [json.dumps(r) for r in day()]
+        self.assertEqual(self.kept(rows + [ending(rows)])["certified"], list(ALL))
+        gone = [r for r in rows if not (f'"{B}:0"' in r or '"kind": "decision"' in r and B in r)]
+        self.assertEqual(len(gone), len(rows) - 2)
+        self.assertEqual(self.kept(gone, "close: not recorded")["counts"], {"proven": 2})
+        self.assertEqual(self.kept(gone + [ending(rows)], "close: another lines", "close: another decisions", "close: another last")["counts"], {"proven": 2})
+        whole = rows + [ending(rows)]
+        for n in range(len(whole)):                                                                     # cut anywhere, or one line lost anywhere
+            self.assertEqual(review(whole[:n], DAY, RECORD)["certified"], [], n)
+            self.assertIn("close: not recorded", review(whole[:n], DAY, RECORD)["flaws"])
+            self.assertEqual(review(whole[:n] + whole[n + 1:], DAY, RECORD)["certified"], [], n)
+        self.kept(rows + [ending(rows)[:-1]], "lines unread: 1", "close: not recorded")
+
+    def test_the_closing_line_is_one_and_the_last(self):
+        rows = [json.dumps(r) for r in day()]
+        end = ending(rows)
+        self.kept(rows + [end, end], "close: recorded more than once")                                  # unlike the other lines, the same twice is a flaw too
+        self.kept(rows + [end, ending(rows + [end])], "close: recorded more than once")
+        self.kept(rows + [end, ending(rows, day="2026-12-29")], "close: recorded more than once")
+        self.kept([end] + rows, "close: not the last line")
+        self.kept(rows + [end, rows[0]], "close: not the last line")
+        self.kept(rows + [end, "{"], "lines unread: 1", "close: not the last line")
+        self.kept(["", rows[0], b"\n"] + rows[1:] + ["  \n", end, "", "\n"])                           # empty lines are none
+        self.kept([(r + "\n").encode() for r in rows + [end]])
+
+    def test_the_closing_line_says_what_is_there(self):
+        rows = [json.dumps(r) for r in day()]
+        n, last = len(rows), {A: 1, B: 0}
+        self.kept(rows + [ending(rows, lines=n, decisions=3, last=last)])
+        for field, bads in {"lines": (n - 1, n + 1, float(n), str(n), None, True), "decisions": (2, 4, 3.0, "3", None),
+                            "last": ({A: 1}, {A: 1, B: None}, {A: 1, B: False}, {A: 1.0, B: 0}, {**last, "run-9": None}, {A: 0, B: 0}, [], None),
+                            "day": ("2026-12-29", "20261228", None), "record": ("made-up-2", "", None), "v": (2, "1", 1.0, True, None)}.items():
+            for bad in bads:
+                with self.subTest(field=field, bad=bad):
+                    self.kept(rows + [ending(rows, **{field: bad})], f"close: another {field}")
+        for field in ("v", *FIELDS["close"]):
+            end = json.loads(ending(rows))
+            del end[field]
+            self.kept(rows + [json.dumps(end)], "close: fields missing or unknown")
+        self.kept(rows + [ending(rows, more=1)], "close: fields missing or unknown")
+        self.kept(rows + [ending(rows).replace('"decisions": 3', '"decisions": 2, "decisions": 3')], "close: fields missing or unknown")
+        self.kept(rows + [ending(rows).replace(f'"{A}": 1', f'"{A}": 0, "{A}": 1')], "close: another last")
+
+    def test_the_caller_says_which_record(self):
+        rows = [json.dumps(r) for r in day()]
+        whole = rows + [ending(rows)]
+        self.kept(whole, "close: another record", record="made-up-2")
+        self.kept(whole, "decisions of another day: 3", "close: another day", day="2026-12-29")
+        for day_, record in (("28.12.2026", RECORD), ("20261228", RECORD), ("2026-12-28", " "), ("2026-12-28", None)):
+            with self.assertRaises(ValueError):
+                review(whole, day_, record)
+
+    def test_a_decision_of_another_day(self):
+        """The day is New York's: 04:30 UTC of the 29th is still the evening of the 28th there, 05:00 is not."""
+        for when, flaws in (("2026-12-29T04:59:59Z", ()), ("2026-12-29T05:00:00Z", ("decisions of another day: 1",)), ("2026-12-28T05:00:00Z", ()),
+                            ("2026-12-28T04:59:59Z", ("decisions of another day: 1",)), ("0001-01-01T00:00:00Z", ("decisions of another day: 1",)), ("no time", ())):
+            with self.subTest(when):
+                rows = day()
+                one(rows, "decision", run=B)["at"] = when
+                rows = [json.dumps(r) for r in rows]
+                self.assertEqual(self.kept(rows + [ending(rows)], *flaws)["verdicts"][f"{B}:0"][0], "unproven")
+
+    def test_runs_that_decided_nothing_and_lines_that_are_there_twice(self):
+        C = "run-1.3"
+        rows = [json.dumps(r) for r in day() + [line("run", run=C, account="paper-1", began=at(1500))]]
+        self.kept(rows + [ending(rows, last={A: 1, B: 0, C: None})])
+        self.kept(rows + [ending(rows, last={A: 1, B: 0})], "close: another last")
+        self.kept(rows + [ending(rows, last={A: 1, B: 0, C: 0})], "close: another last")
+        lost = [r for r in rows if C not in r]
+        self.kept(lost + [ending(lost, last={A: 1, B: 0, C: None})], "close: another last")              # the attempt itself is not in the file
+        clock = [json.dumps({**one(day(), "clock", run=A), "run": C})]                                  # known by its clock alone
+        self.kept(lost + clock + [ending(lost, lines=len(lost) + 1)], "close: another last")
+        again = rows + [r for r in rows if '"kind": "decision"' in r]
+        self.kept(again + [ending(again, lines=len(rows) + 3, decisions=3)])
+        self.kept(again + [ending(again, lines=len(rows))], "close: another lines")
+        self.kept(again + [ending(again, decisions=6)], "close: another decisions")
+
+    def test_a_whole_file_is_not_enough_evidence(self):
+        """What the file kept and what its source was worth are two questions: no flaw here, and still not proven."""
+        for kind, field in (("fills", "whole"), ("orders", "whole"), ("events", "whole"), ("clock", "measured")):
+            rows = day()
+            for r in rows:
+                if r["kind"] == kind:
+                    r[field] = False
+            rows = [json.dumps(r) for r in rows]
+            got = self.kept(rows + [ending(rows)])
+            self.assertEqual((got["counts"], got["certified"]), ({"unproven": 3}, []))
+
     def test_the_contract_is_the_one_of_the_text(self):
         for r in day():
             self.assertEqual(r.keys(), FIELDS[r["kind"]] | {"v", "kind"})
-        self.assertEqual({r["kind"] for r in day()}, set(FIELDS))
+        self.assertEqual({r["kind"] for r in day()} | {"close"}, set(FIELDS))
+        self.assertEqual(json.loads(ending([])).keys(), FIELDS["close"] | {"v", "kind"})
         rows = day()
         for v in (2, 0, "1", 1.0, True, None):
             one(rows, "read", decision=f"{A}:0")["v"] = v

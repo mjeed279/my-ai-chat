@@ -25,7 +25,7 @@ jobs:
           python3 - >> "$GITHUB_OUTPUT" <<'X'
           import json
           j = json.load(open("discovery/fast.json"))
-          print("jobs=" + json.dumps([{"cmd": c["cmd"], "part": f"{i}/{c['parts']}", "name": f"{c['name']}-{i}", "half": c.get("half", ""), "auctions": c.get("auctions", ""), "news": c.get("news", ""), "pre": c.get("pre", ""), "late": c.get("late", "")} for c in j["run"] for i in range(c["parts"])]))
+          print("jobs=" + json.dumps([{"cmd": c["cmd"], "part": f"{i}/{c['parts']}", "name": f"{c['name']}-{i}", "half": c.get("half", ""), "auctions": c.get("auctions", ""), "news": c.get("news", ""), "pre": c.get("pre", ""), "late": c.get("late", ""), "heads": c.get("heads", "")} for c in j["run"] for i in range(c["parts"])]))
           print("after=" + j.get("after", ""))
           print("preds=" + str(j.get("preds", "")))
           X
@@ -93,6 +93,14 @@ jobs:
           fail-on-cache-miss: true
       - if: matrix.job.late != ''
         run: mv out/late.npz data/ && rm -r out
+      - if: matrix.job.heads != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: out
+          key: ${{ matrix.job.heads }}
+          fail-on-cache-miss: true
+      - if: matrix.job.heads != ''
+        run: mv out/headlines.npz data/ && rm -r out
       - run: |
           pip install -q --require-hashes --only-binary :all: -r trading/requirements-ml.lock.txt
           mkdir -p out && python -m $CMD --panel data/panel.npz --part "$PART" --out out

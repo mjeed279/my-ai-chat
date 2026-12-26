@@ -91,6 +91,44 @@ def late_blocks(path, p, a):
     return {k: next_(v) for k, v in x.items()}
 
 
+def headline_blocks(path, p):
+    """Row t: the headlines from 09:12 of day t to 09:12 of t+1, those since the close apart; which kinds, how unusual, and gaps with and without news."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    z, ny = np.load(path), ZoneInfo("America/New_York")
+    T, N = p.ret.shape
+    clock = lambda h, m: np.array([int(datetime(int(d[:4]), int(d[5:7]), int(d[8:10]), h, m, tzinfo=ny).timestamp()) for d in map(str, p.days)])       # noqa: E731
+    morning, close = clock(9, 12), clock(16, 0)
+    row = np.searchsorted(morning, z["at"], "left") - 1                                    # published at 09:12 sharp or before: known that morning
+    ok = (row >= 0) & (row < T - 1)
+    at, j, many, bits, row = z["at"][ok], z["col"][ok], z["many"][ok], z["bits"][ok], row[ok]
+    eps, est = z["eps"][ok], z["est"][ok]
+    fresh, own = at >= close[row], many <= 3
+
+    def table(m, w=None):
+        out = np.zeros((T, N), np.float32)
+        np.add.at(out, (row[m], j[m]), 1 if w is None else w[m])
+        return out
+    names, out = [str(k) for k in z["kinds"]], {}
+    new, old, lists = table(fresh & own), table(~fresh & own), table(~own)
+    out["h_new"], out["h_day"], out["h_lists"] = new, old, lists
+    every = new + old
+    usual = G.lag(G.rmean(every, 63), 1)
+    out["h_unusual"], out["h_all5"], out["h_all21"] = every / (usual + .05), G.rsum(every, 5), G.rsum(every, 21)
+    for i, k in enumerate(names):
+        m = (bits >> i & 1 > 0) & (own | (k == "movers"))
+        a, b = table(m & fresh), table(m & ~fresh)
+        out[f"h_{k}_new"], out[f"h_{k}_day"], out[f"h_{k}_5"] = a, b, G.rsum(a + b, 5)
+    got = np.isfinite(eps) & np.isfinite(est) & own
+    n, d = table(got), table(got, np.nan_to_num(np.clip((eps - est) / np.maximum(np.abs(est), .05), -3, 3)))
+    surprise = np.where(n > 0, d / np.maximum(n, 1), 0)
+    out["h_surprise"], out["h_surprise21"] = surprise, G.rsum(surprise, 21)
+    res = out["h_results_new"] + out["h_results_day"]
+    out["h_since_results"] = since(res, 70)
+    out["h_tone"] = sum(out[f"h_{k}_{w}"] for k in ("beat", "raise", "upgrade", "target_up", "deal", "contract") for w in ("new", "day")) - sum(out[f"h_{k}_{w}"] for k in ("miss", "lower", "downgrade", "target_down", "offering", "trouble") for w in ("new", "day"))
+    return {k: np.asarray(v, np.float32) for k, v in out.items()}, new > 0, every > 0
+
+
 def news_blocks(path, p):
     """Filings, insiders, short selling. A share without news is plain zero, not unknown."""
     z, n = np.load(path), len(p.days)
@@ -161,7 +199,7 @@ def paid(a, w, what, bps):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("part", "0/6"), ("last", "2021-12-31"), ("out", "out"), ("news", ""), ("pre", ""), ("late", ""), ("refit", 12), ("window", 99), ("first", 2), ("iterations", 600)):
+    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("part", "0/6"), ("last", "2021-12-31"), ("out", "out"), ("news", ""), ("pre", ""), ("late", ""), ("heads", ""), ("refit", 12), ("window", 99), ("first", 2), ("iterations", 600)):
         ap.add_argument("--" + k, default=d, type=type(d))
     a = ap.parse_args(argv)
     if a.last >= S.HOLDOUT:
@@ -176,6 +214,14 @@ def main(argv=None):
     ni, y = q.idx[ti, pi], y[ti, pi].astype(np.float32)
     fine = au.can[what][ti, ni]
     extra = (news_blocks(a.news, p) if a.news else {}) | (morning_blocks(a.pre, p, au, what) if a.pre else {}) | (late_blocks(a.late, p, au) if a.late and what == "night" else {})
+    if a.heads:
+        h, new, every = headline_blocks(a.heads, p)
+        vol = G.rstd(p.ret, 63)
+        for k, x in (("ret", p.ret / vol), ("day", p.day / vol), ("volume", np.log(p.v / G.lag(p.adv, 1)))) + ((("gap", extra["m_gap_vol"]),) if a.pre else ()):
+            on = new if k == "gap" else every
+            h[f"h_{k}_told"], h[f"h_{k}_untold"] = np.where(on, x, 0).astype(np.float32), np.where(on, 0, x).astype(np.float32)
+        h["h_tone_ret"] = h["h_tone"] * (extra["m_gap_vol"] if a.pre else p.ret / vol)
+        extra |= h
     X, names = features(p, au, ti, ni, extra)
     print(f"{X.shape} in {time.time() - t0:.0f} s", flush=True)
     years, pred = np.array([f"{d[:4]}.{(int(d[5:7]) - 1) // a.refit + 1}" for d in p.days]), np.full(p.ret.shape, np.nan, np.float32)

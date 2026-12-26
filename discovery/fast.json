@@ -1,1 +1,1 @@
-{"run": [{"name": "revert", "parts": 1, "cmd": "discovery.revert --long data/long.npz --last 2023-12-31", "long": "long-y1"}], "try": 2}
+{"run": [{"name": "learn3e", "parts": 8, "cmd": "discovery.learn3 --pre data/pre.npz --late data/late.npz --alone 1 --refit 6 --jobs day:6:1,day:6:2,day:6:3,day:4:1,day:5:1,night:6:1,night:6:2,night:4:1 --last 2023-12-31", "auctions": "auctions-a1", "pre": "pre-p2", "late": "late-l2"}], "after": "discovery.joint --last 2023-12-31 --gammas 30,50,100 --times 2 --caps 0.02"}

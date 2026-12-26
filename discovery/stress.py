@@ -21,7 +21,7 @@ GAMMA, TIMES, RULE, EQUITY, CAP = 100.0, 2.0, "no_ssr", 1e5, 0.02             # 
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("preds", ""), ("last", "2021-12-31"), ("first", ""), ("out", "out")):
+    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("preds", ""), ("last", "2021-12-31"), ("first", ""), ("out", "out"), ("pre", "data/pre.npz")):
         ap.add_argument("--" + k, default=d, type=type(d))
     a = ap.parse_args(argv)
     if a.last >= S.HOLDOUT:
@@ -31,6 +31,7 @@ def main(argv=None):
     pred, models = J.read(a.preds, "day", len(p.days))
     on = np.flatnonzero(np.isfinite(pred).any(1) & (p.days >= (a.first or "0")))
     k = on[on < len(p.days) - 2]
+    seen = J.morning_price(p, a.pre)
     zero, rows, vol = np.zeros_like(p.ret), [], G.rstd(p.ret, 63)
 
     def tell(name, w, paid=None, equity=EQUITY, extra=0.0, keep=None):
@@ -38,7 +39,7 @@ def main(argv=None):
         real = au.paid["day"]
         if paid is not None:
             au.paid["day"] = paid
-        d, n, _ = J.real_orders(p, au, w, zero, equity)
+        d, n, _ = J.real_orders(p, au, w, zero, equity, seen)
         g, c, _ = J.account(p, au, d, n, equity)
         c = c + 2 * (np.abs(d) * np.nan_to_num(vol, nan=.05)).sum(1) * extra
         r = {"test": name, "names": round(float((d[k] != 0).sum(1).mean()), 1), "gross": round(float(np.abs(d[k]).sum(1).mean()), 2), "net": round(float(d[k].sum(1).mean()), 3), "cost_bps_a_side": round(float(1e4 * c[k].sum() / (2 * np.abs(d[k]).sum() + 1e-9)), 2),
@@ -90,7 +91,7 @@ def main(argv=None):
         z[(z < 0) & (r.random(z.shape) < part * np.nan_to_num(vol) / .045)] = 0
         tell(f"{part:.0%} of the shorts refused, more of the volatile", z)
     os.makedirs(a.out, exist_ok=True)
-    np.savez_compressed(os.path.join(a.out, "stress.npz"), days=p.days[k], net=net[k], weights=first[k].astype(np.float32), gains=(first * au.paid["day"])[k].astype(np.float32))
+    np.savez_compressed(os.path.join(a.out, "stress.npz"), days=p.days[k], net=net[k], weights=first[k].astype(np.float32), gains=(first * au.paid["day"])[k].astype(np.float32), wish=book[k].astype(np.float32))
     json.dump({"models": models, "rows": rows}, open(os.path.join(a.out, "stress.json"), "w"), indent=1)
 
 

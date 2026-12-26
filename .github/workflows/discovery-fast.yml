@@ -143,6 +143,11 @@ jobs:
           key: auctions-a1
           fail-on-cache-miss: true
       - run: mv out/auctions.npz data/ && rm -r out
+      - uses: actions/cache/restore@v4
+        with:
+          path: out
+          key: pre-p2
+      - run: if [ -d out ]; then mv out/pre.npz data/ && rm -r out; fi
       - uses: actions/download-artifact@v4
         with:
           pattern: search-*

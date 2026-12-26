@@ -55,9 +55,18 @@ def chosen(pred, q, p, au, what, gamma, times=1.0, rule="no_ssr", cap=0.02, equi
     return out
 
 
-def real_orders(p, au, wd, wn, equity=1e5):
+def morning_price(p, path):
+    """Row t: the price of t+1 at 09:12 (in the prices of the panel), else the close of t: what the number of shares is counted from."""
+    z, n = np.load(path), len(p.days)
+    now = np.vstack([z["p912"][:n], np.full((max(0, n - len(z["days"])), len(p.names)), np.nan, np.float32)]) * p.c / p.raw
+    now = np.vstack([now[1:], np.full((1, now.shape[1]), np.nan, np.float32)])
+    return np.where(np.isfinite(now) & (now > 0), now, p.c)
+
+
+def real_orders(p, au, wd, wn, equity=1e5, seen=None):
     """Whole shares, and no order that crosses from long to short: the broker takes a sale of what is held or a new short, not both at once.
-    A name that should turn is only closed in that auction. Rows as in ``account``; the size comes from the prices of the evening."""
+    A name that should turn is only closed in that auction. Rows as in ``account``; the number of shares comes from the prices of the evening,
+    or from ``seen`` (``morning_price``): then the day's weight is what those shares cost at the opening they really got."""
     wd, wn, price = np.where(au.fills["day"], wd, 0), np.where(au.fills["night"], wn, 0), np.maximum(p.raw, 1)
     one, held, turned = price / equity, np.zeros(wd.shape[1], np.float32), 0
     d, n = np.zeros_like(wd), np.zeros_like(wn)
@@ -70,6 +79,10 @@ def real_orders(p, au, wd, wn, equity=1e5):
         cross = x * d[t] < 0
         turned += int(cross.sum())
         n[t] = held = np.where(cross, 0, x)
+    if seen is not None:
+        opened = np.vstack([au.ao[1:], np.full((1, d.shape[1]), np.nan, np.float32)])
+        tick = np.maximum(seen * p.raw / p.c, 1) / equity                               # one share at the price that was seen
+        d = np.nan_to_num(np.where(d == 0, 0, np.round(np.where(np.isfinite(wd), wd, 0) / tick) * tick)) * np.nan_to_num(opened / seen, nan=1)
     return d, n, turned
 
 

@@ -22,14 +22,14 @@ HOLD = (1, 3, 5, 10)
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("pre", "data/pre.npz"), ("late", "data/late.npz"), ("part", "0/4"), ("last", "2023-12-14"), ("out", "out"), ("iterations", 500)):
+    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("pre", "data/pre.npz"), ("late", "data/late.npz"), ("part", "0/4"), ("last", "2023-12-14"), ("out", "out"), ("iterations", 500), ("longer", 0)):
         ap.add_argument("--" + k, default=d, type=type(d))
     a = ap.parse_args(argv)
     if a.last >= S.HOLDOUT:
         raise SystemExit("these years are kept back")
     from catboost import CatBoostRegressor
     from discovery.honest import told
-    h = HOLD[int(a.part.split("/")[0])]
+    h = ((21, 63) if a.longer else HOLD)[int(a.part.split("/")[0])]
     p = G.Panel(a.panel, last=a.last)
     au, q, T = Auctions(a.auctions, p), Neutral(p), len(p.days)
     f = lambda x, k: np.vstack([x[k:], np.full((k, x.shape[1]), np.nan, np.float32)])                        # noqa: E731

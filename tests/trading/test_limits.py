@@ -721,9 +721,14 @@ class Decisions(unittest.TestCase):
         self.assertEqual(self.filtered({}, {(b, 361)}, bar, log, {datetime(2026, 12, 22, 15, 31)}), differ)
         for m, want in ((358, differ), (359, [*differ, *self.LOST]), (360, self.LOST), (380, self.LOST), (388, self.LOST)):       # 30 ranges, 16:00 back to 15:30
             self.assertEqual(self.filtered({}, {(b, m)}, bar, log), want, m)
+        # The gap is older than the 30 ranges, but it is not known which of them came: every wick may have been too long.
+        long = lambda n: lambda d, m: (100.0, 100.2, 100.0, 100.0, 10.0) if d == b and 355 <= m < n else bar(d, m)  # noqa: E731
+        self.assertEqual(self.filtered({}, {(b, 354)}, long(358), log), differ)
+        self.assertEqual(self.filtered({}, {(b, 354)}, long(365), log), self.LOST)
+        self.assertEqual(self.filtered({}, (), long(365), log), differ)
 
     def test_what_is_certain_holds_for_any_missing_minute(self):
-        """Every bar called certain is handed on as well when the missing minute is there, whatever its close was."""
+        """Every bar called certain is handed on as well when the missing minute is there, and one certainly dropped is dropped."""
         import random
         from trading import decisions
         rng, start, both = random.Random(7), datetime(2026, 12, 22, 9, 30), [0, 0]
@@ -731,20 +736,107 @@ class Decisions(unittest.TestCase):
             rows = []
             for m in range(12):
                 p = 100 * (1 + rng.choice((0, 0.004, 0.012, -0.03, 0.045, 0.049, -0.049, 0.06, -0.06)))
-                rows.append(Bar("QQQ", start + timedelta(minutes=m), p, p, p, p, 10.0))
+                up, down = (rng.choice((0, 0, 0.0005, 0.004, 0.03)) for _ in "ab")
+                rows.append(Bar("QQQ", start + timedelta(minutes=m), p, p * (1 + up), p * (1 - down), p, 10.0))
             g = rng.randrange(1, 11)
-            sure = decisions.certain(rows[:g] + rows[g + 1:], BarFilter())[1]
+            _, sure, known = decisions.certain(rows[:g] + rows[g + 1:], BarFilter())
+            self.assertLessEqual(sure, known)
             both[0] += len(sure)
-            both[1] += 11 - len(sure)
-            for p in (50.0, 90.0, 94.0, 95.5, 97.0, 99.0, 100.0, 101.0, 103.0, 104.5, 106.0, 110.0, 200.0):
+            both[1] += 11 - len(known)
+            for p in (50.0, 90.0, 94.0, 95.3, 95.5, 97.0, 99.0, 99.5, 100.0, 101.0, 103.0, 104.5, 105.1, 106.0, 110.0, 200.0):
                 f = BarFilter()
                 real = {x.ts for b in rows[:g] + [Bar("QQQ", rows[g].ts, p, p, p, p, 10.0)] + rows[g + 1:] for x in f.take(b, b.ts + timedelta(minutes=1))}
-                self.assertLessEqual(sure, real)
+                self.assertEqual(real & known, sure)
         self.assertGreater(min(both), 400)
-        flat = [Bar("QQQ", start + timedelta(minutes=m), 100.0, 100.0, 100.0, 100.0, 10.0) for m in range(6)]
-        flat[3] = replace(flat[3], high=110.0)                     # after the gap, a wick that is dropped confirms nothing
-        self.assertEqual(decisions.certain([flat[0], *flat[2:4]], BarFilter())[1], {start})
-        self.assertEqual(decisions.certain([flat[0], *flat[2:]], BarFilter())[1], {start, flat[4].ts, flat[5].ts})
+
+    def after_a_gap(self, *rows):
+        """Minutes from 0 on, (close, high, low) or None for a missing one -> (certainly handed on, certainly dropped)."""
+        from trading import decisions
+        start = datetime(2026, 12, 22, 9, 57)
+        bars = [Bar("QQQ", start + timedelta(minutes=i), r[0], r[1], r[2], r[0], 10.0) for i, r in enumerate(rows) if r]
+        _, sure, known = decisions.certain(bars, BarFilter())
+        at = lambda ts: sorted(int((t - start).total_seconds() // 60) for t in ts)  # noqa: E731
+        return at(sure), at(known - sure)
+
+    def test_two_near_closes_do_not_prove_that_the_first_wick_passed(self):
+        """ChatGPT, 2026-12-26: 09:59 is dropped after a close of 99.5, and handed on when 09:58 is missing."""
+        flat = lambda c: (c, c, c)  # noqa: E731
+        end = flat(104.0)
+        self.assertEqual(self.after_a_gap(flat(100.0), flat(99.5), (104.0, 104.9, 104.0), end, end), ([0, 1, 3, 4], [2]))
+        self.assertEqual(self.after_a_gap(flat(100.0), None, (104.0, 104.9, 104.0), end, end), ([0, 3, 4], []))
+        self.assertEqual(self.after_a_gap(flat(100.0), None, (104.0, 104.0, 103.1), end, end), ([0, 3, 4], []))        # a wick below
+        # Nor that the second did: with 99.5 unseen it is judged by that close as well, and by its own wick.
+        self.assertEqual(self.after_a_gap(flat(100.0), None, (104.0, 104.9, 104.0), (104.1, 104.9, 104.1), end, end), ([0, 4, 5], []))
+        # Without wicks each close confirms the other; one that jumps away from the first leaves it open.
+        self.assertEqual(self.after_a_gap(flat(100.0), None, flat(100.0), flat(100.5)), ([0, 2, 3], []))
+        self.assertEqual(self.after_a_gap(flat(100.0), None, flat(100.0), flat(103.0), flat(103.0)), ([0, 3, 4], []))
+        # The last bar may wait for one that is not there; a bar that waited at the gap may have been confirmed in it.
+        self.assertEqual(self.after_a_gap(flat(100.0), None, flat(100.0)), ([0], []))
+        self.assertEqual(self.after_a_gap(flat(100.0), flat(106.0), None, flat(100.0), flat(100.0)), ([0, 3, 4], []))
+        self.assertEqual(self.after_a_gap(flat(100.0), flat(106.0)), ([0], []))
+        # What no state could take is dropped for certain.
+        self.assertEqual(self.after_a_gap(flat(100.0), None, (100.0, 99.0, 100.0), flat(100.0), flat(100.0)), ([0, 3, 4], [2]))
+
+        # An impossible bar tells nothing about the last close; a second gap starts anew, also for a bar that waits.
+        self.assertEqual(self.after_a_gap(flat(100.0), None, (100.0, 100.0, 101.0), (104.0, 104.9, 104.0), end, end), ([0, 4, 5], [2]))
+        self.assertEqual(self.after_a_gap(flat(100.0), None, flat(100.0), None, flat(103.0), flat(103.0)), ([0, 4, 5], []))
+
+    def test_a_gap_is_every_minute_that_a_session_should_have_had(self):
+        from trading import decisions
+        flat = lambda d, h, m, c=100.0, high=0.0: Bar("QQQ", datetime(2026, 12, d, h, m), c, max(c, high), c, c, 10.0)  # noqa: E731
+        minute = lambda d, h, m: datetime(2026, 12, d, h, m)  # noqa: E731
+        ask = lambda bars, silent=(): decisions.certain(bars, BarFilter(), frozenset(silent))[1]  # noqa: E731
+        wick = flat(22, 9, 32, 104.0, 104.9)
+        whole = [flat(21, 15, 59), flat(22, 9, 30), flat(22, 9, 31), wick]
+        self.assertEqual(ask(whole), {b.ts for b in whole})
+        self.assertNotIn(wick.ts, ask([whole[0], wick]))                                             # 09:30 and 09:31 are missing
+        self.assertNotIn(wick.ts, ask([whole[0], wick], [minute(22, 9, 30)]))
+        self.assertNotIn(wick.ts, ask([whole[0], wick], [minute(22, 9, 31)]))
+        self.assertIn(wick.ts, ask([whole[0], wick], [minute(22, 9, 30), minute(22, 9, 31)]))
+        self.assertNotIn(wick.ts, ask([flat(21, 15, 58), wick], [minute(22, 9, 30), minute(22, 9, 31)]))
+        half = [flat(24, 12, 59), flat(28, 9, 30, 104.0, 119.0)]                                     # no session on the 25th
+        self.assertEqual(ask(half), {b.ts for b in half})
+
+    def test_every_branch_is_one_that_the_filter_can_take_and_none_is_missing(self):
+        """Against ``BarFilter`` itself, for last closes all over the range and close to each of its limits."""
+        import random
+        from trading import decisions
+        rng, t, kinds = random.Random(3), datetime(2026, 12, 22, 10, 0), set()
+        day, old = t.date(), t.date() - timedelta(days=1)
+        def candle(at):
+            c = rng.uniform(85, 118)
+            return Bar("QQQ", at, c, c * (1 + rng.choice((0, .002, .03, .2)) * rng.random()), c * (1 - rng.choice((0, .002, .03, .2)) * rng.random()), c, 10.0)
+        for _ in range(1500):
+            b, held, last = candle(t), rng.choice((None, candle(t - timedelta(minutes=1)))), rng.choice((day, None))
+            lo, hi = sorted((rng.uniform(50, 180), rng.uniform(50, 180)))
+            if held:
+                if rng.random() < .3:
+                    b = replace(held, ts=t, close=held.close * rng.choice((1.004, .996, 1.012, .988)))
+                    b = replace(b, high=max(b.high, b.close), low=min(b.low, b.close))
+                m = .05 if last else .2
+                lo, hi = rng.choice(((50.0, held.close / (1 + m) * .9999), (held.close / (1 - m) * 1.0001, 180.0)))
+            f = BarFilter()
+            near = [x / k * e for y in (b, held) if y for x in (y.close, y.high, y.low) for k in (1.05, .95, 1.2, .8) for e in (1 - 1e-7, 1 + 1e-7)]
+            real, got = set(), decisions.branches(b, (lo, hi, last, held), f)
+            for x in [lo, hi, *(rng.uniform(lo, hi) for _ in range(5)), *(x for x in near if lo <= x <= hi)]:
+                f = BarFilter(last=Bar("QQQ", datetime.combine(last or old, time(9, 30)), x, x, x, x, 10.0), held=held)
+                out = tuple(y.ts for y in f.take(b, t + timedelta(minutes=1)))
+                what = (out, tuple(at for at, _ in f.dropped), f.held)
+                real.add(what)
+                self.assertTrue(any(what == (yes, no, s[3]) and s[0] <= f.last.close <= s[1] and s[2] == (day if out else last) for s, yes, no in got), (b, held, x))
+            got = [x for x in got if x[1] or x[0][1] - x[0][0] > 1e-9]                               # not what rounding alone leaves open
+            self.assertEqual({(yes, no, s[3]) for s, yes, no in got}, real)
+            for s, yes, no in got:
+                self.assertTrue(s[0] == s[1] == b.close if yes else lo <= s[0] <= s[1] <= hi)
+                for x in () if yes else (s[0] * (1 + 1e-12) + 1e-10, s[1] * (1 - 1e-12) - 1e-10):        # and no range is too wide
+                    f = BarFilter(last=Bar("QQQ", datetime.combine(last or old, time(9, 30)), x, x, x, x, 10.0), held=held)
+                    self.assertEqual((f.take(b, t + timedelta(minutes=1)), tuple(at for at, _ in f.dropped), f.held), ([], no, s[3]))
+            kinds |= {(len(yes), len(no), s[3] is None) for s, yes, no in got}
+        self.assertEqual(kinds, {(1, 0, True), (2, 0, True), (1, 1, True), (0, 1, True), (0, 2, True), (0, 0, False), (0, 1, False)})
+        # 105 / 100 - 1 is a little more than .05 to the computer: at a limit both answers are kept.
+        b = Bar("QQQ", t, 105.0, 105.0, 105.0, 105.0, 10.0)
+        self.assertEqual([s[3] for s, _, _ in decisions.branches(b, (100.0, 101.0, day, None), BarFilter())], [None, b])
+        self.assertEqual([s[3] for s, _, _ in decisions.branches(b, (99.0, 100.0, day, None), BarFilter())], [None, b])
 
     def test_half_days_and_holidays_in_the_warm_up_are_no_gaps(self):
         """2026-12-24 ends at 13:00 and 2026-12-25 has no session."""

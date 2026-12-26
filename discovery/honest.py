@@ -71,8 +71,9 @@ def predictions(folder, manifest, days):
     return np.mean(out, 0)
 
 
-# from run 51973294347 (``gate --measure``, 1246 sessions of 2019-2023): twice the worst gap; for 09:12 half of the worst share
-LIMITS = {"universe": 1.0, "evening bar": 0.95, "volatility": 0.95, "prices at 15:33": 0.956, "opening auctions": 0.928, "closing auctions": 0.81, "opening volume": 0.928, "closing volume": 0.81, "tape's opening": 0.95, "tape's close": 0.95, "prices by 09:12": 0.126, "opening auctions for what may still be held": 0.9}
+# from run 51984406639 (``gate --measure``, 1246 sessions of 2019-2023): twice the worst gap; for 09:12 half of the worst share
+LIMITS = {"universe": 1.0, "evening bar": 0.994, "volatility": 0.99, "prices at 15:33": 0.956, "opening auctions": 0.928, "closing auctions": 0.81, "opening volume": 0.928, "closing volume": 0.81,
+          "tape's opening": 0.994, "tape's close": 0.994, "prices by 09:12": 0.126, "opening auctions for what may still be held": 0.928}
 EVENING, SAME_DAY = ("evening bar", "volatility", "prices at 15:33"), ("opening auctions", "closing auctions", "opening volume", "closing volume", "tape's opening", "tape's close", "prices by 09:12")
 OLD, WAIT = "opening auctions for what may still be held", 10
 

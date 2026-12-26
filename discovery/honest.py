@@ -1,0 +1,229 @@
+"""The day book kept like a ledger, order by order, with exits that could really have been made. (v4 of the accounts)
+
+    python -m discovery.honest --panel P --auctions A --pre F --preds DIR --manifest discovery/manifest.json --first 2019-01-02 --last 2023-12-29 --out out
+
+Dates are the days of the trades, not of the decisions.
+- An order for the opening auction is filled if the auction was printed. If that print is 20 % or more away from the tape, the trade is kept
+  and the WORSE of the two prices for us is taken. The closing auction likewise.
+- No closing auction: the position is stuck. It is valued at the last price but sold only in the next opening auction there is, at three
+  times the usual cost; none in ten sessions: all of it is lost. Every such night is counted as a breach of "no positions overnight".
+- Shares are counted from the raw price of 09:12, or the raw close of the evening. No trade on the day of a split or of a dividend over 0.2 %.
+- Fall of the account from its highest value, the starting balance included, in parts of the starting balance.
+- t: Newey-West with 10 lags, fixed. Bootstrap: stationary, blocks of 10 days on average, 10,000 draws, seed 20261226."""
+import argparse
+import hashlib
+import json
+import os
+
+import numpy as np
+
+from discovery import joint as J
+from discovery import score as S
+from discovery import signals as G
+from discovery.learn3 import Auctions, announced
+from discovery.risk import Neutral
+
+GAMMA, TIMES, RULE, CAP, EQUITY, LAGS, BLOCK, DRAWS, SEED = 100.0, 2.0, "no_ssr", 0.02, 1e5, 10, 10, 10000, 20261226
+
+
+def predictions(folder, manifest, days):
+    """The mean of exactly the files of the manifest: every one there, its fingerprint and its days checked, nothing else read."""
+    want, found = json.load(open(manifest))["files"], {}
+    for root, _, names in os.walk(folder):
+        for n in names:
+            if n in want:
+                if n in found:
+                    raise SystemExit(f"{n} is there twice")
+                found[n] = os.path.join(root, n)
+    if set(found) != set(want):
+        raise SystemExit(f"missing predictions: {sorted(set(want) - set(found))}")
+    out = []
+    for n, path in sorted(found.items()):
+        h = hashlib.sha256(np.load(path)["pred"].tobytes()).hexdigest()
+        if want[n] and h != want[n]:
+            raise SystemExit(f"{n} is not the file that was frozen: {h}")
+        z = np.load(path)
+        if len(z["days"]) < len(days) or not (z["days"][:len(days)] == days).all():
+            raise SystemExit(f"{n}: other days")
+        print(n, h, z["days"][0], z["days"][-1])
+        out.append(z["pred"][:len(days)].astype(np.float32))
+    return np.mean(out, 0)
+
+
+def draws(n, rng):
+    """Indices of a stationary bootstrap, DRAWS x n, block by block of memory."""
+    for _ in range(DRAWS):
+        new = rng.random(n) < 1 / BLOCK
+        new[0] = True
+        start = np.flatnonzero(new)
+        first = rng.integers(0, n, len(start))
+        k = np.cumsum(new) - 1
+        yield (first[k] + np.arange(n) - start[k]) % n
+
+
+def told(x, days, boot=False):
+    ys, eq = np.array([str(d)[:4] for d in days]), np.r_[0, np.cumsum(x)]
+    r = {"bps": round(1e4 * float(x.mean()), 2), "t": round(S.tstat(x, LAGS), 2), "sharpe": round(float(x.mean() / (x.std() + 1e-12) * 252 ** .5), 2), "drawdown_pct": round(float(100 * (np.maximum.accumulate(eq) - eq).max()), 2), "no_best_1pct_days": round(1e4 * float(np.sort(x)[:-max(1, len(x) // 100)].sum() / len(x)), 2),
+         "years": {y: round(1e4 * float(x[ys == y].mean()), 2) for y in sorted(set(ys))}, "worst_day_pct": round(100 * float(x.min()), 2)}
+    if boot:
+        rng = np.random.default_rng(SEED)
+        m = np.array([x[i].mean() for i in draws(len(x), rng)])
+        r["bootstrap"] = {"low_95_bps": round(1e4 * float(np.quantile(m, .025)), 2), "high_95_bps": round(1e4 * float(np.quantile(m, .975)), 2), "chance_not_positive": round(float((m <= 0).mean()), 4)}
+    return r
+
+
+class Ledger:
+    def __init__(self, p, z, x, pre):
+        """Raw prices only. ``z``: the panel's file, ``x``: the auctions', ``pre``: the morning's."""
+        n = len(p.days)
+        f = p.c / p.raw
+        self.p, self.f, self.n = p, f, n
+        self.ao, self.ac, self.vo, self.vc = x["ao"][:n] / f, x["ac"][:n] / f, x["vo"][:n], x["vc"][:n]
+        self.open, self.close = p.o / f, p.raw
+        self.ex = announced(p)
+        m = np.full_like(p.raw, np.nan)
+        k = min(n, len(pre["days"]))
+        m[:k] = pre["p912"][:k]
+        self.morning = m
+        self.sigma = np.nan_to_num(np.clip(G.rstd(p.ret, 63), .005, .3), nan=.05)
+
+    def run(self, wish, on, equity=EQUITY, push=.1, base=1e-4, drop=None, part=None):
+        """``wish``: rows of decisions. Returns the day's result, its cost, both in parts of the equity and by day of trade, and the notes."""
+        gain, cost, late = np.zeros(self.n), np.zeros(self.n), []
+        names = np.zeros((2, wish.shape[1]))
+        big, gross, trades, notes, short_gain = 0.0, [], 0, {"stuck": 0, "lost": 0, "far_open": 0, "far_close": 0, "no_trade_split_or_dividend": 0, "no_opening_auction": 0, "stuck_gain": 0.0, "far_gain": 0.0, "stuck_dollars_max": 0.0}, np.zeros(wish.shape[1])
+        for t in on:
+            d, stuck = t + 1, 0.0
+            j = np.flatnonzero(wish[t])
+            if not len(j):
+                gross.append(0.0)
+                continue
+            w = wish[t, j].astype(float)
+            ref = np.where(np.isfinite(self.morning[d, j]) & (self.morning[d, j] > 0), self.morning[d, j], self.close[t, j]).astype(float)
+            shares = np.round(w * equity / np.maximum(ref, 1))
+            if part is not None:
+                shares = np.trunc(shares * part[t, j])
+            if drop is not None:
+                shares = np.where(drop[t, j], 0, shares)
+            ex = self.ex[d, j] & (shares != 0)
+            notes["no_trade_split_or_dividend"] += int(ex.sum())
+            miss = ~np.isfinite(self.ao[d, j]) & (shares != 0) & ~ex
+            notes["no_opening_auction"] += int(miss.sum())
+            shares = np.where(ex | miss, 0, shares)
+            k = shares != 0
+            j, shares = j[k], shares[k]
+            side = np.sign(shares)
+            a, tape = self.ao[d, j].astype(float), self.open[d, j].astype(float)
+            far = ~(np.abs(a / tape - 1) < .2) & np.isfinite(tape)
+            entry = np.where(far, np.where(side > 0, np.fmax(a, tape), np.fmin(a, tape)), a)
+            notes["far_open"] += int(far.sum())
+            c, last = self.ac[d, j].astype(float), self.close[d, j].astype(float)
+            none = ~np.isfinite(c)
+            farc = ~none & ~(np.abs(c / last - 1) < .2) & np.isfinite(last)
+            notes["far_close"] += int(farc.sum())
+            out = np.where(farc, np.where(side > 0, np.fmin(c, last), np.fmax(c, last)), c)
+            size = np.abs(shares) * entry
+            move = lambda v, s, q: base + push * s * np.sqrt(q / np.maximum(np.nan_to_num(v, nan=1e4), 1e4))          # noqa: E731
+            s = self.sigma[t, j].astype(float)
+            fee = size * move(self.vo[d, j], s, size) + size * S.SEC / 2 + np.abs(shares) * .000166 / 2
+            back = size * move(self.vc[d, j], s, size) + size * S.SEC / 2 + np.abs(shares) * .000166 / 2
+            g = shares * (np.where(none, 0, out) - entry)
+            for i in np.flatnonzero(none):
+                y = next((y for y in range(d + 1, min(d + 11, self.n)) if np.isfinite(self.ao[y, j[i]])), None)
+                notes["stuck"] += 1
+                stuck += size[i]
+                if y is None:
+                    notes["lost"] += 1
+                    g[i], back[i] = -size[i] * (1 if side[i] > 0 else 2), 0
+                    late.append((str(self.p.names[j[i]]), str(self.p.days[d]), "never", round(float(g[i]))))
+                    gain[d] += g[i]
+                else:
+                    split = float(self.f[y, j[i]] / self.f[d, j[i]])                      # one share then may be several now
+                    g[i] = shares[i] * (float(self.ao[y, j[i]]) * split - entry[i])
+                    back[i] *= 3
+                    late.append((str(self.p.names[j[i]]), str(self.p.days[d]), str(self.p.days[y]), round(float(g[i]))))
+                    gain[y] += g[i]
+                    cost[y] += back[i]
+                notes["stuck_gain"] += float(g[i])
+            fine = ~none
+            gain[d] += g[fine].sum()
+            cost[d] += fee.sum() + back[fine].sum()
+            notes["far_gain"] += float(g[far | farc].sum())
+            notes["stuck_dollars_max"] = max(notes["stuck_dollars_max"], stuck)
+            np.add.at(names[0], j, g - fee - back)
+            np.add.at(short_gain, j[side < 0], (g - fee - back)[side < 0])
+            trades += len(j)
+            gross.append(size.sum() / equity)
+            big = max(big, float(size.max() / equity) if len(size) else 0)
+        notes |= {"trades": trades, "gross": round(float(np.mean(gross)), 3), "gross_max": round(float(np.max(gross)), 3), "largest_position": round(big, 4), "trades_a_day": round(trades / len(on), 1)}
+        for q in ("stuck_gain", "far_gain", "stuck_dollars_max"):
+            notes[q] = round(notes[q])
+        d = np.asarray(on) + 1
+        return gain[d] / equity, cost[d] / equity, notes, names[0], short_gain, late
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser()
+    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("pre", "data/pre.npz"), ("preds", ""), ("manifest", "discovery/manifest.json"), ("last", "2023-12-29"), ("first", "2019-01-02"), ("out", "out"), ("holdout", "")):
+        ap.add_argument("--" + k, default=d)
+    a = ap.parse_args(argv)
+    if a.last >= S.HOLDOUT and a.holdout != "opened once, after the review":
+        raise SystemExit("these years are kept back")
+    p = G.Panel(a.panel, last=a.last)
+    x, pre = dict(np.load(a.auctions)), dict(np.load(a.pre))
+    assert (x["days"][:len(p.days)] == p.days).all() and (x["names"] == p.names).all() and (pre["names"] == p.names).all()
+    m = min(len(p.days), len(pre["days"]))
+    assert (pre["days"][:m] == p.days[:m]).all()
+    pred, au, q = predictions(a.preds, a.manifest, p.days), Auctions(a.auctions, p), Neutral(p)
+    book = J.chosen(pred, q, p, au, "day", GAMMA, TIMES, RULE, CAP)
+    L = Ledger(p, None, x, pre)
+    on = np.array([t for t in range(len(p.days) - 1) if a.first <= str(p.days[t + 1]) and np.isfinite(pred[t]).any()])
+    days = p.days[on + 1]
+    print(f"trades from {days[0]} to {days[-1]}, {len(days)} days; decisions from {p.days[on[0]]} to {p.days[on[-1]]}")
+    ys = np.array([str(d)[:4] for d in days])
+    for y in sorted(set(ys)):                                                             # what is missing, by year
+        r = on[ys == y]
+        u, d = p.universe[r], r + 1
+        print(json.dumps({"year": y, "shares_a_day": round(float(u.sum(1).mean())), "with_prediction": round(float(np.isfinite(pred[r])[u].mean()), 4), "opening_auction": round(float(np.isfinite(L.ao[d])[u].mean()), 4), "closing_auction": round(float(np.isfinite(L.ac[d])[u].mean()), 4), "traded_next_day": round(float(np.isfinite(p.c[d])[u].mean()), 4),
+                          "price_by_0912": round(float(np.isfinite(L.morning[d])[u].mean()), 4), "split_or_dividend": round(float(L.ex[d][u].mean()), 4), "companies": int(u.any(0).sum()), "of_them_dead_by_the_end_of_the_data": int((u.any(0) & ~np.load(a.panel)["active"]).sum())}))
+    rows, rng, vol = [], np.random.default_rng(SEED), G.rstd(p.ret, 63)
+
+    def tell(name, wish, boot=False, times=2, **kw):
+        g, c, notes, by, shorts, late = L.run(wish, on, **kw)
+        r = {"test": name, "real": told(g - c, days, boot), "double": told(g - times * c, days, boot), "before": round(1e4 * float(g.mean()), 2), "cost_bps_a_side": round(1e4 * float(c.sum() / (2 * notes["gross"] * len(on) + 1e-9)), 2), "notes": notes}
+        rows.append(r)
+        print(json.dumps(r), flush=True)
+        return by, shorts, late, g - c
+    by, shorts, late, net = tell("the book", book, True)
+    print("stuck:", late[:40])
+    only = lambda rule: J.chosen(pred, q, p, au, "day", GAMMA, TIMES, rule, CAP)                                       # noqa: E731
+    tell("only calm shorts", only("calm_shorts"))
+    tell("illiquid: 2 bp and three times the push", book, True, base=2e-4, push=.3)
+    tell("account of 25000", book, equity=25e3)
+    tell("account of 1000000", book, equity=1e6)
+    best, worst, none = np.argsort(-by), np.argsort(by), np.zeros(p.ret.shape, bool)
+
+    def without(cols, only_shorts=False):
+        z = none.copy()
+        z[:, cols] = True
+        return z & (book < 0) if only_shorts else z
+    tell("without its 25 best names", book, drop=without(best[:25]))
+    tell("without its 25 best and 25 worst names", book, drop=without(np.r_[best[:25], worst[:25]]))
+    tell("nobody lends the 25 names whose shorts earned most", book, drop=without(np.argsort(-shorts)[:25], True))
+    hard = (vol > .07) | (G.rsum(p.ret, 5) > .3)
+    tell("nobody lends what moves over 7 % a day or rose 30 % in a week", book, drop=hard & (book < 0))
+    tell("nobody lends anything over 4.5 % a day", book, drop=(vol > .045) & (book < 0))
+    part = np.where(rng.random(book.shape) < .05, 0, np.where(rng.random(book.shape) < .2, .5, 1))
+    tell("1 order in 20 refused, 1 in 5 half filled", book, part=part)
+    mixed = pred.copy()
+    for t in on:
+        j = np.flatnonzero(np.isfinite(pred[t]))
+        mixed[t, j] = pred[t, rng.permutation(j)]
+    tell("names mixed up", J.chosen(mixed, q, p, au, "day", GAMMA, TIMES, RULE, CAP))
+    os.makedirs(a.out, exist_ok=True)
+    np.savez_compressed(os.path.join(a.out, "honest.npz"), days=days, net=net)
+    json.dump(rows, open(os.path.join(a.out, "honest.json"), "w"), indent=1)
+
+
+if __name__ == "__main__":
+    main()

@@ -53,7 +53,14 @@ def since(x, cap=80):
     return out
 
 
-def morning_blocks(path, p, a, what):
+def announced(p, over=.002):
+    """Rows of the days whose opening price is not comparable with the close before: a split, or a dividend over 0.2 % (both announced before)."""
+    f = p.c / p.raw
+    with np.errstate(all="ignore"):
+        return np.abs(f / G.lag(f, 1) - 1) > over
+
+
+def morning_blocks(path, p, a, what, pit=False):
     """The morning of t+1 before its opening auction, in row t (for ``day``); for ``night`` also that opening itself, long known by then."""
     z, n = np.load(path), len(p.days)
     assert (z["names"] == p.names).all() and (z["days"][:n] == p.days[:len(z["days"])]).all()
@@ -62,6 +69,8 @@ def morning_blocks(path, p, a, what):
     factor, before, vol = p.c / p.raw, G.lag(p.c, 1), G.rstd(p.ret, 63)
     last, volume, mean, first = get("p912"), get("v912"), get("w912"), get("first")
     gap = last * factor / before - 1
+    if pit:                                                                                # raw price against raw price; nothing that was adjusted later
+        gap = np.where(announced(p), np.nan, last / G.lag(p.raw, 1) - 1)
     gap[np.abs(gap) > 1] = np.nan
     x = {"m_gap": gap, "m_gap_vwap": last / mean - 1, "m_gap_way": last / first - 1, "m_volume": np.log(np.nan_to_num(volume) + 1) - np.log(G.lag(p.adv, 1) + 1), "m_volume_shock": np.log(np.nan_to_num(volume) + 1e4) - np.log(G.lag(G.rmean(np.nan_to_num(volume), 21), 1) + 1e4)}
     x["m_quiet_gap"] = gap / (1 + np.nan_to_num(volume) / (G.lag(p.adv, 1) * .01 + 1))
@@ -240,7 +249,7 @@ def paid(a, w, what, bps):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("part", "0/6"), ("last", "2021-12-31"), ("out", "out"), ("news", ""), ("pre", ""), ("late", ""), ("heads", ""), ("jobs", ""), ("weight", 0.0), ("alone", 0), ("window", 99), ("refit", 12), ("first", 2), ("iterations", 600)):
+    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("part", "0/6"), ("last", "2021-12-31"), ("out", "out"), ("news", ""), ("pre", ""), ("late", ""), ("heads", ""), ("jobs", ""), ("weight", 0.0), ("alone", 0), ("pit", 0), ("window", 99), ("refit", 12), ("first", 2), ("iterations", 600)):
         ap.add_argument("--" + k, default=d, type=type(d))
     a = ap.parse_args(argv)
     if a.last >= S.HOLDOUT:
@@ -256,7 +265,7 @@ def main(argv=None):
     ni, y = q.idx[ti, pi], y[ti, pi].astype(np.float32)
     fine = au.can[what][ti, ni]
     heavy = np.clip(q.vol[ti, pi] / 0.025, .2, 4) ** a.weight                      # the wide movers pay for their costs: learn them harder
-    extra = (news_blocks(a.news, p) if a.news else {}) | (morning_blocks(a.pre, p, au, what) if a.pre else {}) | (late_blocks(a.late, p, au) if a.late and what == "night" else {})
+    extra = (news_blocks(a.news, p) if a.news else {}) | (morning_blocks(a.pre, p, au, what, bool(a.pit)) if a.pre else {}) | (late_blocks(a.late, p, au) if a.late and what == "night" else {})
     if a.heads:
         h, new, every = headline_blocks(a.heads, p)
         vol = G.rstd(p.ret, 63)

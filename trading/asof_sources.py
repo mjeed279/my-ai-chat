@@ -1,7 +1,8 @@
 """What earns the words ``whole``, ``ours`` and ``measured`` in the record of ``asof_record.py``.
 
 A local model for review, with made-up answers only: it asks nobody anything, writes no record, and ``paper.py`` knows nothing of
-it. Each function gets what was sent and what came back, and either gives the evidence or raises ``Bad`` with the reason. Nothing
+it. Each function gets what was sent and what came back, and either gives the evidence or raises ``Bad`` with the reason, whatever
+shape the broker's answer has: a whole list is refused for one row that is not in the shape described here. Nothing
 is completed or guessed; whoever writes a record later puts False where ``Bad`` was raised.
 
 whole     One list, read page by page (``Page``). Every page asks the same question (account, symbol, list, from, to, limit), was
@@ -133,12 +134,18 @@ class Sent:
     refused: bool = False      # the broker said that it did not take it
 
 
+def listed(x, what: str) -> list:
+    if not isinstance(x, list):
+        raise Bad(f"{what}: no list")
+    return x
+
+
 def ours(orders: list[dict], journal: list[Sent]) -> dict[str, bool]:
     """{order id: is it ours}, legs included, or ``Bad``. ``orders``: the whole list as the broker nests it
     (id, client_order_id, symbol, replaces, replaced_by, legs)."""
     rows: dict[str, dict] = {}
     parent: dict[str, str] = {}
-    todo = [(o, None) for o in orders]
+    todo = [(o, None) for o in listed(orders, "orders")]
     for o, above in todo:                  # grows while it is read
         if not isinstance(o, dict):
             raise Bad("an order that is none")
@@ -146,9 +153,13 @@ def ours(orders: list[dict], journal: list[Sent]) -> dict[str, bool]:
         if name in rows:
             raise Bad("an order is listed twice")
         rows[name] = o
+        for k in ("client_order_id", "replaces", "replaced_by"):
+            if o.get(k) is not None:       # an order without one is somebody else's, or was never moved
+                text(o[k])
+        text(o.get("symbol"))
         if above:
             parent[name] = above
-        todo += [(x, name) for x in o.get("legs") or []]
+        todo += [(x, name) for x in ([] if o.get("legs") is None else listed(o["legs"], "legs"))]
     times = lambda xs: {x: xs.count(x) for x in set(xs)}  # noqa: E731
     clients, lines = times([o.get("client_order_id") for o in rows.values()]), times([s.client for s in journal])
     confirmed = times([s.order for s in journal if s.order is not None])
@@ -209,13 +220,15 @@ def measured(fills: list[dict], sent: dict[str, datetime], seen: dict[str, datet
     ``seen``: {fill id: when the first answer that showed it had come}. ``width``: a fill that is known less exactly measures
     nothing, but it still has to agree. ``gap``: the longest time between two that measure."""
     used, near = [], []
-    for f in fills:
-        a, b, ts = sent.get(f["order"]), seen.get(f["id"]), utc(f["ts"])
+    for f in listed(fills, "fills"):
+        if not isinstance(f, dict):
+            raise Bad("a fill that is none")
+        a, b, ts = sent.get(text(f.get("order"))), seen.get(text(f.get("id"))), utc(f.get("ts"))
         if a is None or b is None:
             continue
         if not a <= b:
             raise Bad("the bot's clock went back")
-        low, high = ts - grain(f["ts"]) - b, ts + grain(f["ts"]) - a        # the broker's clock less the bot's lies between them
+        low, high = ts - b - grain(f["ts"]), ts - a + grain(f["ts"])        # the broker's clock less the bot's lies between them
         near.append(max(low, -high, timedelta(0)))                          # so it is at least this far from 0
         if high - low <= width:
             used.append((a, b, max(-low, high)))                            # and at most this far

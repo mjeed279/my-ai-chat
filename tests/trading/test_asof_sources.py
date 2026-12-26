@@ -284,5 +284,46 @@ class Measured(Case):
         self.assertEqual(self.ask((0, .5, 1.7), (.1, .5, .6), (101.5, 101.9, 102.1)).began, t(0))           # the later end counts
 
 
+class Shapes(Case):
+    WRONG = (None, 7, 0, 1.5, True, False, "", " ", "x", [], ["x"], [None], {}, {"id": "x"}, [[]], "0001-01-01T00:00:00Z", "9999-12-31T23:59:59.999999Z")
+
+    def test_whatever_the_broker_answers(self):
+        """Evidence or Bad, never another error: whoever writes the record waits for Bad alone."""
+        def order_day(**what):
+            return [order("e", "c-e", legs=[{**order("s", "b"), **what}]), {**order("x", "c-x"), **what}]
+        journal, refused = [sent("c-e", "e"), sent("c-x", "x")], 0
+        fill, when = {"id": "1", "order": "o", "ts": at(.5)}, ({"o": t(0)}, {"1": t(1)}, timedelta(9), timedelta(9))
+        page = Page(ASK, None, t(1001), t(1002), 200, [])
+        calls = [(ours, x, journal) for x in self.WRONG] + [(ours, [x], []) for x in self.WRONG]
+        calls += [(ours, order_day(**{k: x}), journal) for k in order("x", "c") for x in self.WRONG]
+        calls += [(measured, x, *when) for x in self.WRONG] + [(measured, [x], *when) for x in self.WRONG]
+        calls += [(measured, [{**fill, k: x}], *when) for k in fill for x in self.WRONG]
+        for by in ("id", "time"):
+            calls += [(whole, ASK, [replace(page, rows=x)], by) for x in self.WRONG] + [(whole, ASK, [replace(page, rows=[x])], by) for x in self.WRONG]
+            calls += [(whole, ASK, [replace(page, rows=[{**rows(5)[0], k: x}])], by) for k in ("id", "ts", "symbol") for x in self.WRONG]
+            calls += [(whole, ASK, [replace(page, rows=rows(5)), replace(page, cursor=x, sent=t(1003), received=t(1004))], by) for x in self.WRONG]
+            calls += [(whole, ASK, [replace(page, status=x)], by) for x in self.WRONG]
+        for call, *a in calls:
+            with self.subTest(call=call.__name__, given=a[:2]):
+                try:
+                    call(*a)
+                except Bad:
+                    refused += 1
+        self.assertGreater(refused, 300)
+
+    def test_an_answer_that_is_no_list_of_orders(self):
+        for x in (7, 0, False, "", {}):
+            self.bad("legs: no list", ours, [order("1", "c", legs=x)], [])
+            self.bad("orders: no list", ours, x, [])
+            self.bad("fills: no list", measured, x, {}, {}, timedelta(9), timedelta(9))
+        for k in ("client_order_id", "replaces", "replaced_by", "symbol"):
+            for x in (["c"], {}, 7, 0, ""):
+                self.bad("a name that is none", ours, [order("1", "c", **{}) | {k: x}], [])
+        self.bad("a name that is none", ours, [order("1", "c", symbol=None)], [])
+        self.bad("a fill that is none", measured, ["x"], {}, {}, timedelta(9), timedelta(9))
+        for k in ("id", "order"):
+            self.bad("a name that is none", measured, [{"id": "1", "order": "o", "ts": at(0), k: []}], {}, {}, timedelta(9), timedelta(9))
+
+
 if __name__ == "__main__":
     unittest.main()

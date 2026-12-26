@@ -18,7 +18,12 @@ Two things may come between the bell and the bot, and neither is a wrong decisio
 - the feed corrects a minute after the bot has used it. The bot logs that (``bar_corrected``); a check decided
   before the correction, on a minute at or before it, that comes out differently now is ``undecided``: nobody can
   repeat it. The number is kept with the verdict. A few do not lose the day; more than ``MOST_UNDECIDED`` do.
-The result is sentences without a price, a side or a time (``public.py``), and that number.
+A check that cannot be asked again is no agreement. Every check of the session is expected (``expected``), and one is
+``not replayed``, never a difference and never silence, when
+- the history lacks the minute that closed at its bell, or the session's first minute, which every check is measured from;
+- the strategy could not have entered there at any price (``blind``): its warm-up or the close before that day is missing.
+One such check is enough: the day has no whole evidence.
+The result is sentences without a price, a side or a time but the close (``public.py``), and the number of the undecided.
 """
 
 from __future__ import annotations
@@ -80,6 +85,20 @@ def answers(strategy, bar: Bar, side: int) -> set[int]:
     return out
 
 
+def expected(bell: datetime, close: datetime) -> list[int]:
+    """The checks that the bot had to make in a session, by its hours alone and not by the bars that are there."""
+    return [k for k in range(1, 24 * 60 // EVERY) if bell + timedelta(minutes=EVERY * k) < close - timedelta(minutes=5)]
+
+
+def blind(strategy, bar: Bar) -> bool:
+    """Flat, it would enter neither at half this close nor half above it: no price could have made it speak."""
+    for x in (0.5, 1.5):
+        c = bar.close * x
+        if any(s.side for s in copy.deepcopy(strategy).on_bar(replace(bar, close=c, high=max(bar.high, c), low=min(bar.low, c)), None) or []):
+            return False
+    return True
+
+
 def corrections(events: list[dict], day: str, local) -> list[tuple[datetime, datetime, datetime | None]]:
     """[(from, to, first minute)]: a check whose bell lay between ``from`` and ``to`` and whose bar is not older than
     ``first minute`` was decided on other bars than the final ones."""
@@ -106,6 +125,7 @@ def differences(day: str, strategy, bars: list[Bar], events: list[dict], local, 
     bot makes it. ``bars``: its warm-up and that day, regular session. ``close``: the end of that session, New York.
     ``filt``: a fresh ``BarFilter`` of the bot."""
     tried, held, left, known = said(events, day, local)
+    came = {b.ts for b in bars}                          # before the filter: what it drops here the bot's own dropped too
     if filt is not None:
         bars = [x for b in bars for x in filt.take(b, b.ts + timedelta(minutes=1))]
     today = [b for b in bars if b.ts.date().isoformat() == day]
@@ -115,13 +135,19 @@ def differences(day: str, strategy, bars: list[Bar], events: list[dict], local, 
         return ["the decisions of the bot are not all readable"], 0
     other = [local(e["t"]) for e in events if e.get("kind") == "flatten" and e.get("reason") != TRAIL]
     fixed = corrections(events, day, local)
-    n, undecided, seen = 0, 0, 0
+    n, undecided, seen, replayed = 0, 0, 0, set()
     bell = datetime.combine(today[0].ts.date(), time(9, 30))
+    checks = expected(bell, close)
+    whole = {k for k in checks if bell in came and bell + timedelta(minutes=EVERY * k - 1) in came}
     for b in bars:
         t = b.ts + timedelta(minutes=1)
         k = int((t - bell).total_seconds() // 60) // EVERY
         if b.ts.date() == bell.date() and k > seen and t < close - timedelta(minutes=5):
             seen = k
+            if k not in whole or blind(strategy, b):
+                strategy.on_bar(b, None)
+                continue
+            replayed.add(k)
             mine = tried.get(k, set())
             flat = lambda: mine <= answers(strategy, b, 0) - {0} if mine else 0 in answers(strategy, b, 0)  # noqa: E731, B023
             now = next(((a, z) for a, z in held if a <= t < z), None)
@@ -139,5 +165,5 @@ def differences(day: str, strategy, bars: list[Bar], events: list[dict], local, 
                 else:
                     n += 1
         strategy.on_bar(b, None)
-    n += sum(1 for k in tried if k > seen or k < 1)                        # tried at a check that the replay never had
-    return ([f"{n} decisions differ from the replay"] if n else []) + ([f"{undecided} decisions undecided"] if undecided > MOST_UNDECIDED else []), undecided
+    n += sum(1 for k in tried if k not in checks)                          # tried at a check that the session never had
+    return ([f"{n} decisions differ from the replay"] if n else []) + ([f"decisions_not_replayed at {close.isoformat()}"] if set(checks) - replayed else []) + ([f"{undecided} decisions undecided"] if undecided > MOST_UNDECIDED else []), undecided

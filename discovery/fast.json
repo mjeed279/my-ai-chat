@@ -1,1 +1,11 @@
-{"run": [{"name": "leaders", "parts": 1, "cmd": "discovery.leaders --last 2021-12-31"}]}
+{
+ "run": [
+  {
+   "name": "learn3",
+   "parts": 6,
+   "cmd": "discovery.learn3 --last 2021-12-31",
+   "auctions": "auctions-a1"
+  }
+ ],
+ "after": "discovery.book --last 2021-12-31"
+}

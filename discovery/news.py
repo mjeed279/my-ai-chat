@@ -34,10 +34,11 @@ def fetch(url, path=None, tries=4):
                         f.write(x)
                 return path
         except urllib.error.HTTPError as e:
+            print(e.code, url, flush=True)
             if e.code in (403, 404) and k > 0:
                 return None
-        except (OSError, TimeoutError):
-            pass
+        except (OSError, TimeoutError) as e:
+            print(e, url, flush=True)
         time.sleep(3 * (k + 1))
     return None
 

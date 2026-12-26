@@ -1,1 +1,1 @@
-{"run": [], "after": "discovery.honest --first 2019-01-03 --last 2023-12-14 --settle 2023-12-29 --known 2019-08-12", "after_pre": "pre-p3", "preds": 51962346757, "try": 2}
+{"run": [{"name": "premia", "parts": 1, "cmd": "discovery.premia --long data/long.npz --last 2023-12-31", "long": "long-y1"}], "try": 1}

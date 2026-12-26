@@ -27,8 +27,8 @@ A check that cannot be asked again is no agreement. Every check of the session i
   a minute that is missing before it (``certain``): what the bot decided by is then not known;
 - the strategy lacked what it decides by (``ready``): the session's open, the close before it, enough warm-up, and
   for an entry a volume;
-- it held a position, a minute since the open is missing (or one of the last minutes of the session before, by which the
-  filter cuts the first wicks: ``unmeasured``), and the answer hangs on the session's VWAP (``by_area``): one
+- it held a position, a minute since the open is missing or perhaps judged otherwise (or one of the last minutes of the
+  session before, by which the filter cuts the first wicks: ``unmeasured``), and the answer hangs on the session's VWAP (``by_area``): one
   minute with a large volume can turn it, so no number of missing minutes is small enough. An entry asks only whether
   there was a volume at all, and an exit that the noise area alone demands comes at any VWAP: both are judged as always.
 A minute is no gap when the caller has evidence that nothing traded in it (``silent``). That its bar is missing is none.
@@ -40,6 +40,7 @@ The result is sentences without a price, a side or a time but the close (``publi
 from __future__ import annotations
 
 import copy
+import math
 import re
 from dataclasses import replace
 from datetime import date, datetime, time, timedelta
@@ -53,6 +54,7 @@ EVERY = 30
 WAIT = timedelta(minutes=10)          # an exit may need several tries
 ACTS_WITHIN = timedelta(seconds=15)   # from the bell to the bot's order: the bar comes after about 3 s, asked for every 4 s
 MOST_UNDECIDED = 2
+EDGE = 1e-12                          # relative: nearer to a limit of the filter than this, rounding decides
 TRAIL = "noise trail"
 ACTED = re.compile(r"-e-(\d{12})([LS])$")
 SAID = re.compile(r"noise (up|down) k(\d+)")
@@ -117,43 +119,89 @@ def warm(strategy, day: date, checks: list[int], there: set[datetime]) -> set[in
     return {k for k in checks if all(at(d, EVERY * k - 1) in there for d in before if at(d, EVERY * k) <= ends[d])}   # a half day has no later check
 
 
-def certain(bars: list[Bar], filt, silent=frozenset()) -> tuple[list[Bar], set[datetime]]:
-    """(what the filter hands on, the minutes that it hands on whatever the missing minutes were).
+def branches(b: Bar, state: tuple, filt) -> list[tuple]:
+    """What ``BarFilter.take`` may do with ``b`` when its last close lies anywhere from ``lo`` to ``hi``: every
+    [(state after it, minutes handed on, minutes dropped)]. A state is (lo, hi, day of the last close or None for an earlier
+    one, bar that waits or None). The limits are ``BarFilter``'s own, solved for the last close; ``EDGE`` keeps both
+    answers where rounding decides."""
+    lo, hi, day, held = state
+    today = b.ts.date()
+    now = (b.close, b.close, today, None)                        # the state after any bar that is handed on
 
-    The filter judges a bar by the last one it believed. After a gap nobody knows which that was: a bar may be dropped
-    here and not there, or the reverse. Two minutes in a row whose closes confirm each other pass from any last close, and
-    from the second on the filter is the same again. (Not so for a wick that a last close just inside the limit makes
-    extreme.) A session's first minute is needed by itself, so a gap there is not asked for. Without a filter every bar is handed on."""
+    def cut(x, y):
+        x, y = max(lo, x * (1 - EDGE)), min(hi, y * (1 + EDGE))
+        return [(x, y)] if x <= y else []
+
+    lost, out = (), []
+    if held is not None:
+        if abs(b.close / held.close - 1) <= filt.confirm:
+            return [(now, (held.ts, b.ts), ())]
+        m = filt.max_minute_move if held.ts.date() == day else filt.max_overnight_move
+        low, top = b.close / (1 + m), b.close / (1 - m)
+        up = lo < held.close                                     # it waits because it lies far above the last close, or far below
+        if cut(0.0, low) if up else cut(top, math.inf):
+            out.append((now, (held.ts, b.ts), ()))               # further the same way
+        rest = cut(low, math.inf) if up else cut(0.0, top)
+        if not rest:
+            return out
+        (lo, hi), lost = rest[0], (held.ts,)
+    m = filt.max_minute_move if today == day else filt.max_overnight_move
+    low, top = b.close / (1 + m), b.close / (1 - m)              # a last close below or above these: the bar waits
+    high, deep = b.high / (1 + m), b.low / (1 - m)               # below or above these: its wick is too long
+    if cut(high, deep):
+        out.append((now, (b.ts,), lost))
+    for there, x, y in ((b.high > b.close, low, min(high, top)), (b.low < b.close, max(deep, low), top)):
+        out += [((*r, day, None), (), (*lost, b.ts)) for r in cut(x, y) if there]
+    return out + [((*r, day, b), (), lost) for r in cut(0.0, low) + cut(top, math.inf)]
+
+
+def certain(bars: list[Bar], filt, silent=frozenset()) -> tuple[list[Bar], set[datetime], set[datetime]]:
+    """(what the filter hands on; the minutes that it hands on whatever the missing minutes were; those and the ones that
+    it drops whatever they were).
+
+    The filter judges a bar by the last one it believed. After a gap nobody knows which that was, so every last close is
+    followed (``branches``) until all of them have led to the same one. Two closes near each other do not prove that: the
+    first bar's wick may have been too long for the last close, and then the second is judged by that one too.
+    This is about which bars come, not about how their wicks are cut (``unmeasured``). Without a filter every bar comes."""
     if filt is None:
-        return bars, {b.ts for b in bars}
-    out, sure, loose, before = [], set(), False, None
+        return bars, {b.ts for b in bars}, {b.ts for b in bars}
+    out, states, passed, dropped, before = [], set(), set(), set(), None
     for b in bars:
-        waits = filt.held is not None
-        out += filt.take(b, b.ts + timedelta(minutes=1))
+        now, waits, today = b.ts + timedelta(minutes=1), filt.held, b.ts.date()
+        possible = filt.why_impossible(b, now) is None           # what is impossible is dropped from any state
+        out += filt.take(b, now)
+        missing = []
         if before is not None:
-            d, e = before.ts.date(), b.ts.date()
-            if d == e:
-                missing = [before.ts + timedelta(minutes=i) for i in range(1, int((b.ts - before.ts).total_seconds() // 60))]
-            else:
-                ends = datetime.combine(d, close_time(d))
-                missing = [before.ts + timedelta(minutes=i) for i in range(1, int((ends - before.ts).total_seconds() // 60))]
-                missing += [datetime.combine(x, time(9, 30)) for x in trading_days(d, e) if d < x < e]
-            if any(m not in silent for m in missing):
-                loose = True
-                if waits:                                        # the missing minute was to confirm it
-                    sure.discard(before.ts)
-            if loose and b.ts - before.ts == timedelta(minutes=1) and abs(b.close / before.close - 1) <= filt.confirm and filt.last is not None and filt.last.ts == b.ts:
-                loose = False
-                sure.add(before.ts)
-        if not loose:
-            sure.add(b.ts)
+            d = before.ts.date()
+            for x in [d] if d == today else sorted({d, today, *trading_days(d, today)}):
+                first = before.ts + timedelta(minutes=1) if x == d else datetime.combine(x, time(9, 30))
+                last = b.ts if x == today else datetime.combine(x, close_time(x))
+                missing += [t for t in (first + timedelta(minutes=i) for i in range(int((last - first).total_seconds() // 60))) if t not in silent]
+        if missing:
+            open_ = {h.ts for h in (waits, *(s[3] for s in states)) if h is not None}
+            passed |= open_                                      # the missing minute was to confirm them, or not
+            dropped |= open_
+            states = {(0.0, math.inf, x, None) for x in {None, *(t.date() for t in missing if t.date() == today)}}
+        if states and possible:
+            after = [x for s in states for x in branches(b, s, filt)]
+            states = {s for s, _, _ in after}
+            if missing:                                          # a bar that waited in the gap may have been confirmed by this one
+                states.add((b.close, b.close, today, None))
+                passed.add(b.ts)
+            for _, yes, no in after:
+                passed.update(yes)
+                dropped.update(no)
+            if states == {(b.close, b.close, today, None)}:
+                states = set()                                   # one state is left: the filter's own
         before = b
-    return out, sure & {b.ts for b in out}
+    open_ = {h.ts for h in (filt.held, *(s[3] for s in states)) if h is not None}       # still waiting at the end
+    came = {b.ts for b in bars}
+    return out, {b.ts for b in out} - dropped - open_, came - (passed & dropped) - open_
 
 
 def unmeasured(bars: list[Bar], came: set[datetime], day: date, filt) -> bool:
     """Is a minute missing among the ranges of the session before by which the filter cuts the wicks of ``day``? The VWAP
-    has them in it. ``bars``: what the filter handed on; ``came``: the minutes that are there, or proven to be without a trade."""
+    has them in it. ``bars``: what the filter handed on; ``came``: the minutes whose fate is known, or that had no trade."""
     if filt is None:
         return False
     tail = [b.ts for b in bars if b.ts.date() < day][-filt.ranges.maxlen:]
@@ -207,8 +255,7 @@ def differences(day: str, strategy, bars: list[Bar], events: list[dict], local, 
     bot makes it. ``bars``: its warm-up and that day, regular session. ``close``: the end of that session, New York.
     ``filt``: a fresh ``BarFilter`` of the bot. ``silent``: the minutes (their start, New York) proven to be without a trade."""
     tried, held, left, known = said(events, day, local)
-    came = {b.ts for b in bars}                          # what the source has; ``sure``: what the strategy got of it
-    bars, sure = certain(bars, filt, silent)
+    bars, sure, came = certain(bars, filt, silent)       # ``sure``: what the strategy got; ``came``: what it got, or did not, for certain
     today = [b for b in bars if b.ts.date().isoformat() == day]
     if not today:
         raise RuntimeError("no bars of that day to replay")

@@ -1,1 +1,1 @@
-{"run": [], "after": "discovery.honest --first 2022-01-03 --last 2023-12-29", "preds": 51928659663}
+{"run": [{"name": "intraday", "parts": 12, "cmd": "discovery.intraday --last 2021-12-31", "half": "h2"}, {"name": "etfs", "parts": 4, "cmd": "discovery.etfs --last 2021-12-31", "half": "h2"}]}

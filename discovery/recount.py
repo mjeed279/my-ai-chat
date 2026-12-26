@@ -29,6 +29,8 @@ def main(argv=None):
         t, cash = at[d], 0.0
         for j in np.flatnonzero(w):
             f = float(factor[t + 1, j])
+            if not np.isfinite(f) or not np.isfinite(ao[t + 1, j]):                         # not traded, or no opening auction: no order was filled
+                continue
             m = early[t + 1, j] if t + 1 < len(early) else np.nan
             shares = round(float(w[j]) * 1e5 / max(float(m) if np.isfinite(m) and m > 0 else float(raw[t, j]) * float(factor[t, j]) / f, 1.0))
             buy, sell = float(ao[t + 1, j]) / f, float(ac[t + 1, j]) / f

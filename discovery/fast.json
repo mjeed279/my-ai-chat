@@ -1,1 +1,1 @@
-{"run": [], "after": "discovery.recount --first 2022-01-01 --last 2023-12-31", "preds": 51914017298, "try": "Shares counted from the price of 09:12"}
+{"run": [], "after": "discovery.recount --first 2019-01-01 --last 2023-12-31", "preds": 51914017298, "try": "v3"}

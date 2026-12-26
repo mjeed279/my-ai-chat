@@ -164,6 +164,14 @@ class Sample(unittest.TestCase):
         self.assertEqual(self.go(**self.hole("closed", "2020-07-08"))[1], ["2020-07-08: missing data, closing auctions"])
         self.assertEqual(self.go(**self.hole("morning", "2020-07-08"))[1], ["2020-07-08: missing data, prices by 09:12"])
 
+    def test_a_hole_may_be_named_only_in_the_years_of_development(self):
+        (on, plan), _ = self.go(known=("2020-07-08",), **self.hole("closed", "2020-07-08"))
+        self.assertEqual(len(plan), 9)                                                                # it stays in
+        self.assertIsNotNone(self.go(known=("2020-07-08",), **self.hole("pred", "2020-07-07"))[1])         # predictions are never excused
+        with self.assertRaises(SystemExit) as e:
+            sample("2020-06-29", "2020-07-10", "2020-07-24", self.days, **self.x, known=("2024-05-01",))
+        self.assertNotIsInstance(e.exception, Incomplete)
+
     def test_the_days_to_settle_in_must_be_there(self):
         self.assertEqual(self.go(**self.hole("opened", "2020-07-20"))[1], ["2020-07-20: a day to settle in, missing data, opening auctions"])
         self.assertEqual(self.go(self.days[:-1], **{n: x[:-1] for n, x in self.x.items()})[1], ["2020-07-24: a day to settle in, not in the panel"])

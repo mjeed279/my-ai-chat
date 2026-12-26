@@ -68,10 +68,13 @@ def predictions(folder, manifest, days):
     return np.mean(out, 0)
 
 
-def sample(first, end, settle, days, pred, universe, opened, closed, morning):
+def sample(first, end, settle, days, pred, universe, opened, closed, morning, known=()):
     """The decisions of every session of the calendar from ``first`` to ``end``, or Incomplete. ``days``: the panel's, to the last that settles.
     A session is whole if its day and the one before it are in the panel, 95 % of the universe has a prediction, half of it an opening and
-    half a closing auction, a tenth a price before 09:12. Fewer auctions than that is a hole in the data; a few missing are the ledger's matter."""
+    half a closing auction, a tenth a price before 09:12. Fewer auctions than that is a hole in the data; a few missing are the ledger's matter.
+    ``known``: holes of the source in the years of development, named beforehand; the session stays in and the ledger treats what is stuck."""
+    if any(d >= S.HOLDOUT for d in known):
+        raise SystemExit("no hole of the judged years may be excused")
     plan = sessions(first, end)
     before = sessions((date.fromisoformat(plan[0]) - timedelta(10)).isoformat(), plan[0])[-2]
     after = [d for d in sessions(end, settle) if d > end]
@@ -90,7 +93,7 @@ def sample(first, end, settle, days, pred, universe, opened, closed, morning):
             continue
         u = universe[t]
         have = {"universe": u.sum() / 1000 / .5, "predictions": np.isfinite(pred[t])[u].mean() / .95 if u.any() else 0, "opening auctions": np.isfinite(opened[i])[u].mean() / .5 if u.any() else 0, "closing auctions": np.isfinite(closed[i])[u].mean() / .5 if u.any() else 0, "prices by 09:12": np.isfinite(morning[i])[u].mean() / .1 if u.any() else 0}
-        bad += [f"{d}: missing data, {k}" for k, v in have.items() if v < 1]
+        bad += [f"{d}: missing data, {k}" for k, v in have.items() if v < 1 and not (d in known and k == "closing auctions")]
         on.append(t)
     for d in after:
         if d not in at:
@@ -246,7 +249,7 @@ class Ledger:
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("pre", "data/pre.npz"), ("preds", ""), ("manifest", "discovery/manifest.json"), ("last", "2023-12-29"), ("first", "2019-01-03"), ("out", "out"), ("holdout", ""), ("settle", "")):
+    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("pre", "data/pre.npz"), ("preds", ""), ("manifest", "discovery/manifest.json"), ("last", "2023-12-29"), ("first", "2019-01-03"), ("out", "out"), ("holdout", ""), ("settle", ""), ("known", "")):
         ap.add_argument("--" + k, default=d)
     a = ap.parse_args(argv)
     a.settle = a.settle or a.last
@@ -259,7 +262,7 @@ def main(argv=None):
         raise Incomplete("the files have different days or names")
     pred = predictions(a.preds, a.manifest, p.days)
     L = Ledger(whole, None, x, pre)
-    on, days = sample(a.first, a.last, a.settle, whole.days, pred, whole.universe, L.ao, L.ac, L.morning)
+    on, days = sample(a.first, a.last, a.settle, whole.days, pred, whole.universe, L.ao, L.ac, L.morning, tuple(a.known.split(",")) if a.known else ())
     au, q = Auctions(a.auctions, p), Neutral(p)
     book = J.chosen(pred, q, p, au, "day", GAMMA, TIMES, RULE, CAP)
     quiet = [str(d) for t, d in zip(on, days) if not book[t].any()]

@@ -2,6 +2,8 @@
     python -m discovery.auctionpanel --panel P --out out      (writes out/auctions.npz, prices adjusted like the panel's)"""
 import argparse
 import os
+import time
+import urllib.error
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor
 
@@ -32,12 +34,19 @@ def main(argv=None):
     for j, s in enumerate(names):
         base.setdefault(s.split("#")[0], []).append(j)
     F = {k: np.full((len(days), len(names)), np.nan, np.float32) for k in ("ao", "ac", "vo", "vc")}
-    client, marks, kinds = Client(os.environ["ALPACA_PAPER_KEY_ID"], os.environ["ALPACA_PAPER_SECRET"], per_min=170), {"o": ("O", "Q"), "c": ("6", "M")}, {}
+    client, marks, kinds = Client(os.environ["ALPACA_PAPER_KEY_ID"], os.environ["ALPACA_PAPER_SECRET"], per_min=28), {"o": ("O", "Q"), "c": ("6", "M")}, {}
 
     def batch(part):
         q, seen, n = {"symbols": ",".join(part), "start": str(days[0]), "end": str(days[-1]), "limit": 10000, "feed": "sip", "asof": "-"}, set(), 0
         while True:
-            page = client.get("https://data.alpaca.markets/v2/stocks/auctions?" + urllib.parse.urlencode(q))
+            for wait in (30, 60, 60, 120, 0):               # another download may be using the same quota
+                try:
+                    page = client.get("https://data.alpaca.markets/v2/stocks/auctions?" + urllib.parse.urlencode(q))
+                    break
+                except urllib.error.HTTPError as e:
+                    if e.code != 429 or not wait:
+                        raise
+                    time.sleep(wait)
             for s, rows in (page.get("auctions") or {}).items():
                 for r in rows:
                     i = at.get(r["d"])
@@ -57,7 +66,7 @@ def main(argv=None):
                 return n
             q["page_token"] = token
     todo = sorted(base)
-    with ThreadPoolExecutor(6) as ex:
+    with ThreadPoolExecutor(3) as ex:
         for k, n in enumerate(ex.map(batch, [todo[i:i + 20] for i in range(0, len(todo), 20)])):
             if k % 20 == 0:
                 print(k, n, client.requests, "requests", flush=True)

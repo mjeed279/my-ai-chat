@@ -250,11 +250,12 @@ def paid(a, w, what, bps):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("part", "0/6"), ("last", "2021-12-31"), ("out", "out"), ("news", ""), ("pre", ""), ("late", ""), ("heads", ""), ("jobs", ""), ("weight", 0.0), ("alone", 0), ("pit", 0), ("holdout", ""), ("window", 99), ("refit", 12), ("first", 2), ("iterations", 600)):
+    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("part", "0/6"), ("last", "2021-12-31"), ("out", "out"), ("news", ""), ("pre", ""), ("late", ""), ("heads", ""), ("jobs", ""), ("weight", 0.0), ("alone", 0), ("pit", 0), ("holdout", ""), ("silent", 0), ("window", 99), ("refit", 12), ("first", 2), ("iterations", 600)):
         ap.add_argument("--" + k, default=d, type=type(d))
     a = ap.parse_args(argv)
     if a.last >= S.HOLDOUT and a.holdout != "opened-once-after-the-review":
         raise SystemExit("these years are kept back")
+    silent = bool(a.silent or a.holdout)                                          # the judged years: predictions, and not a word on how good they are
     from catboost import CatBoostRegressor
     i = int(a.part.split("/")[0])
     jobs = [(w, int(d), int(z)) for w, d, z in (x.split(":") for x in a.jobs.split(","))] if a.jobs else JOBS
@@ -288,9 +289,14 @@ def main(argv=None):
         c.fit(X[tr].astype(np.float32), y[tr], sample_weight=heavy[tr] if a.weight else None)
         f = c.predict(X[te].astype(np.float32))
         pred[ti[te], ni[te]] = f
+        if silent:
+            print(f"{what} depth {depth} {year}: learned, {time.time() - t0:.0f} s", flush=True)
+            continue
         print(f"{what} depth {depth} {year}: correlation {np.corrcoef(f, y[te])[0, 1]:.4f}, {time.time() - t0:.0f} s; " + str(sorted(zip(np.round(c.get_feature_importance(), 1).tolist(), names))[::-1][:8]), flush=True)
     os.makedirs(a.out, exist_ok=True)
     np.savez_compressed(os.path.join(a.out, f"pred-{what}-{depth}-{seed}.npz"), days=p.days, pred=pred.astype(np.float16))
+    if silent:
+        return
     start = int(np.flatnonzero(np.isfinite(pred).any(1))[0])
     days, sig, rows = p.days[start:-2], G.crank(pred, p.universe), []
     ys = np.array([d[:4] for d in days])

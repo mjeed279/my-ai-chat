@@ -44,3 +44,12 @@ def sessions(first, last):
             out.append(d.isoformat())
         d += timedelta(1)
     return out
+
+
+def short_days(y):
+    """Closed at 13:00: the day after Thanksgiving, the eve of Christmas and of 4 July, when they are sessions (and not themselves the day off)."""
+    out = {nth(y, 11, 3, 4) + timedelta(1), date(y, 12, 24), date(y, 7, 3)}
+    return {d.isoformat() for d in out if d.weekday() < 5 and d not in holidays(y)}
+
+
+SHORT = frozenset(d for y in range(2016, 2028) for d in short_days(y))

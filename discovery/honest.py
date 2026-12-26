@@ -4,7 +4,8 @@
 
 Dates are the days of the trades, not of the decisions. The sessions are those of the exchange's calendar, none left out: each is in the
 average, traded or not. A session whose data or predictions are missing, in the judged days or in the ten that settle them, stops the run
-before any number: INCOMPLETE is neither PASS nor FAIL. Predictions end with the last judged day; the later prices are read by the ledger only.
+before any number: INCOMPLETE is neither PASS nor FAIL. The same check of the prices runs alone, before anything is learned (``discovery.gate``).
+All numbers are printed together at the very end: a run that breaks has shown nothing. Predictions end with the last judged day; the later prices are read by the ledger only.
 - An order for the opening auction is filled if the auction was printed. If that print is 20 % or more away from the tape, the trade is kept
   and the WORSE of the two prices for us is taken. The closing auction likewise.
 - No closing auction: the position is stuck. It is valued at the last price but sold only in the next opening auction there is, at three
@@ -28,7 +29,7 @@ import numpy as np
 from discovery import joint as J
 from discovery import score as S
 from discovery import signals as G
-from discovery.calendar_nyse import sessions
+from discovery.calendar_nyse import SHORT, sessions
 from discovery.learn3 import Auctions
 from discovery.risk import Neutral
 
@@ -68,10 +69,21 @@ def predictions(folder, manifest, days):
     return np.mean(out, 0)
 
 
-def sample(first, end, settle, days, pred, universe, opened, closed, morning, known=()):
+LIMITS = {}
+
+
+def coverage(t, i, universe, opened, closed, morning, late=None):
+    """What there is for one session: decided at row t, traded at row i. Shares of the universe; no price is looked at, only whether it is there."""
+    u = universe[t]
+    part = lambda x: float(np.isfinite(x)[u].mean()) if u.any() else 0.0                                 # noqa: E731
+    r = {"universe": float(u.sum()) / 1000, "opening auctions": part(opened[i]), "closing auctions": part(closed[i]), "prices by 09:12": part(morning[i])}
+    return r if late is None else r | {"prices at 15:33": part(late[t])}
+
+
+def sample(first, end, settle, days, pred, universe, opened, closed, morning, known=(), late=None):
     """The decisions of every session of the calendar from ``first`` to ``end``, or Incomplete. ``days``: the panel's, to the last that settles.
-    A session is whole if its day and the one before it are in the panel, 95 % of the universe has a prediction, half of it an opening and
-    half a closing auction, a tenth a price before 09:12. Fewer auctions than that is a hole in the data; a few missing are the ledger's matter.
+    A session is whole if its day and the one before it are in the panel and every share of ``coverage`` reaches its limit (``LIMITS``, from the
+    years of development); 95 % of the universe needs a prediction (``pred`` None: not asked yet). A few missing auctions are the ledger's matter.
     ``known``: holes of the source in the years of development, named beforehand; the session stays in and the ledger treats what is stuck."""
     if any(d >= S.HOLDOUT for d in known):
         raise SystemExit("no hole of the judged years may be excused")
@@ -91,14 +103,16 @@ def sample(first, end, settle, days, pred, universe, opened, closed, morning, kn
         if i != t + 1:
             bad.append(f"{d}: does not follow {prev} in the panel")
             continue
-        u = universe[t]
-        have = {"universe": u.sum() / 1000 / .5, "predictions": np.isfinite(pred[t])[u].mean() / .95 if u.any() else 0, "opening auctions": np.isfinite(opened[i])[u].mean() / .5 if u.any() else 0, "closing auctions": np.isfinite(closed[i])[u].mean() / .5 if u.any() else 0, "prices by 09:12": np.isfinite(morning[i])[u].mean() / .1 if u.any() else 0}
-        bad += [f"{d}: missing data, {k}" for k, v in have.items() if v < 1 and not (d in known and k == "closing auctions")]
+        have = coverage(t, i, universe, opened, closed, morning, late)
+        bad += [f"{d}: missing data, {k} {v:.3f}" for k, v in have.items() if v < LIMITS[k] and not (k == "prices at 15:33" and prev in SHORT) and not (d in known and k == "closing auctions")]
+        if pred is not None and not (universe[t].any() and np.isfinite(pred[t])[universe[t]].mean() >= .95):
+            bad.append(f"{d}: missing data, predictions")
         on.append(t)
+    last = universe[at[plan[-1]]] if plan[-1] in at else None
     for d in after:
         if d not in at:
             bad.append(f"{d}: a day to settle in, not in the panel")
-        elif np.isfinite(opened[at[d]])[universe[at[plan[-1]]]].mean() < .5 if plan[-1] in at else True:
+        elif last is not None and not (last.any() and np.isfinite(opened[at[d]])[last].mean() >= LIMITS["opening auctions"]):
             bad.append(f"{d}: a day to settle in, missing data, opening auctions")
     if bad:
         raise Incomplete(bad)
@@ -279,10 +293,8 @@ def main(argv=None):
         g, c, notes, by, shorts, late = L.run(wish, on, **kw)
         r = {"test": name, "real": told(g - c, days, boot), "double": told(g - times * c, days, boot), "before": round(1e4 * float(g.mean()), 2), "cost_bps_a_side": round(1e4 * float(c.sum() / (2 * notes["gross"] * len(on) + 1e-9)), 2), "notes": notes}
         rows.append(r)
-        print(json.dumps(r), flush=True)
         return by, shorts, late, g - c
     by, shorts, late, net = tell("the book", book, True)
-    print("stuck:", late[:40])
     only = lambda rule: J.chosen(pred, q, p, au, "day", GAMMA, TIMES, rule, CAP)                                       # noqa: E731
     tell("only calm shorts", only("calm_shorts"))
     tell("illiquid: 2 bp and three times the push", book, True, base=2e-4, push=.3)
@@ -307,6 +319,9 @@ def main(argv=None):
         j = np.flatnonzero(np.isfinite(pred[t]))
         mixed[t, j] = pred[t, rng.permutation(j)]
     tell("names mixed up", J.chosen(mixed, q, p, au, "day", GAMMA, TIMES, RULE, CAP))
+    for r in rows:
+        print(json.dumps(r))
+    print("stuck:", late[:40])
     verdict(rows)
     os.makedirs(a.out, exist_ok=True)
     np.savez_compressed(os.path.join(a.out, "honest.npz"), days=days, net=net)

@@ -17,6 +17,8 @@ jobs:
       after: ${{ steps.plan.outputs.after }}
       preds: ${{ steps.plan.outputs.preds }}
       after_pre: ${{ steps.plan.outputs.after_pre }}
+      gate: ${{ steps.plan.outputs.gate }}
+      gate_late: ${{ steps.plan.outputs.gate_late }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,10 +32,52 @@ jobs:
           print("after=" + j.get("after", ""))
           print("preds=" + str(j.get("preds", "")))
           print("after_pre=" + j.get("after_pre", "pre-p2"))
+          print("gate=" + j.get("gate", ""))
+          print("gate_late=" + j.get("gate_late", "late-l3"))
           X
-  search:
+  gate:                          # are the days and their prices there? If not, nothing is learned and nothing is published
     needs: plan
-    if: needs.plan.outputs.jobs != '[]'
+    if: needs.plan.outputs.gate != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CMD: ${{ needs.plan.outputs.gate }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/cache/restore@v4
+        with:
+          path: data/panel.npz
+          key: panel-d1
+          fail-on-cache-miss: true
+      - uses: actions/cache/restore@v4
+        with:
+          path: out
+          key: auctions-a1
+          fail-on-cache-miss: true
+      - run: mv out/auctions.npz data/ && rm -r out
+      - uses: actions/cache/restore@v4
+        with:
+          path: out
+          key: ${{ needs.plan.outputs.after_pre }}
+          fail-on-cache-miss: true
+      - run: mv out/pre.npz data/ && rm -r out
+      - uses: actions/cache/restore@v4
+        with:
+          path: out
+          key: ${{ needs.plan.outputs.gate_late }}
+          fail-on-cache-miss: true
+      - run: mv out/late.npz data/ && rm -r out
+      - run: |
+          pip install -q --require-hashes --only-binary :all: -r trading/requirements-ml.lock.txt
+          python -m $CMD --panel data/panel.npz
+  search:
+    needs: [plan, gate]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.jobs != '[]' && (needs.gate.result == 'success' || (needs.gate.result == 'skipped' && needs.plan.outputs.gate == '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 350
     strategy:
@@ -121,8 +165,8 @@ jobs:
           path: out
           retention-days: 90
   after:
-    needs: [plan, search]
-    if: ${{ !cancelled() && needs.plan.outputs.after != '' }}
+    needs: [plan, gate, search]
+    if: ${{ !cancelled() && needs.plan.outputs.after != '' && (needs.gate.result == 'success' || (needs.gate.result == 'skipped' && needs.plan.outputs.gate == '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:

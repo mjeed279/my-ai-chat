@@ -1,1 +1,1 @@
-{"run": [{"name": "premia", "parts": 1, "cmd": "discovery.premia --long data/long.npz --last 2023-12-31", "long": "long-y1"}], "try": 1}
+{"run": [{"name": "midday", "parts": 4, "cmd": "discovery.midday --last 2021-12-31", "half": "h2", "auctions": "auctions-a1"}], "try": 1}

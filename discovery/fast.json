@@ -1,0 +1,14 @@
+{
+ "run": [
+  {
+   "name": "screen",
+   "parts": 10,
+   "cmd": "discovery.screen --n 6400 --seed 1 --last 2021-12-31"
+  },
+  {
+   "name": "learn",
+   "parts": 6,
+   "cmd": "discovery.learn --last 2021-12-31"
+  }
+ ]
+}

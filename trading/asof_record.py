@@ -22,9 +22,14 @@ broker gave. The reader compares them with the decision's. It never takes a labe
 
 A line that says the same as another one (same fields and values) counts once. Two that share a name and differ are both no
 evidence: which one is right is not guessed. A damaged line spoils what it names: that decision, that run, that account and symbol. When it
-does not even name that, it is counted in ``unread``; the other lines are judged as if it were not there, so a verdict of a
-file with ``unread`` above 0 holds only for the lines that could be read. ``skipped`` counts the numbers missing between the
-decisions of a run. This finds damage, not a forger; the digests of ``capture.py`` and the seal are not part of it.
+does not even name that, it is counted in ``unread``: it may have contradicted any of the lines that are judged. ``skipped``
+counts the numbers missing between the decisions of a run.
+
+Every decision keeps its verdict, to look for faults. Only ``certified`` may be used as evidence or as a sign of readiness:
+the decisions that are "proven" in a file without a flaw. Any line unread, damaged or contradicted, any number skipped, any read
+without its decision, and nothing of that file is certified; ``flaws`` says what was found. A file cut off after a whole line
+shows no flaw here: that needs a closing line with the number of lines, which whoever writes the record has to add.
+This finds damage, not a forger; the digests of ``capture.py`` and the seal are not part of it.
 """
 
 from __future__ import annotations
@@ -123,6 +128,16 @@ class Book:
             raise Bad(f"{kind}: another version of the record")
         return fields(same[0], FIELDS[kind] | {"v", "kind"}, kind)
 
+    def flaws(self) -> list[str]:
+        """Every name that has no line to rely on, whether a decision asks for it or not."""
+        out = []
+        for key in self.rows:
+            try:
+                self.get(*key)
+            except Bad as e:
+                out.append(f"{e} ({', '.join(map(str, key[1:]))})")
+        return sorted(out)
+
 
 def scope_of(book: Book, account: str, symbol: str) -> tuple[Scope, list[Fill], dict]:
     """From the broker's side of the record alone. The times of every list have to hold both positions."""
@@ -180,7 +195,10 @@ def judge_one(book: Book, run: str, n: int) -> tuple[str, str]:
         scope, fills, final = scope_of(book, me.account, me.symbol)
     except Bad as e:
         return "unproven", str(e)
-    return judge(me, read, fills, final, scope, timedelta(seconds=skew))
+    try:
+        return judge(me, read, fills, final, scope, timedelta(seconds=skew))
+    except OverflowError:                  # a time at the edge of the calendar, moved by the clocks' difference
+        return "unproven", "a time that cannot be reckoned with"
 
 
 def review(lines) -> dict:
@@ -192,6 +210,8 @@ def review(lines) -> dict:
     for run, n in asked:
         seen.setdefault(run, set()).add(n)
     verdicts = {f"{run}:{n}": judge_one(book, run, n) for run, n in asked}
-    return {"verdicts": verdicts, "counts": dict(Counter(v for v, _ in verdicts.values())), "unread": book.unread,
-            "skipped": sum(max(ns) + 1 - len(ns) for ns in seen.values()),
-            "reads_without_decision": sum(k[0] == "read" and k[1] not in known for k in book.rows)}
+    skipped = sum(max(ns) + 1 - len(ns) for ns in seen.values())
+    alone = sum(k[0] == "read" and k[1] not in known for k in book.rows)
+    flaws = [f"{what}: {n}" for what, n in (("lines unread", book.unread), ("decisions skipped", skipped), ("reads without a decision", alone)) if n] + book.flaws()
+    return {"verdicts": verdicts, "counts": dict(Counter(v for v, _ in verdicts.values())), "unread": book.unread, "skipped": skipped,
+            "reads_without_decision": alone, "flaws": flaws, "certified": [] if flaws else [d for d, (v, _) in verdicts.items() if v == "proven"]}

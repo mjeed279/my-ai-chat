@@ -69,7 +69,8 @@ class Record(unittest.TestCase):
         self.assertEqual({k: got[k] for k in ("counts", "unread", "skipped", "reads_without_decision")},
                          {"counts": {"proven": 3}, "unread": 0, "skipped": 0, "reads_without_decision": 0})
         self.assertEqual(self.ask(reversed(day())), {**got, "verdicts": got["verdicts"]})                 # the order of the lines says nothing
-        self.assertEqual(review([]), {"verdicts": {}, "counts": {}, "unread": 0, "skipped": 0, "reads_without_decision": 0})
+        self.assertEqual((got["flaws"], got["certified"]), ([], list(ALL)))
+        self.assertEqual(review([]), {"verdicts": {}, "counts": {}, "unread": 0, "skipped": 0, "reads_without_decision": 0, "flaws": [], "certified": []})
         self.says(day(), ["", "  \n", b"\n"])
 
     def test_a_quantity_that_was_not_so(self):
@@ -101,6 +102,59 @@ class Record(unittest.TestCase):
             with self.subTest(bad[:40]):
                 got = review(rows[:5] + [bad] + rows[5:])
                 self.assertEqual((got["counts"], got["unread"]), ({"proven": 3}, 1))
+                self.assertEqual((got["flaws"], got["certified"]), (["lines unread: 1"], []))
+
+    def test_a_contradiction_that_lost_its_last_brace(self):
+        """Found by the reviewer: whole, the line takes the proof away; cut, it cannot be read and the decision looks proven. The day is not evidence."""
+        rows = day()
+        other = json.dumps({**one(rows, "read", decision=f"{A}:0"), "fallback": True})
+        self.assertEqual(self.says(rows, [other], a0="unproven", why="recorded twice")["certified"], [])
+        got = self.says(rows, [other[:-1]])
+        self.assertEqual((got["flaws"], got["certified"]), (["lines unread: 1"], []))
+
+    def test_only_a_file_without_a_flaw_certifies(self):
+        def certified(rows, flaw):
+            got = self.ask(rows)
+            self.assertEqual(got["certified"], [])
+            self.assertEqual([flaw in f for f in got["flaws"]], [True], got["flaws"])
+            self.assertGreater(got["counts"]["proven"], 0)
+        rows = day()
+        certified(rows + [{**one(rows, "read", decision=f"{A}:1"), "fallback": True}], f"read: recorded twice, not the same ({A}:1)")
+        certified(rows + [line("position", account="paper-1", symbol="QQQ", edge="end")], "position: fields missing or unknown (paper-1, QQQ, end)")      # no decision asks for it
+        certified(rows + [{**one(rows, "run", run=A), "run": "run-9", "v": 2}], "run: another version of the record (run-9)")
+        certified([r for r in rows if not (r["kind"] == "read" and r["decision"] == f"{A}:0") and not (r["kind"] == "decision" and r["n"] == 0 and r["run"] == A)], "decisions skipped: 1")
+        certified(rows + [{**one(rows, "read", decision=f"{A}:0"), "decision": f"{A}:7"}], "reads without a decision: 1")
+        one(rows, "decision", run=A, n=1)["told"] = 0                                                   # a whole file: what differs in it is no flaw of the file
+        got = self.ask(rows)
+        self.assertEqual((got["flaws"], got["certified"]), ([], [ALL[0], ALL[2]]))
+
+    def test_times_at_the_edge_of_the_calendar(self):
+        """Found by the reviewer: adding the clocks' difference to the last moment there is stopped the whole day."""
+        last, first = "9999-12-31T23:59:59.999999Z", "0001-01-01T00:00:00Z"
+        qqq = [line("decision", run=B, n=1, symbol="QQQ", account="paper-1", at=at(700), told=0),
+               line("read", decision=f"{B}:1", account="paper-1", run=B, symbol="QQQ", began=at(697), ended=at(698), filled={}, fallback=False)]
+        qqq += [line("position", account="paper-1", symbol="QQQ", edge=e, at=at(s), qty=0, source="made up") for e, s in (("start", -3600), ("end", 3600))]
+        qqq += [listed(k, [], symbol="QQQ") for k in ("fills", "orders", "events")]
+        rows = day() + qqq
+        spy = [r for r in rows if r.get("symbol") == "SPY"]
+        one(spy, "position", edge="end")["at"] = last
+        for kind in ("fills", "orders", "events"):
+            one(spy, kind)["ended"] = last
+        got = self.says(rows, **self.every, why="cannot be reckoned with")
+        self.assertEqual(got["verdicts"][f"{B}:1"][0], "proven")
+        for i, row in enumerate(day()):                                                                 # any time of any line, at either edge: never a crash
+            for path in [(k,) for k in ("at", "began", "ended") if k in row] + [("rows", j, "ts") for j, x in enumerate(row.get("rows", [])) if "ts" in x]:
+                for edge in (first, last):
+                    rows = day() + qqq
+                    spot = rows[i]
+                    for k in path[:-1]:
+                        spot = spot[k]
+                    spot[path[-1]] = edge
+                    with self.subTest(kind=row["kind"], path=path, edge=edge):
+                        got = self.ask(rows)["verdicts"]
+                        self.assertEqual(len(got), 4)
+                        if row["kind"] not in ("run", "clock") or row["run"] != B:
+                            self.assertEqual(got[f"{B}:1"][0], "proven")
 
     def test_a_damaged_line_that_still_names_its_decision(self):
         rows = [r for r in day() if not (r["kind"] == "read" and r["decision"] == f"{A}:1")]
@@ -213,6 +267,8 @@ class Record(unittest.TestCase):
         for bad in (-.1, 86_401, 1e300):
             one(rows, "clock", run=A).update(measured=True, skew=bad)
             self.says(rows, a0="unproven", a1="unproven", why="cannot be")
+        one(rows, "clock", run=A)["skew"] = 86_400                                                      # the largest that is taken; no decision of a day survives it
+        self.says(rows, a0="unproven", a1="unproven", why="outside the scope")
         one(rows, "clock", run=A)["skew"] = 0
         self.says(rows)
         one(rows, "clock", run=A)["skew"] = 29                                                          # bought at 30, told at 0 and 60, read at 57

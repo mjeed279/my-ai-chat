@@ -4,5 +4,11 @@
  "parts": 5,
  "after": "discovery.honest --first 2024-01-02 --last 2026-12-10 --settle 2026-12-24 --holdout opened-once-after-the-review",
  "pre": "pre-p3",
- "late": "late-l3"
+ "late": "late-l3",
+ "data": {
+  "auctions": "8f6b5d9ee4dab4d7bffe435b125ef68a210c5ddc4f1faaa6ae693dc2871ae1bf",
+  "late": "8b4124913da2d9f189bbad3bd411db826976cc2c6c44d9c49b0ab2a91065668d",
+  "panel": "e862e4e5a6b1ff510a3d60c6ec0c1ecb709b31c9e865c53c5a97f54dd863d501",
+  "pre": "b111206afd3f58025b2638b43545c551fcff4158d225244d42add7c99f40554a"
+ }
 }

@@ -133,16 +133,16 @@ class Judging(unittest.TestCase):
         self.assertNotIn("always()", steps)
         fast = open(os.path.join(os.path.dirname(__file__), "..", ".github", "workflows", "discovery-fast.yml")).read()
         self.assertIn('assert "holdout" not in json.dumps(j)', fast)
-        at = [steps.index(x) for x in ("run: python -m $GATE", "python -m $LEARN", "run: python -m $AFTER", "upload-artifact")]
+        at = [steps.index(x) for x in ("sha256sum --check --strict", "run: python -m $GATE", "python -m $LEARN", "run: python -m $AFTER", "upload-artifact")]
         self.assertEqual(at, sorted(at))
-        self.assertIn("path: verdict", steps[at[3]:])
-        self.assertIn("--out verdict", steps[at[2]:at[3]])
-        self.assertIn("--out predictions", steps[at[1]:at[2]])
+        self.assertIn("path: verdict", steps[at[4]:])
+        self.assertIn("--out verdict", steps[at[3]:at[4]])
+        self.assertIn("--out predictions", steps[at[2]:at[3]])
 
     def test_the_plan_that_will_be_run(self):
         """The judging file itself: a gate over the same days, the phrase in every step, the learner's last day is the last one judged."""
         word = "--holdout opened-once-after-the-review"
-        self.assertEqual(set(JUDGE), {"gate", "learn", "parts", "after", "pre", "late"})
+        self.assertEqual(set(JUDGE), {"gate", "learn", "parts", "after", "pre", "late", "data"})
         self.assertTrue(all(word in JUDGE[k] for k in ("gate", "learn", "after")))
         span = "--first 2024-01-02 --last 2026-12-10 --settle 2026-12-24"
         self.assertTrue(span in JUDGE["gate"] and span in JUDGE["after"])
@@ -150,6 +150,8 @@ class Judging(unittest.TestCase):
         self.assertEqual(JUDGE["parts"], len(JUDGE["learn"].split("--jobs ")[1].split(" ")[0].split(",")))
         self.assertFalse(any("known" in JUDGE[k] for k in ("gate", "after")))
         there = json.load(open(os.path.join(os.path.dirname(__file__), "rehearse.json")))                 # the rehearsal differs in days, the named hole and the word
+        self.assertEqual(there["data"], JUDGE["data"])
+        self.assertEqual(set(JUDGE["data"]), {"panel", "auctions", "pre", "late"})
         for k in ("gate", "learn", "after"):
             x = there[k].replace(" --known 2019-08-12", "").replace(" --silent 1", "").replace("2019-01-03", "2024-01-02").replace("2023-12-14", "2026-12-10").replace("2023-12-29", "2026-12-24")
             self.assertEqual(x + " " + word, JUDGE[k])

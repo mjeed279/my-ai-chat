@@ -29,6 +29,7 @@ jobs:
           j = json.load(open(f"discovery/{n}.json"))
           for k, v in (("GATE", "gate"), ("LEARN", "learn"), ("AFTER", "after"), ("PARTS", "parts"), ("PRE", "pre"), ("LATE", "late")):
               print(f"{k}={j[v]}")
+          open("data.sha256", "w").writelines(f"{h}  data/{k}.npz\n" for k, h in j["data"].items())
           X
       - uses: actions/cache/restore@v4
         with:
@@ -56,7 +57,8 @@ jobs:
       - run: |
           pip install -q --require-hashes --only-binary :all: -r trading/requirements-ml.lock.txt
       - run: |
-          sha256sum data/*.npz && lscpu | grep -E 'Model name|^CPU\(s\)'
+          sha256sum --check --strict data.sha256
+          lscpu | grep -E 'Model name|^CPU\(s\)'
       - name: Gate
         run: python -m $GATE --panel data/panel.npz
       - name: Learn, in silence

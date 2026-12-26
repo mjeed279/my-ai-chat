@@ -1,22 +1,26 @@
 """Was the quantity that the strategy was told the true one at the moment of its decision?
 
 A local model for review: nothing calls it, and the record (``capture.py``) does not yet hold what it needs. It judges one
-decision after the day, from three things that do not come from the strategy:
+decision after the day, from four things that do not come from the strategy:
 
   the read     which process read the book, when it began and ended, and the broker's own filled quantity of every order in
                that answer. This is the reference: it says which executions the answer already held, without a clock;
   the fills    every single execution of the day, with its order, time and signed quantity;
-  the final    signed filled quantity of every order, from the order list after the day: the fills must add up to it.
+  the final    signed filled quantity of every order, from the order list after the day: the fills must add up to it;
+  the scope    one symbol, from when to when the lists reach, whether they are whole, the broker's own position in that symbol
+               at both ends, and the orders of the account in it that are not ours. Without it nothing is judged: that the
+               fills add up says only that the listed orders are whole, not that nothing else was held or done.
 
-"proven"    the fills that the answer held add up to what was told, and none came between that answer and the decision.
+"proven"    the start and the fills that the answer held add up to what was told, and none came between that answer and the
+            decision.
 "differs"   the answer held another quantity than was told, or by the time of the decision the account surely did.
 "unproven"  everything else, with its reason. That the quantity was equal at some moment while the book was read is no proof:
             it may have changed before the decision. A change that comes back to the same quantity proves nothing either.
 
 The broker stamps the fills and the bot's machine the read and the decision, so ``SKEW`` lies between "before" and "after";
 inside it nothing is decided. Only our own orders belong here. ``filled`` is what an order did itself: a moved order that
-shows the fills of the one before it has to be corrected first (``paper.own_fills``). Shares of ours that others closed are
-not seen: such a day must not be judged by this.
+shows the fills of the one before it has to be corrected first (``paper.own_fills``). One order of somebody else, or a position
+at the end that our fills do not explain (closed by hand, a split, an assignment), and no decision of that scope is judged.
 """
 
 from __future__ import annotations
@@ -36,6 +40,7 @@ class Fill:
     order: str
     ts: datetime
     qty: float                 # signed
+    symbol: str
 
 
 @dataclass(frozen=True)
@@ -44,7 +49,19 @@ class Read:
     began: datetime
     ended: datetime
     filled: dict | None        # {order id: signed filled quantity in that answer}; None: not recorded
+    symbol: str
     fallback: bool = False     # an older book, used because the newer read failed (``last_book``)
+
+
+@dataclass(frozen=True)
+class Scope:
+    symbol: str
+    began: datetime            # the broker's position ``start`` is of this moment, before every fill of the lists
+    ended: datetime            # the lists and the position ``end`` were read then, after the day
+    start: float | None        # signed; None: not known, which is not 0
+    end: float | None
+    whole: bool                # every page of the orders and of the fills of the ACCOUNT in this symbol was read
+    foreign: int               # how many of those orders are not ours
 
 
 def held(fills: list[Fill], filled: dict) -> tuple[set, str | None]:
@@ -66,9 +83,16 @@ def held(fills: list[Fill], filled: dict) -> tuple[set, str | None]:
     return inside, None
 
 
-def judge(told: float, at: datetime, run: str, read: Read | None, fills: list[Fill], final: dict, skew: timedelta = SKEW) -> tuple[str, str]:
+def judge(told: float, at: datetime, run: str, read: Read | None, fills: list[Fill], final: dict, scope: Scope | None,
+          skew: timedelta = SKEW) -> tuple[str, str]:
     """``told``: signed, 0 when the strategy was told that nothing is held. ``at``: when it was asked. (verdict, reason)"""
     no = lambda why: ("unproven", why)  # noqa: E731
+    if scope is None or scope.start is None or scope.end is None:
+        return no("no position to start from, or none at the end")
+    if scope.whole is not True:
+        return no("the lists are not known to be whole")
+    if scope.foreign != 0:
+        return no("orders that are not ours")
     if read is None or read.filled is None:
         return no("no reference of the read")
     if read.run != run:
@@ -77,7 +101,11 @@ def judge(told: float, at: datetime, run: str, read: Read | None, fills: list[Fi
         return no("an older book stood in for one that could not be read")
     if not read.began <= read.ended <= at:
         return no("the read does not end before the decision")
-    if not all(map(math.isfinite, [told, *read.filled.values(), *final.values(), *(f.qty for f in fills)])):
+    if {read.symbol, *(f.symbol for f in fills)} != {scope.symbol}:
+        return no("another symbol")
+    if not (scope.began + skew < read.began and at + skew < scope.ended and all(scope.began + skew < f.ts <= scope.ended + skew for f in fills)):
+        return no("outside the scope")
+    if not all(map(math.isfinite, [told, scope.start, scope.end, *read.filled.values(), *final.values(), *(f.qty for f in fills)])):
         return no("a quantity that is none")
     if len({f.id for f in fills}) != len(fills):
         return no("a fill is listed twice")
@@ -90,12 +118,14 @@ def judge(told: float, at: datetime, run: str, read: Read | None, fills: list[Fi
         sums[f.order] += f.qty
     if any(abs(sums[o] - q) >= EPS for o, q in final.items()) or not read.filled.keys() <= final.keys():
         return no("the fills are not whole")
+    if abs(scope.start + sum(final.values()) - scope.end) >= EPS:
+        return no("the position at the end is not what our fills make of the one at the start")
     inside, why = held(fills, read.filled)
     if why:
         return no(why)
     if any(f.ts > read.ended + skew for f in fills if f.id in inside):
         return no("the answer held a fill from after it")
-    if abs(sum(f.qty for f in fills if f.id in inside) - told) >= EPS:
+    if abs(scope.start + sum(f.qty for f in fills if f.id in inside) - told) >= EPS:
         return "differs", "the answer held another quantity"
     after = [f for f in fills if f.id not in inside and f.ts <= at + skew]
     if not after:

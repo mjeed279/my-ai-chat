@@ -4,7 +4,7 @@ import random
 import unittest
 from datetime import datetime, timedelta
 
-from trading.asof import EPS, SKEW, Fill, Read, judge
+from trading.asof import EPS, SKEW, Fill, Read, Scope, judge
 
 T = datetime(2026, 12, 28, 15, 0, 0)
 
@@ -14,7 +14,7 @@ def at(s):
 
 
 def fills(*rows):
-    return [Fill(f"f{i}", order, at(s), q) for i, (order, s, q) in enumerate(rows)]
+    return [Fill(f"f{i}", order, at(s), q, "SPY") for i, (order, s, q) in enumerate(rows)]
 
 
 def final(fs):
@@ -24,10 +24,16 @@ def final(fs):
     return out
 
 
+def scope(done, start=0.0, **kw):
+    """A whole hour around everything, with the position that our own fills lead to."""
+    return Scope(**{"symbol": "SPY", "began": at(-1800), "ended": at(1800), "start": start, "end": start + sum(done.values()), "whole": True, "foreign": 0, **kw})
+
+
 class Asof(unittest.TestCase):
-    def says(self, verdict, why, told, fs, filled, decided=4.0, read=(0, 3), run="a", by="a", fallback=False, end=None):
-        ref = Read(by, at(read[0]), at(read[1]), filled, fallback)
-        got = judge(told, at(decided), run, ref, fs, final(fs) if end is None else end)
+    def says(self, verdict, why, told, fs, filled, decided=4.0, read=(0, 3), run="a", by="a", fallback=False, end=None, sym="SPY", **kw):
+        ref = Read(by, at(read[0]), at(read[1]), filled, sym, fallback)
+        end = final(fs) if end is None else end
+        got = judge(told, at(decided), run, ref, fs, end, scope(end, **kw))
         self.assertEqual(got[0], verdict, got)
         self.assertIn(why, got[1])
 
@@ -78,7 +84,7 @@ class Asof(unittest.TestCase):
         self.says("unproven", "older book", 5, fs, {"e": 5}, fallback=True)
         self.says("unproven", "another process", 5, fs, {"e": 5}, by="b")
         self.says("unproven", "no reference", 5, fs, None)
-        self.assertEqual(judge(5, at(4), "a", None, fs, final(fs))[0], "unproven")
+        self.assertEqual(judge(5, at(4), "a", None, fs, final(fs), scope(final(fs)))[0], "unproven")
 
     def test_moments_that_cannot_be(self):
         fs = fills(("e", -60, 5))
@@ -100,26 +106,85 @@ class Asof(unittest.TestCase):
             self.says("unproven", "none", bad, fs, {"e": 5}, end=end)
             self.says("unproven", "none", 5, fs, {"e": bad}, end=end)
             self.says("unproven", "none", 5, fs, {"e": 5}, end={**end, "x": bad})
-            self.says("unproven", "none", 5, fs + [Fill("z", "x", T, bad)], {"e": 5}, end=end)
+            self.says("unproven", "none", 5, fs + [Fill("z", "x", T, bad, "SPY")], {"e": 5}, end=end)
+
+    def test_the_position_at_the_start(self):
+        """ChatGPT, 20261226T115618Z: fills that add up do not show what was held before them."""
+        fs = fills(("e", -60, 5))
+        self.says("proven", "", 7, fs, {"e": 5}, start=2)
+        self.says("differs", "another quantity", 5, fs, {"e": 5}, start=2)
+        self.says("proven", "", 2, [], {}, start=2)
+        self.says("proven", "", -2, [], {}, start=-2)
+        for kw in ({"start": 0.0, "end": None}, {"start": None, "end": 5.0}):
+            got = judge(5, at(4), "a", Read("a", at(0), at(3), {"e": 5}, "SPY"), fs, {"e": 5}, Scope("SPY", at(-1800), at(1800), whole=True, foreign=0, **kw))
+            self.assertEqual(got, ("unproven", "no position to start from, or none at the end"))
+        got = judge(5, at(4), "a", Read("a", at(0), at(3), {"e": 5}, "SPY"), fs, {"e": 5}, None)
+        self.assertEqual(got[0], "unproven")
+
+    def test_somebody_else_moved_the_position(self):
+        fs = fills(("e", -60, 5))
+        got = judge(5, at(4), "a", Read("a", at(0), at(3), {"e": 5}, "SPY"), fs, {"e": 5}, scope({"e": 5}, end=0.0))
+        self.assertEqual(got, ("unproven", "the position at the end is not what our fills make of the one at the start"))   # closed by hand
+        self.says("unproven", "not ours", 5, fs, {"e": 5}, foreign=2)                                  # sold and bought back by hand: the end alone would not show it
+
+    def test_a_listing_that_is_not_known_to_be_whole(self):
+        fs = fills(("e", -60, 5))
+        for whole in (False, None):
+            self.says("unproven", "known to be whole", 5, fs, {"e": 5}, whole=whole)
+
+    def test_another_symbol(self):
+        fs = fills(("e", -60, 5))
+        self.says("unproven", "another symbol", 5, fs, {"e": 5}, sym="QQQ")
+        self.says("unproven", "another symbol", 5, fs, {"e": 5}, symbol="QQQ")
+        self.says("unproven", "another symbol", 5, fs + [Fill("z", "x", at(-50), 1, "QQQ")], {"e": 5})
+
+    def test_outside_the_scope(self):
+        fs = fills(("e", -60, 5))
+        self.says("unproven", "outside", 5, fs, {"e": 5}, began=at(-59))                                # it may be in the start already
+        self.says("unproven", "outside", 5, fs, {"e": 5}, began=at(-61))                                # within the clocks' difference
+        self.says("proven", "", 5, fs, {"e": 5}, began=at(-61.1))
+        self.says("unproven", "outside", 0, [], {}, began=at(-1))                                       # read as early as that
+        self.says("proven", "", 0, [], {}, began=at(-1.1))
+        self.says("unproven", "outside", 5, fs, {"e": 5}, ended=at(5))                                  # a fill before the decision may be missing
+        self.says("proven", "", 5, fs, {"e": 5}, ended=at(5.1))
+        late = fills(("e", -60, 5), ("x", 60, -5))
+        self.says("unproven", "outside", 5, late, {"e": 5}, ended=at(58.9))
+        self.says("proven", "", 5, late, {"e": 5}, ended=at(59))
+
+    def test_a_start_or_an_end_that_is_none(self):
+        for bad in (float("nan"), float("inf")):
+            for kw in ({"start": bad}, {"end": bad}):
+                got = judge(0, at(4), "a", Read("a", at(0), at(3), {}, "SPY"), [], {}, scope({}, **kw))
+                self.assertEqual(got, ("unproven", "a quantity that is none"))
+
+    def test_small_quantities(self):
+        for q in (1, .2):
+            fs = fills(("e", -60, q))
+            self.says("proven", "", q, fs, {"e": q})
+            self.says("differs", "another quantity", 0, fs, {"e": q})
+            self.says("unproven", "no step", 0, fs, {"e": q / 2})
+        self.says("unproven", "side", 5, fills(("e", -60, 5), ("e", -50, 0)), {"e": 5})
+        self.says("proven", "", 0, [], {}, read=(3, 3))                                               # an answer in no time at all
 
     def test_against_a_simulated_account(self):
         """Made-up days. The truth is known here: never "proven" when the account held another quantity at the decision, never
         "differs" when it held the told one from the answer on. The broker's clock is off by up to 0.9 s, unknown to the model."""
         rng, seen = random.Random(7), {}
         for _ in range(20_000):
+            start = rng.choice((0, 0, 5, -3))
             off = rng.uniform(-.9, .9)
             true, n = [], itertools.count()
             for o in range(rng.randrange(4)):
                 side = rng.choice((1, -1))
                 for _ in range(rng.randrange(1, 4)):
                     true.append((f"o{o}", rng.choice((rng.uniform(-10, 10), rng.randrange(-3, 7))), side * rng.randrange(1, 4)))
-            fs = [Fill(str(next(n)), o, at(s + off), q) for o, s, q in true]
+            fs = [Fill(str(next(n)), o, at(s + off), q, "SPY") for o, s, q in true]
             snap = rng.uniform(0, 3)                                                                   # when the broker made its answer
             ref = {o: sum(q for p, s, q in true if p == o and s <= snap) for o, _, _ in true}
-            then = sum(q for _, s, q in true if s <= snap)
+            then = start + sum(q for _, s, q in true if s <= snap)
             told = then if rng.random() < .8 else then + rng.choice((1, -1))
-            now = sum(q for _, s, q in true if s <= 4)
-            verdict, _ = judge(told, at(4), "a", Read("a", at(0), at(3), ref), fs, final(fs))
+            now = start + sum(q for _, s, q in true if s <= 4)
+            verdict, _ = judge(told, at(4), "a", Read("a", at(0), at(3), ref, "SPY"), fs, final(fs), scope(final(fs), start))
             seen[verdict] = seen.get(verdict, 0) + 1
             if verdict == "proven":
                 self.assertLess(abs(told - now), EPS)

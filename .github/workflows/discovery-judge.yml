@@ -20,19 +20,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      - name: The lock holds
+        run: python -m unittest -v discovery.test_plan
       - name: The plan
-        id: plan
-        run: |
-          python3 - >> "$GITHUB_ENV" <<'X'
-          import json
-          n = json.load(open("discovery/judge-now.json"))["plan"]
-          assert n in ("judge", "rehearse")
-          j = json.load(open(f"discovery/{n}.json"))
-          for k, v in (("GATE", "gate"), ("LEARN", "learn"), ("AFTER", "after"), ("PARTS", "parts"), ("PRE", "pre"), ("LATE", "late")):
-              print(f"{k}={j[v]}")
-          print(f"PLAN={n}")
-          open("data.sha256", "w").writelines(f"{h}  data/{k}.npz\n" for k, h in j["data"].items())
-          X
+        run: python -m discovery.plan >> "$GITHUB_ENV"
       - uses: actions/cache/restore@v4
         with:
           path: data/panel.npz
@@ -72,6 +63,8 @@ jobs:
           for i in $(seq 0 $((PARTS - 1))); do
             python -m $LEARN --panel data/panel.npz --part "$i/$PARTS" --out predictions
           done
+      - name: Whole
+        run: python -m $AFTER --panel data/panel.npz --preds predictions --only whole
       - name: Verdict
         run: python -m $AFTER --panel data/panel.npz --preds predictions --out verdict
       - uses: actions/upload-artifact@v4

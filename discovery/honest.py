@@ -294,8 +294,8 @@ class Ledger:
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser()
-    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("pre", "data/pre.npz"), ("preds", ""), ("manifest", "discovery/manifest.json"), ("last", "2023-12-29"), ("first", "2019-01-03"), ("out", "out"), ("holdout", ""), ("settle", ""), ("known", "")):
+    ap = argparse.ArgumentParser(allow_abbrev=False)
+    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("pre", "data/pre.npz"), ("preds", ""), ("manifest", "discovery/manifest.json"), ("last", "2023-12-29"), ("first", "2019-01-03"), ("out", "out"), ("holdout", ""), ("settle", ""), ("known", ""), ("only", "")):
         ap.add_argument("--" + k, default=d)
     a = ap.parse_args(argv)
     a.settle = a.settle or a.last
@@ -311,6 +311,9 @@ def main(argv=None):
     on, days = sample(a.first, a.last, a.settle, whole.days, pred, whole.universe, L.prices, tuple(a.known.split(",")) if a.known else ())
     au, q = Auctions(a.auctions, p), Neutral(p)
     book = J.chosen(pred, q, p, au, "day", GAMMA, TIMES, RULE, CAP)
+    if a.only == "whole":                                                                 # before the verdict: all is there and the book can be built; not a word on what it earns
+        print(json.dumps({"whole": len(days), "first": str(days[0]), "last": str(days[-1])}))
+        return
     quiet = [str(d) for t, d in zip(on, days) if not book[t].any()]
     print(f"trades from {days[0]} to {days[-1]}, {len(days)} sessions of the calendar, all whole; no trade by the rule on {len(quiet)}: {quiet[:20]}")
     ys = np.array([str(d)[:4] for d in days])

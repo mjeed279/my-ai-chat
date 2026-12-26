@@ -18,7 +18,7 @@ from discovery.honest import OLD, Incomplete, coverage, held_before, raw_prices,
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser()
+    ap = argparse.ArgumentParser(allow_abbrev=False)
     for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("pre", "data/pre.npz"), ("late", "data/late.npz"), ("first", "2019-01-03"), ("last", "2023-12-14"), ("settle", "2023-12-29"), ("known", ""), ("holdout", ""), ("measure", ""), ("preds", ""), ("out", "")):
         ap.add_argument("--" + k, default=d)
     a = ap.parse_args(argv)

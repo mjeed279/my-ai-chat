@@ -22,7 +22,7 @@ jobs:
           python3 - >> "$GITHUB_OUTPUT" <<'X'
           import json
           j = json.load(open("discovery/fast.json"))
-          print("jobs=" + json.dumps([{"cmd": c["cmd"], "part": f"{i}/{c['parts']}", "name": f"{c['name']}-{i}", "half": c.get("half", "")} for c in j["run"] for i in range(c["parts"])]))
+          print("jobs=" + json.dumps([{"cmd": c["cmd"], "part": f"{i}/{c['parts']}", "name": f"{c['name']}-{i}", "half": c.get("half", ""), "auctions": c.get("auctions", "")} for c in j["run"] for i in range(c["parts"])]))
           X
   search:
     needs: plan
@@ -53,6 +53,14 @@ jobs:
           path: data/half.npz
           key: half-${{ matrix.job.half }}
           fail-on-cache-miss: true
+      - if: matrix.job.auctions != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: out
+          key: ${{ matrix.job.auctions }}
+          fail-on-cache-miss: true
+      - if: matrix.job.auctions != ''
+        run: mv out/auctions.npz data/ && rm -r out
       - run: |
           pip install -q --require-hashes --only-binary :all: -r trading/requirements-ml.lock.txt
           mkdir -p out && python -m $CMD --panel data/panel.npz --part "$PART" --out out

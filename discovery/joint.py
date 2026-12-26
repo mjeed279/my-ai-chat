@@ -25,6 +25,36 @@ def read(folder, what, n):
     return np.mean([np.load(f)["pred"][:n].astype(np.float32) for f in files], 0), len(files)
 
 
+def chosen(pred, q, p, au, what, gamma, times=1.0, rule="no_ssr", cap=0.02, equity=1e5):
+    """The book that is best after its own costs: expected move less fees, less the push of the order (known from the last 21 auctions),
+    less risk; nothing left of the common bets (their prices are found by a few Newton steps); gross at most 1."""
+    buy, sell = B.allowed(p, rule)
+    usual = [G.rmean(x, 21) for x in ((au.vo, au.vc) if what == "day" else (au.vc, au.vo))]
+    out = np.zeros(pred.shape, np.float32)
+    for t in np.flatnonzero(np.isfinite(pred).any(1)):
+        n = q.ok[t]
+        j, v, A = q.idx[t, n], q.vol[t, n].astype(np.float64), q.Q[t, n].astype(np.float64)
+        e = np.nan_to_num(pred[t, j]).astype(np.float64) * 3 * v
+        fixed = times * (2e-4 + S.SEC)
+        k = times * 0.1 * v * sum(np.sqrt(equity / np.maximum(np.nan_to_num(x[t, j], nan=1e5), 1e5)) for x in usual)
+        up, down, price = buy[t, j], sell[t, j], np.zeros(A.shape[1])
+        risk = gamma * v * v
+        for _ in range(12):
+            f = e - v * (A @ price)
+            m = np.abs(f) - fixed
+            # m = 1.5 k sqrt(w) + risk w
+            r = np.where(m > 0, (-1.5 * k + np.sqrt(2.25 * k * k + 4 * risk * np.maximum(m, 0))) / (2 * risk), 0)
+            w = np.sign(f) * np.minimum(r * r, cap)
+            w = np.where((w > 0) & ~up | (w < 0) & ~down, 0, w)
+            left = A.T @ (w * v)
+            free = (w != 0) & (np.abs(w) < cap)
+            slope = np.where(free, 1 / (risk + .75 * k / np.maximum(r, 1e-3)), 0)
+            H = (A * (slope * v * v)[:, None]).T @ A
+            price = price + 0.7 * np.linalg.solve(H + np.eye(len(H)) * (np.trace(H) / len(H) * .02 + 1e-9), left)
+        out[t, j] = w / max(1.0, np.abs(w).sum())
+    return out
+
+
 def account(p, au, wd, wn, equity=1e5):
     """Rows t: day of t+1, then the night after it. Returns gross, costs once, of each row; all in parts of the equity."""
     nxt = lambda x, n: np.vstack([x[n:], np.full((n, x.shape[1]), np.nan, np.float32)])                      # noqa: E731
@@ -42,7 +72,7 @@ def account(p, au, wd, wn, equity=1e5):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("preds", ""), ("last", "2021-12-31"), ("first", ""), ("out", "out"), ("day", "6,8,10,15"), ("night", "4,6,8,10"), ("rules", "no_ssr,calm_shorts")):
+    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("preds", ""), ("last", "2021-12-31"), ("first", ""), ("out", "out"), ("day", "6,8,10,15"), ("night", "4,6,8,10"), ("rules", "no_ssr,calm_shorts"), ("gammas", ""), ("times", "1,2")):
         ap.add_argument("--" + k, default=d, type=type(d))
     a = ap.parse_args(argv)
     if a.last >= S.HOLDOUT:
@@ -53,6 +83,8 @@ def main(argv=None):
     on = np.flatnonzero(np.isfinite(pd).any(1) & np.isfinite(pn).any(1) & (p.days >= (a.first or "0")))
     k = on[on < len(p.days) - 2]
     for rule in a.rules.split(","):
+        if a.gammas:
+            break
         day = {e: B.weights(pd, q, p, float(e), rule=rule) for e in a.day.split(",")} | {"0": np.zeros_like(p.ret)}
         night = {e: B.weights(pn, q, p, float(e), rule=rule) for e in a.night.split(",")} | {"0": np.zeros_like(p.ret)}
         for ed, en in itertools.product(day, night):
@@ -61,6 +93,17 @@ def main(argv=None):
             g, c, turn = account(p, au, day[ed], night[en])
             r = {"rule": rule, "edge_day": float(ed), "edge_night": float(en), "models": [nd, nn], "turnover": round(float(turn[k].mean()), 2), "gross_day": round(float(np.abs(day[ed][k]).sum(1).mean()), 2), "gross_night": round(float(np.abs(night[en][k]).sum(1).mean()), 2),
                  "names_day": round(float((day[ed][k] != 0).sum(1).mean()), 1), "names_night": round(float((night[en][k] != 0).sum(1).mean()), 1), "before": B.told(g[k], p.days[k]), "real": B.told((g - c)[k], p.days[k]), "double": B.told((g - 2 * c)[k], p.days[k])}
+            rows.append(r)
+            series.append((g - c)[k].astype(np.float32))
+            print(json.dumps(r), flush=True)
+    zero = np.zeros_like(p.ret)
+    for rule, times, gamma in itertools.product(a.rules.split(","), a.times.split(",") if a.gammas else (), a.gammas.split(",")):
+        wd, wn = (chosen(x, q, p, au, what, float(gamma), float(times), rule) for x, what in ((pd, "day"), (pn, "night")))
+        for name, d, n in (("both", wd, wn), ("day", wd, zero), ("night", zero, wn)):
+            g, c, turn = account(p, au, d, n)
+            r = {"rule": f"{rule}*{times}g{gamma} {name}", "edge_day": 0.0, "edge_night": 0.0, "models": [nd, nn], "turnover": round(float(turn[k].mean()), 2), "gross_day": round(float(np.abs(d[k]).sum(1).mean()), 2), "gross_night": round(float(np.abs(n[k]).sum(1).mean()), 2),
+                 "names_day": round(float((np.abs(d[k]) > 1e-4).sum(1).mean()), 1), "names_night": round(float((np.abs(n[k]) > 1e-4).sum(1).mean()), 1), "left_common": round(float(np.mean([np.linalg.norm(q.Q[t, q.ok[t]].T @ (d[t, q.idx[t, q.ok[t]]] * q.vol[t, q.ok[t]])) / (np.linalg.norm(d[t, q.idx[t, q.ok[t]]] * q.vol[t, q.ok[t]]) + 1e-9) for t in k[::20]])), 3),
+                 "before": B.told(g[k], p.days[k]), "real": B.told((g - c)[k], p.days[k]), "double": B.told((g - 2 * c)[k], p.days[k])}
             rows.append(r)
             series.append((g - c)[k].astype(np.float32))
             print(json.dumps(r), flush=True)

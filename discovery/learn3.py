@@ -40,6 +40,50 @@ class Auctions:
             self.blocks[f"a_day{w}"], self.blocks[f"a_night{w}"] = G.rsum(self.day, w), G.rsum(self.night, w)
 
 
+def since(x, cap=80):
+    """Sessions since the last event, today 0."""
+    out, n = np.full(x.shape, np.nan, np.float32), np.full(x.shape[1], np.nan, np.float32)
+    for t in range(len(x)):
+        n = np.where(x[t] > 0, 0, n + 1)
+        out[t] = np.where(n <= cap, n, np.nan)
+    return out
+
+
+def news_blocks(path, p):
+    """Filings, insiders, short selling. A share without news is plain zero, not unknown."""
+    z, n = np.load(path), len(p.days)
+    assert (z["days"][:n] == p.days).all() and (z["names"] == p.names).all()
+    f = {k: z[k][:n].astype(np.float32) for k in z.files if k not in ("days", "names")}
+    out, res = {}, f["results"] > 0
+    out["n_results"], out["n_since_results"] = res, since(f["results"])
+    was = lambda x: np.where(res, x, 0).astype(np.float32)                                              # noqa: E731
+    for name, x in (("ret", p.ret), ("night", p.night), ("day", p.day), ("volume", p.v / G.lag(p.adv, 1))):      # the move of the day the results came out
+        e = np.where(G.lag(f["results"], 1) > 0, x, np.nan)
+        out[f"n_first_{name}"] = np.where(out["n_since_results"] <= 60, fill(e, 60), 0)
+    out["n_results_day"] = was(p.ret)
+    for k in ("other8k", "report", "offering", "holder", "late"):
+        out[f"n_{k}1"], out[f"n_{k}10"] = f[k] > 0, G.rsum(f[k], 10)
+    for w in (1, 5, 21, 63):
+        b, s = G.rsum(f["bought"], w), G.rsum(f["sold"], w)
+        out[f"n_bought{w}"], out[f"n_sold{w}"], out[f"n_net{w}"] = b / p.adv, s / p.adv, (b - s) / p.adv
+        out[f"n_buyers{w}"] = G.rsum(f["buyers"], w)
+    x = f["short"]
+    for w in (1, 3, 5, 21):
+        out[f"n_short{w}"] = G.rmean(x, w)
+    out["n_short_new"], out["n_short_shock"] = x - G.lag(G.rmean(x, 21), 1), (x - G.lag(G.rmean(x, 63), 1)) / (G.rstd(x, 63) + 1e-3)
+    out["n_short_up"] = np.where(p.ret > 0, 1, -1) * out["n_short_new"]
+    return {k: np.asarray(v, np.float32) for k, v in out.items()}
+
+
+def fill(x, most):
+    out, n = x.copy(), np.zeros(x.shape[1])
+    for t in range(1, len(x)):
+        new = np.isfinite(x[t])
+        n = np.where(new, 0, n + 1)
+        out[t] = np.where(new, x[t], np.where(n <= most, out[t - 1], np.nan))
+    return out
+
+
 def features(p, a, ti, ni, extra=None):
     names = list(G.NAMES) + list(a.blocks) + list(extra or {})
     X = np.empty((len(ti), len(names)), np.float16)
@@ -65,7 +109,7 @@ def paid(a, w, what, bps):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("part", "0/6"), ("last", "2021-12-31"), ("out", "out"), ("first", 2), ("iterations", 600)):
+    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("part", "0/6"), ("last", "2021-12-31"), ("out", "out"), ("news", ""), ("first", 2), ("iterations", 600)):
         ap.add_argument("--" + k, default=d, type=type(d))
     a = ap.parse_args(argv)
     if a.last >= S.HOLDOUT:
@@ -79,7 +123,7 @@ def main(argv=None):
     ti, pi = np.nonzero(q.ok)
     ni, y = q.idx[ti, pi], y[ti, pi].astype(np.float32)
     fine = au.can[what][ti, ni]
-    X, names = features(p, au, ti, ni)
+    X, names = features(p, au, ti, ni, news_blocks(a.news, p) if a.news else None)
     print(f"{X.shape} in {time.time() - t0:.0f} s", flush=True)
     years, pred = np.array([d[:4] for d in p.days]), np.full(p.ret.shape, np.nan, np.float32)
     for year in sorted(set(years[260:]))[a.first:]:

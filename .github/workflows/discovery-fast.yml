@@ -29,7 +29,7 @@ jobs:
           import json
           j = json.load(open("discovery/fast.json"))
           assert "holdout" not in json.dumps(j), "the judged years are read by discovery-judge.yml only: this workflow publishes what it makes"
-          print("jobs=" + json.dumps([{"cmd": c["cmd"], "part": f"{i}/{c['parts']}", "name": f"{c['name']}-{i}", "half": c.get("half", ""), "auctions": c.get("auctions", ""), "news": c.get("news", ""), "pre": c.get("pre", ""), "late": c.get("late", ""), "heads": c.get("heads", ""), "long": c.get("long", "")} for c in j["run"] for i in range(c["parts"])]))
+          print("jobs=" + json.dumps([{"cmd": c["cmd"], "part": f"{i}/{c['parts']}", "name": f"{c['name']}-{i}", "half": c.get("half", ""), "half2": c.get("half2", ""), "auctions": c.get("auctions", ""), "news": c.get("news", ""), "pre": c.get("pre", ""), "late": c.get("late", ""), "heads": c.get("heads", ""), "long": c.get("long", "")} for c in j["run"] for i in range(c["parts"])]))
           print("after=" + j.get("after", ""))
           print("preds=" + str(j.get("preds", "")))
           print("after_pre=" + j.get("after_pre", "pre-p2"))
@@ -108,6 +108,14 @@ jobs:
           fail-on-cache-miss: true
       - if: matrix.job.half != ''
         run: mv out/half.npz data/ && rm -r out
+      - if: matrix.job.half2 != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: out
+          key: half-${{ matrix.job.half2 }}
+          fail-on-cache-miss: true
+      - if: matrix.job.half2 != ''
+        run: mv out/half.npz data/half2.npz && rm -r out
       - if: matrix.job.auctions != ''
         uses: actions/cache/restore@v4
         with:

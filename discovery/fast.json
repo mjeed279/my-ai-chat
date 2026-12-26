@@ -1,1 +1,1 @@
-{"run": [{"name": "fundday", "parts": 2, "cmd": "discovery.fundday --last 2021-12-31", "half": "h2"}], "try": 3}
+{"run": [{"name": "fundday", "parts": 2, "cmd": "discovery.fundday --last 2023-12-31 --more data/half2.npz", "half": "h2", "half2": "e1"}], "try": 4}

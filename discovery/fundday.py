@@ -23,13 +23,20 @@ HOURS = tuple(range(0, 11))
 
 def main(argv=None):
     ap = argparse.ArgumentParser(allow_abbrev=False)
-    for k, d in (("panel", ""), ("half", "data/half.npz"), ("part", "0/2"), ("last", "2021-12-31"), ("out", "out"), ("iterations", 600)):
+    for k, d in (("panel", ""), ("half", "data/half.npz"), ("more", ""), ("part", "0/2"), ("last", "2021-12-31"), ("out", "out"), ("iterations", 600)):
         ap.add_argument("--" + k, default=d, type=type(d))
     a = ap.parse_args(argv)
     if a.last >= S.HOLDOUT:
         raise SystemExit("these years are kept back")
     from catboost import CatBoostRegressor
     beside, t0 = int(a.part.split("/")[0]), time.time()
+    if a.more:                                                                             # the later years are in a file of their own, funds only
+        x, y = (np.load(f) for f in (a.half, a.more))
+        assert (x["days"] == y["days"]).all()
+        keep, late = [j for j, c in enumerate(x["cols"]) if c in set(y["cols"])], x["days"] >= "2022"
+        to = [int(np.flatnonzero(y["cols"] == x["cols"][j])[0]) for j in keep]
+        a.half = os.path.join(os.path.dirname(a.half), "joined.npz")
+        np.savez(a.half, days=x["days"], names=x["names"][keep], cols=x["cols"][keep], **{k: np.where(late[:, None, None], y[k][:, :, to], x[k][:, :, keep]) for k in "ocv"})
     h = Half(a.panel, a.half, a.last)
     names, p = np.array([str(x) for x in np.load(a.half)["names"]]), h.p
     g = np.flatnonzero(np.isin(names, sorted({s for v in GROUPS.values() for s in v})))

@@ -1,14 +1,14 @@
 {
  "run": [
   {
-   "name": "screen",
-   "parts": 10,
-   "cmd": "discovery.screen --n 6400 --seed 1 --last 2021-12-31"
+   "name": "round2",
+   "parts": 14,
+   "cmd": "discovery.round2 --n 6400 --seed 1 --last 2021-12-31"
   },
   {
-   "name": "learn",
+   "name": "learn2",
    "parts": 6,
-   "cmd": "discovery.learn --last 2021-12-31"
+   "cmd": "discovery.learn2 --last 2021-12-31"
   }
  ]
 }

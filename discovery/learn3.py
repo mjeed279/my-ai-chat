@@ -53,6 +53,27 @@ def since(x, cap=80):
     return out
 
 
+def morning_blocks(path, p, a, what):
+    """The morning of t+1 before its opening auction, in row t (for ``day``); for ``night`` also that opening itself, long known by then."""
+    z, n = np.load(path), len(p.days)
+    assert (z["names"] == p.names).all() and (z["days"][:n] == p.days[:len(z["days"])]).all()
+    get = lambda k: np.vstack([z[k][:n], np.full((max(0, n - len(z["days"])), len(p.names)), np.nan, np.float32)])                   # noqa: E731
+    next_ = lambda x: np.vstack([x[1:], np.full((1, x.shape[1]), np.nan, np.float32)])                                              # noqa: E731
+    factor, before, vol = p.c / p.raw, G.lag(p.c, 1), G.rstd(p.ret, 63)
+    last, volume, mean, first = get("p912"), get("v912"), get("w912"), get("first")
+    gap = last * factor / before - 1
+    gap[np.abs(gap) > 1] = np.nan
+    x = {"m_gap": gap, "m_gap_vwap": last / mean - 1, "m_gap_way": last / first - 1, "m_volume": np.log(np.nan_to_num(volume) + 1) - np.log(G.lag(p.adv, 1) + 1), "m_volume_shock": np.log(np.nan_to_num(volume) + 1e4) - np.log(G.lag(G.rmean(np.nan_to_num(volume), 21), 1) + 1e4)}
+    x["m_quiet_gap"] = gap / (1 + np.nan_to_num(volume) / (G.lag(p.adv, 1) * .01 + 1))
+    if what == "night":
+        x["m_open"], x["m_open_after_gap"] = a.ao / before - 1, a.ao / (last * factor) - 1
+    out = {k: next_(v.astype(np.float32)) for k, v in x.items()}
+    g = out["m_gap"]
+    out["m_gap_vol"], out["m_gap_turn"], out["m_gap_more"], out["m_gap_day"] = g / vol, g - p.ret, g * np.sign(p.ret), g / vol + p.day / vol
+    out["m_gap_mom5"], out["m_gap_size"] = g / vol + G.rsum(p.ret, 5) / vol, np.abs(g) / vol
+    return out
+
+
 def news_blocks(path, p):
     """Filings, insiders, short selling. A share without news is plain zero, not unknown."""
     z, n = np.load(path), len(p.days)
@@ -123,7 +144,7 @@ def paid(a, w, what, bps):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("part", "0/6"), ("last", "2021-12-31"), ("out", "out"), ("news", ""), ("first", 2), ("iterations", 600)):
+    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("part", "0/6"), ("last", "2021-12-31"), ("out", "out"), ("news", ""), ("pre", ""), ("first", 2), ("iterations", 600)):
         ap.add_argument("--" + k, default=d, type=type(d))
     a = ap.parse_args(argv)
     if a.last >= S.HOLDOUT:
@@ -137,7 +158,8 @@ def main(argv=None):
     ti, pi = np.nonzero(q.ok)
     ni, y = q.idx[ti, pi], y[ti, pi].astype(np.float32)
     fine = au.can[what][ti, ni]
-    X, names = features(p, au, ti, ni, news_blocks(a.news, p) if a.news else None)
+    extra = (news_blocks(a.news, p) if a.news else {}) | (morning_blocks(a.pre, p, au, what) if a.pre else {})
+    X, names = features(p, au, ti, ni, extra)
     print(f"{X.shape} in {time.time() - t0:.0f} s", flush=True)
     years, pred = np.array([d[:4] for d in p.days]), np.full(p.ret.shape, np.nan, np.float32)
     for year in sorted(set(years[260:]))[a.first:]:

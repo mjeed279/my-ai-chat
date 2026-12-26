@@ -39,7 +39,7 @@ def main(argv=None):
     trend = c / G.rmean(c, 200) > 1
     f = lambda x, k: np.vstack([x[k:], np.full((k, x.shape[1]), np.nan)])                                # noqa: E731
     paid = {"next opening": f(o, 2) / f(o, 1) - 1, "same close": f(c, 1) / c - 1}
-    side_cost = np.maximum(.005 / np.maximum(raw, 1), .5e-4) + .5e-4                                     # half a cent or half a bp, and half a bp for the push
+    side_cost = np.maximum(.005 / np.maximum(np.nan_to_num(raw, nan=20), 1), .5e-4) + .5e-4                                     # half a cent or half a bp, and half a bp for the push
     spy = names.index("SPY")
     ir = names.index("^IRX")
     cash = np.nan_to_num(np.where(np.isfinite(c[:, ir]), c[:, ir], np.nan), nan=0) / 100 / 252
@@ -62,7 +62,7 @@ def main(argv=None):
         cost = (np.abs(np.diff(w, axis=0, prepend=np.zeros((1, len(j))))) * side_cost[:, j]).sum(1)
         x = (w * y).sum(1)
         if form == "long-hedged":
-            b = np.nan_to_num(G.rcorr(r[:, j], np.repeat(r[:, [spy]], len(j), 1), 126) * vol[:, j] / vol[:, [spy]])
+            b = np.nan_to_num(0 + G.rcorr(r[:, j], np.repeat(r[:, [spy]], len(j), 1), 126) * vol[:, j] / vol[:, [spy]])
             hw = (w * b).sum(1)
             x = x - hw * np.nan_to_num(paid[when][:, spy])
             cost = cost + np.abs(np.diff(hw, prepend=0)) * side_cost[:, spy]

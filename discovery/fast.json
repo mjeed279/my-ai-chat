@@ -1,1 +1,1 @@
-{"run": [{"name": "revert", "parts": 1, "cmd": "discovery.revert --long data/long.npz --last 2023-12-31", "long": "long-y1"}]}
+{"run": [{"name": "revert", "parts": 1, "cmd": "discovery.revert --long data/long.npz --last 2023-12-31", "long": "long-y1"}], "try": 2}

@@ -21,13 +21,15 @@ Two things may come between the bell and the bot, and neither is a wrong decisio
 A check that cannot be asked again is no agreement. Every check of the session is expected (``expected``), and one is
 ``not replayed``, never a difference and never silence, when
 - the history lacks the minute that closed at its bell, or the session's first minute, which every check is measured from;
+- the history of the sessions before lacks a minute that the noise area is measured from (``warm``): the strategy would
+  take the next bar in its place without a word, and another width of the area is another decision;
 - the strategy lacked what it decides by (``ready``): the session's open, the close before it, enough warm-up, and
   for an entry a volume;
 - it held a position, a minute since the open is missing, and the answer hangs on the session's VWAP (``by_area``): one
   minute with a large volume can turn it, so no number of missing minutes is small enough. An entry asks only whether
   there was a volume at all, and an exit that the noise area alone demands comes at any VWAP: both are judged as always.
 A minute is no gap when the caller has evidence that nothing traded in it (``silent``). That its bar is missing is none,
-and the minute at the bell and the first one are needed even so.
+and that day's minute at the bell and its first one are needed even so.
 One such check is enough: the day has no whole evidence.
 The result is sentences without a price, a side or a time but the close (``public.py``), and the number of the undecided.
 """
@@ -37,8 +39,10 @@ from __future__ import annotations
 import copy
 import re
 from dataclasses import replace
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 
+from .data import trading_days
+from .hours import close_time
 from .models import Bar, Position
 
 TOLERANCE_BPS = 2.0
@@ -94,6 +98,20 @@ def answers(strategy, bar: Bar, side: int) -> set[int]:
 def expected(bell: datetime, close: datetime) -> list[int]:
     """The checks that the bot had to make in a session, by its hours alone and not by the bars that are there."""
     return [k for k in range(1, 24 * 60 // EVERY) if bell + timedelta(minutes=EVERY * k) < close - timedelta(minutes=5)]
+
+
+def warm(strategy, day: date, checks: list[int], there: set[datetime]) -> set[int]:
+    """The checks whose noise area is measured from the minutes it is defined by, in each of the ``lookback`` sessions
+    before ``day``: the open, the minute at that check's bell, and of the last session the close. ``there``: the minutes
+    that have a bar, or proof that they need none. The calendar names the sessions, so one without any bar is missed too;
+    a day with bars that it does not know is one the strategy has measured all the same."""
+    seen = {t.date() for t in there if t.date() < day}
+    before = sorted(seen | set(trading_days(day - timedelta(days=2 * strategy.lookback + 14), day - timedelta(days=1))))[-strategy.lookback:]
+    at = lambda d, m: datetime.combine(d, time(9, 30)) + timedelta(minutes=m)  # noqa: E731
+    ends = {d: datetime.combine(d, close_time(d)) for d in before}
+    if any(at(d, 0) not in there for d in before) or ends[before[-1]] - timedelta(minutes=1) not in there:
+        return set()
+    return {k for k in checks if all(at(d, EVERY * k - 1) in there for d in before if at(d, EVERY * k) <= ends[d])}   # a half day has no later check
 
 
 def ready(strategy, bar: Bar, side: int) -> bool:
@@ -153,7 +171,7 @@ def differences(day: str, strategy, bars: list[Bar], events: list[dict], local, 
     n, undecided, seen, replayed = 0, 0, 0, set()
     bell = datetime.combine(today[0].ts.date(), time(9, 30))
     checks = expected(bell, close)
-    whole = {k for k in checks if bell in came and bell + timedelta(minutes=EVERY * k - 1) in came}
+    whole = {k for k in warm(strategy, bell.date(), checks, came | silent) if bell in came and bell + timedelta(minutes=EVERY * k - 1) in came}
     for b in bars:
         t = b.ts + timedelta(minutes=1)
         k = int((t - bell).total_seconds() // 60) // EVERY

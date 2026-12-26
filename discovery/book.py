@@ -71,7 +71,7 @@ def weights(pred, q, p, edge, cap=0.02, rule="all"):
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("preds", ""), ("part", ""), ("last", "2021-12-31"), ("first", ""), ("out", "out"), ("edges", "3,6,10,15,20"), ("rules", ",".join(RULES))):
+    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("preds", ""), ("part", ""), ("last", "2021-12-31"), ("first", ""), ("out", "out"), ("equity", 1e5), ("edges", "3,6,10,15,20"), ("rules", ",".join(RULES))):
         ap.add_argument("--" + k, default=d, type=type(d))
     a = ap.parse_args(argv)
     if a.last >= S.HOLDOUT:
@@ -89,6 +89,21 @@ def main(argv=None):
             one = w * au.paid[what]
             gross, short = np.abs(w).sum(1), np.maximum(-w, 0).sum(1) * S.BORROW * (what == "night")
             r = {"what": what, "rule": rule, "edge": edge, "net": round(float(w[k].sum(1).mean()), 3), "no_closing_auction": int((au.no_close[1:] & (w[:-1] != 0)).sum()), "models": len(files), "names_a_day": round(float((w[k] != 0).sum(1).mean()), 1), "gross": round(float(gross[k].mean()), 2), "bps_of_traded": round(float(1e4 * one[k].sum() / (gross[k].sum() + 1e-9)), 2)}
+            # the price our own order moves: a tenth of the day's volatility times the root of our share of the auction, on top of 1 bp
+            a1, a2 = (au.vo, au.vc) if what == "day" else (au.vc, au.vo)
+            sig = np.nan_to_num(np.clip(G.rstd(p.ret, 63), .005, .3), nan=.05)
+            nxt = lambda x, n: np.vstack([x[n:], np.full((n, x.shape[1]), np.nan, np.float32)])                # noqa: E731
+            size = np.abs(w) * a.equity
+            push = sum(1e-4 + 0.1 * sig * np.sqrt(size / np.maximum(np.nan_to_num(nxt(v, n), nan=1e4), 1e4)) for v, n in ((a1, 1), (a2, 1 if what == "day" else 2)))
+            real = (np.abs(w) * push).sum(1) + gross * S.SEC + short
+            for times in (1, 2):
+                r[f"real_{times}"] = told((one.sum(1) - times * real)[k], p.days[k])
+            r["real_bps_a_side"] = round(float(1e4 * (np.abs(w) * push).sum() / 2 / gross.sum()), 2) if gross.sum() else None
+            won = np.sort((one - np.abs(w) * push)[k][(w[k] < 0) & (one[k] > 0)])
+            total, lost = float((one.sum(1) - real)[k].sum()), {}
+            for part in (.03, .1):                                                              # the best shorts turn out to be the ones nobody lends
+                lost[str(part)] = round(1 - float(won[len(won) - int(part * (w[k] < 0).sum()):].sum()) / (total + 1e-12), 2) if total > 0 else None
+            r["left_without_best_shorts"] = lost
             for bps in (0, 1, 2, 3):
                 r[f"at_{bps}"] = told((one.sum(1) - gross * (2 * bps * 1e-4 + S.SEC * (bps > 0)) - short * (bps > 0))[k], p.days[k])
             trades = np.sort(one[k][w[k] != 0])

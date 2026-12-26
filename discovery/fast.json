@@ -1,1 +1,1 @@
-{"run": [{"name": "leaks", "parts": 5, "cmd": "discovery.check_leaks_day", "auctions": "auctions-a1", "pre": "pre-p2", "late": "late-l2"}]}
+{"run": [{"name": "leaks", "parts": 5, "cmd": "discovery.check_leaks_day", "auctions": "auctions-a1", "pre": "pre-p2", "late": "late-l2"}], "try": 2}

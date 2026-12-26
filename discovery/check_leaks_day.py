@@ -35,7 +35,7 @@ def main(argv=None):
         z = {k: {n: (x[keep].copy() if n not in ("names", "etf", "active") else x) for n, x in f.items()} for k, f in files.items()}
         if name != "true":
             shape = z["panel"]["c"][r:].shape
-            m = np.exp(rng.normal(0, .4, shape)).astype(np.float32)
+            m = 2.0 ** rng.integers(-1, 2, shape).astype(np.float32)                    # powers of two: the split factor stays the same to the last bit
             for n in ("o", "h", "l", "w"):
                 z["panel"][n][r:] *= m * np.exp(rng.normal(0, .1, shape)).astype(np.float32)
             for n in ("c", "raw"):
@@ -71,7 +71,8 @@ def main(argv=None):
         j2, X2, _, Q2, book2, price2 = seen[name]
         same = len(j) == len(j2) and (j == j2).all()
         bad = [n for k, n in enumerate(names) if not same or not np.array_equal(X[:, k], X2[:, k])]
-        print(f"{name}: universe the same {same}; {len(bad)} of {len(names)} inputs changed {bad[:12]}; risk model the same {same and np.allclose(np.abs(Q), np.abs(Q2), atol=1e-5)}; book the same {np.allclose(book, book2, atol=1e-7)} ({int((book != 0).sum())} names); prices for the shares the same {np.allclose(price, price2, equal_nan=True, rtol=1e-6)}")
+        far = float(np.abs(X - X2).max()) if same else -1
+        print(f"{name}: largest change {far:.5f}; universe the same {same}; {len(bad)} of {len(names)} inputs changed {bad[:12]}; risk model the same {same and np.allclose(np.abs(Q), np.abs(Q2), atol=1e-5)}; book the same {np.allclose(book, book2, atol=1e-7)} ({int((book != 0).sum())} names); prices for the shares the same {np.allclose(price, price2, equal_nan=True, rtol=1e-6)}")
 
 
 if __name__ == "__main__":

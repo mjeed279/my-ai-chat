@@ -102,7 +102,7 @@ def main(argv=None):
                 continue
             v = vol[t, j].astype(float) * left
             e = pred[t, k, j].astype(float) * v
-            fee = cents[t, j].astype(float) + S.SEC / 2
+            fee = np.nan_to_num(cents[t, j], nan=1e-3).astype(float) + S.SEC / 2
             push = .1 * v * 2 * np.sqrt(1e5 / np.maximum(np.nan_to_num(bar[t, j]), 1e5))
             B = np.column_stack([1 / v]) * .01 if beside else np.zeros((len(v), 1))                    # beside: as much sold as bought
             w = best(e, v, B, 2 * 2 * fee, 2 * push, 30 * v * v, np.ones(len(v), bool), np.ones(len(v), bool), .25)

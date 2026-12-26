@@ -1,5 +1,6 @@
 """The quantity told to the strategy against the broker's fills (trading/asof.py). Made-up fills only: no broker, no record."""
 import itertools
+import json
 import random
 import unittest
 from dataclasses import replace
@@ -104,6 +105,17 @@ class Asof(unittest.TestCase):
         self.says("unproven", "another process", 5, fs, {"e": 5}, by="b")
         self.says("unproven", "no reference", 5, fs, None)
         self.assertEqual(judge(asked(5), None, fs, final(fs), scope(final(fs)))[0], "unproven")
+
+    def test_a_fallback_that_is_not_said(self):
+        """ChatGPT, 20261226T144927Z: null in the record was "proven" like False."""
+        row = json.loads('{"decision": "d1", "account": "paper-1", "run": "a", "filled": {}, "symbol": "SPY", "fallback": null}')
+        when = {"began": at(0), "ended": at(3)}
+        for said, verdict in ((False, "proven"), (None, "unproven"), (True, "unproven"), (0, "unproven"), ("", "unproven"), ("false", "unproven")):
+            with self.subTest(said):
+                self.assertEqual(judge(asked(0), Read(**{**row, **when, "fallback": said}), [], {}, scope({}))[0], verdict)
+        self.assertEqual(judge(asked(0), Read(**row, **when), [], {}, scope({}))[0], "unproven")
+        del row["fallback"]
+        self.assertRaises(TypeError, lambda: Read(**row, **when))                                      # a row without the field is no Read at all
 
     def test_moments_that_cannot_be(self):
         fs = fills(("e", -60, 5))

@@ -73,7 +73,7 @@ class Read:
     ended: datetime
     filled: dict | None        # {order id: signed filled quantity in that answer}; None: not recorded
     symbol: str
-    fallback: bool             # an older book, used because the newer read failed (``last_book``)
+    fallback: bool             # an older book, used because the newer read failed (``last_book``); only a plain False says no
 
 
 @dataclass(frozen=True)
@@ -128,8 +128,8 @@ def judge(decision: Decision, read: Read | None, fills: list[Fill], final: dict,
         return no("another account")
     if not decision.run or read.run != decision.run:
         return no("the book was read by another process")
-    if read.fallback:
-        return no("an older book stood in for one that could not be read")
+    if read.fallback is not False:
+        return no("an older book stood in for one that could not be read, or it is not said that none did")
     if not read.began <= read.ended <= at:
         return no("the read does not end before the decision")
     if not decision.symbol or {read.symbol, scope.symbol, *(f.symbol for f in fills)} != {decision.symbol}:

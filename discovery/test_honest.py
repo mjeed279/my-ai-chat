@@ -10,18 +10,18 @@ import unittest
 import numpy as np
 
 from discovery.calendar_nyse import sessions
-from discovery.honest import EQUITY, Incomplete, Ledger, predictions, sample, told
+from discovery.honest import EVENING, OLD, SAME_DAY, EQUITY, Incomplete, Ledger, predictions, sample, told
 
 DAYS = np.array([str(d) for d in np.busday_offset("2020-01-06", np.arange(8))])
 
 
-def ledger(ao, ac, o=None, c=None, factor=None, morning=None):
+def ledger(ao, ac, o=None, c=None, factor=None, morning=None, vo=None, vc=None):
     """One share, eight days, flat at 100 where nothing is said."""
     f = np.ones((8, 1)) if factor is None else np.array(factor, float).reshape(8, 1)
     col = lambda x, k=100.0: np.array([k if v is None else v for v in x], float).reshape(8, 1)                         # noqa: E731
     raw, o = col(c or [None] * 8), col(o or [None] * 8)
     p = types.SimpleNamespace(days=DAYS, names=np.array(["X"]), c=raw * f, raw=raw, o=o * f, ret=np.vstack([[np.nan], raw[1:] / raw[:-1] - 1]))
-    x = {"ao": col(ao) * f, "ac": col(ac) * f, "vo": np.full((8, 1), 1e12), "vc": np.full((8, 1), 1e12)}
+    x = {"ao": col(ao) * f, "ac": col(ac) * f, "vo": col(vo or [None] * 8, 1e12), "vc": col(vc or [None] * 8, 1e12)}
     return Ledger(p, None, x, {"days": DAYS, "p912": col(morning or [np.nan] * 8, np.nan)})
 
 
@@ -70,6 +70,20 @@ class Cases(unittest.TestCase):
         g, _ = self.go(ledger(put(3, 70), put(3, 110)), -.1)
         self.assertTrue(np.allclose(g, [0, -4000, 0, 0]))                                             # sold short at 70
         self.assertEqual(n["far_open"], 1)
+
+    def test_without_the_tape_the_auction_costs_two_per_cent_more(self):
+        led = ledger(put(3, 100), put(3, 110), o=put(3, np.nan))
+        g, n = self.go(led, .1)
+        self.assertTrue(np.allclose(g, [0, 800, 0, 0]))
+        self.assertTrue(np.allclose(self.go(led, -.1)[0], [0, -1200, 0, 0]))
+        self.assertEqual(n["no_tape_opening"], 1)
+
+    def test_no_volume_is_a_small_auction_and_is_counted(self):
+        for bad in (np.nan, 0.0):
+            led = ledger(put(3, 100), put(3, 100), vo=put(3, bad), vc=put(3, bad))
+            g, c, n, *_ = led.run(wish(2, .1), np.array([1, 2, 3]), base=0.0, push=.1)
+            self.assertEqual(n["no_volume"], 2)
+            self.assertGreater(c.sum() * EQUITY, 2 * 10000 * .1 * .05 * .99)                                # the push of a whole auction, twice
 
     def test_no_opening_auction_no_trade(self):
         g, n = self.go(ledger(put(3, np.nan), FLAT), .1)
@@ -126,8 +140,7 @@ class Sample(unittest.TestCase):
     def setUp(self):
         self.days = np.array(sessions("2020-06-15", "2020-07-24"))
         shape = (len(self.days), 1000)
-        self.x = {"pred": np.ones(shape), "universe": np.ones(shape, bool), "opened": np.ones(shape), "closed": np.ones(shape), "morning": np.ones(shape)}
-        self.x_late = np.ones(shape)
+        self.x = {"pred": np.ones(shape), "universe": np.ones(shape, bool), "prices": {k: np.ones(shape) for k in EVENING + SAME_DAY}}
 
     def go(self, days=None, **k):
         out = io.StringIO()
@@ -140,10 +153,13 @@ class Sample(unittest.TestCase):
                 self.assertEqual(r["verdict"], "INCOMPLETE")
                 return None, r["why"]
 
-    def hole(self, k, day, share=1.0):
-        x = (self.x_late if k == "late" else self.x[k]).astype(float).copy()
-        x[list(self.days).index(day), :int(1000 * share)] = np.nan
-        return {k: x}
+    def each(self, f):
+        return {n: {k: f(v) for k, v in x.items()} if n == "prices" else f(x) for n, x in self.x.items()}
+
+    def hole(self, k, day, share=1.0, first=0.0):
+        x = (self.x if k in self.x else self.x["prices"])[k].astype(float).copy()
+        x[list(self.days).index(day), int(1000 * first):int(1000 * (first + share))] = np.nan
+        return {k: x} if k in self.x else {"prices": self.x["prices"] | {k: x}}
 
     def test_whole(self):
         (on, plan), _ = self.go()
@@ -156,35 +172,56 @@ class Sample(unittest.TestCase):
 
     def test_a_session_absent_from_the_panel(self):
         k = list(self.days).index("2020-07-07")
-        cut = {n: np.delete(x, k, 0) for n, x in self.x.items()}
+        cut = self.each(lambda x: np.delete(x, k, 0))
         why = self.go(np.delete(self.days, k), **cut)[1]
         self.assertEqual(why, ["2020-07-07: not in the panel", "2020-07-08: the day before it, 2020-07-07, is not in the panel"])
 
-    def test_holes_in_the_prices(self):
-        self.assertEqual(self.go(**self.hole("opened", "2020-07-08"))[1], ["2020-07-08: missing data, opening auctions 0.000"])
-        self.assertEqual(self.go(**self.hole("closed", "2020-07-08"))[1], ["2020-07-08: missing data, closing auctions 0.000"])
-        self.assertEqual(self.go(**self.hole("morning", "2020-07-08"))[1], ["2020-07-08: missing data, prices by 09:12 0.000"])
+    def test_a_hole_in_any_table_that_is_read(self):
+        for k in SAME_DAY:
+            with self.subTest(k):
+                why = self.go(**self.hole(k, "2020-07-08"))[1]
+                self.assertIn(f"2020-07-08: missing data, {k} 0.000", why)
+                self.assertEqual(len(why), 2 if k == "opening auctions" else 1)                       # those bought before would be stuck too
+        for k in EVENING:
+            self.assertEqual(self.go(**self.hole(k, "2020-07-07"))[1], [f"2020-07-08: missing data, {k} 0.000"])
+
+    def test_half_is_not_enough(self):
+        self.assertIn("2020-07-08: missing data, opening auctions 0.520", self.go(**self.hole("opening auctions", "2020-07-08", .48))[1])
+        self.assertIsNone(self.go(**self.hole("closing auctions", "2020-07-08", .02))[1])
 
     def test_a_hole_may_be_named_only_in_the_years_of_development(self):
-        (on, plan), _ = self.go(known=("2020-07-08",), **self.hole("closed", "2020-07-08"))
+        (on, plan), _ = self.go(known=("2020-07-08",), **self.hole("closing auctions", "2020-07-08"))
         self.assertEqual(len(plan), 9)                                                                # it stays in
         self.assertIsNotNone(self.go(known=("2020-07-08",), **self.hole("pred", "2020-07-07"))[1])         # predictions are never excused
         with self.assertRaises(SystemExit) as e:
             sample("2020-06-29", "2020-07-10", "2020-07-24", self.days, **self.x, known=("2024-05-01",))
         self.assertNotIsInstance(e.exception, Incomplete)
 
-    def test_half_of_the_auctions_is_not_enough(self):
-        self.assertEqual(self.go(**self.hole("opened", "2020-07-08", .48))[1], ["2020-07-08: missing data, opening auctions 0.520"])
-        self.assertIsNone(self.go(**self.hole("opened", "2020-07-08", .05))[1])
-        self.assertEqual(self.go(late=self.hole("late", "2020-07-07")["late"], pred=None)[1], ["2020-07-08: missing data, prices at 15:33 0.000"])
+    def test_the_groups_that_may_still_be_held(self):
+        """Another thousand names are followed from the last evening on; what matters is the thousand that was bought, also ten sessions ago."""
+        shape = (len(self.days), 2000)
+        at = list(self.days).index
+        u = np.zeros(shape, bool)
+        u[:at("2020-07-10"), :1000] = True
+        u[at("2020-07-10"):, 1000:] = True
+        x = self.x | {"universe": u, "pred": np.ones(shape), "prices": {k: np.ones(shape) for k in EVENING + SAME_DAY}}
+        self.assertIsNone(self.go(**x)[1])
+        x["prices"]["opening auctions"][at("2020-07-13"):, :1000] = np.nan                               # the reviewer's case: whole for the new names only
+        why = self.go(**x)[1]
+        self.assertEqual(why[0], f"2020-07-13: a day to settle in, missing data, {OLD} 0.000")
+        self.assertEqual(len(why), 10)
+        u[:], u[:at("2020-06-30"), :1000], u[at("2020-06-30"):, 1000:] = False, True, True                    # the change in the midst of the judged days
+        x["prices"]["opening auctions"][:] = 1
+        x["prices"]["opening auctions"][at("2020-07-09"), :1000] = np.nan                                 # bought on the 30th, six sessions later
+        self.assertEqual(self.go(**x)[1], [f"2020-07-09: missing data, {OLD} 0.000"])
 
     def test_the_days_to_settle_in_must_be_there(self):
-        self.assertEqual(self.go(**self.hole("opened", "2020-07-20"))[1], ["2020-07-20: a day to settle in, missing data, opening auctions"])
-        self.assertEqual(self.go(self.days[:-1], **{n: x[:-1] for n, x in self.x.items()})[1], ["2020-07-24: a day to settle in, not in the panel"])
+        self.assertEqual(self.go(**self.hole("opening auctions", "2020-07-20"))[1], [f"2020-07-20: a day to settle in, missing data, {OLD} 0.000"])
+        self.assertEqual(self.go(self.days[:-1], **self.each(lambda x: x[:-1]))[1], ["2020-07-24: a day to settle in, not in the panel"])
 
     def test_a_day_that_is_no_session(self):
         days = np.insert(self.days, list(self.days).index("2020-07-06"), "2020-07-03")
-        self.assertIn("2020-07-03: in the panel, not in the calendar", self.go(days, **{n: np.insert(x, 5, x[0], 0) for n, x in self.x.items()})[1])
+        self.assertIn("2020-07-03: in the panel, not in the calendar", self.go(days, **self.each(lambda x: np.insert(x, 5, x[0], 0)))[1])
 
     def test_a_session_without_a_trade_stays_in_the_average(self):
         led = ledger(put(3, 100), put(3, 110))

@@ -1,1 +1,1 @@
-{"run": [], "after_pre": "pre-p3", "gate": "discovery.gate --measure 1"}
+{"run": [], "after_pre": "pre-p3", "gate": "discovery.gate --measure 1", "try": 3}

@@ -1,4 +1,4 @@
-"""The day book kept like a ledger, order by order, with exits that could really have been made. (v6 of the accounts)
+"""The day book kept like a ledger, order by order, with exits that could really have been made. (v9 of the accounts)
 
     python -m discovery.honest --panel P --auctions A --pre F --preds DIR --manifest discovery/manifest.json --first 2019-01-02 --last 2023-12-29 --out out
 
@@ -14,6 +14,8 @@ All numbers are printed together at the very end: a run that breaks has shown no
   and counted. Prices after the last day serve for nothing else. Every cent of every position must be in the series, or the run stops.
 - What is stuck takes up the account: its last value and the new orders together stay within it, because its sale in an opening auction does
   not pay for the purchases of the same auction. New orders are cut in proportion, before the opening, by what is known then.
+- Nothing missing is passed over. No volume of an auction that was printed: the push is that of an auction of 10,000 dollars. No opening price
+  of the tape to compare with: the auction's price made 2 % worse for us. Both are counted, and the gate wants them whole beforehand.
 - Shares are counted from the raw price of 09:12, or the raw close of the evening. No trade if
   the price of 09:12 is over 30 % away from the raw close (a split, or a storm): seen that morning, nothing is taken from later adjustments.
 - Fall of the account from its highest value, the starting balance included, in parts of the starting balance.
@@ -70,21 +72,32 @@ def predictions(folder, manifest, days):
 
 
 # from run 51973294347 (``gate --measure``, 1246 sessions of 2019-2023): twice the worst gap; for 09:12 half of the worst share
-LIMITS = {"universe": 1.0, "opening auctions": 0.928, "closing auctions": 0.81, "prices by 09:12": 0.126, "prices at 15:33": 0.956}
+LIMITS = {"universe": 1.0, "evening bar": 0.95, "volatility": 0.95, "prices at 15:33": 0.956, "opening auctions": 0.928, "closing auctions": 0.81, "opening volume": 0.928, "closing volume": 0.81, "tape's opening": 0.95, "tape's close": 0.95, "prices by 09:12": 0.126, "opening auctions for what may still be held": 0.9}
+EVENING, SAME_DAY = ("evening bar", "volatility", "prices at 15:33"), ("opening auctions", "closing auctions", "opening volume", "closing volume", "tape's opening", "tape's close", "prices by 09:12")
+OLD, WAIT = "opening auctions for what may still be held", 10
 
 
-def coverage(t, i, universe, opened, closed, morning, late=None):
-    """What there is for one session: decided at row t, traded at row i. Shares of the universe; no price is looked at, only whether it is there."""
+def there(v, u):
+    return float(np.isfinite(v)[u].mean()) if u.any() else 0.0
+
+
+def held_before(i, at_decision, universe, opened):
+    """The worst share of opening auctions at row i among the groups bought in the ten sessions before it: any of them may still be stuck."""
+    return min((there(opened[i], universe[t]) for t in at_decision if i - WAIT <= t + 1 < i), default=1.0)
+
+
+def coverage(t, i, universe, prices):
+    """What there is for one session, decided at row t, traded at row i: every table the ledger and the model read, by share of that evening's
+    universe. No price is looked at, only whether it is there."""
     u = universe[t]
-    part = lambda x: float(np.isfinite(x)[u].mean()) if u.any() else 0.0                                 # noqa: E731
-    r = {"universe": float(u.sum()) / 1000, "opening auctions": part(opened[i]), "closing auctions": part(closed[i]), "prices by 09:12": part(morning[i])}
-    return r if late is None else r | {"prices at 15:33": part(late[t])}
+    return {"universe": float(u.sum()) / 1000} | {k: there(prices[k][t], u) for k in EVENING if k in prices} | {k: there(prices[k][i], u) for k in SAME_DAY}
 
 
-def sample(first, end, settle, days, pred, universe, opened, closed, morning, known=(), late=None):
+def sample(first, end, settle, days, pred, universe, prices, known=()):
     """The decisions of every session of the calendar from ``first`` to ``end``, or Incomplete. ``days``: the panel's, to the last that settles.
     A session is whole if its day and the one before it are in the panel and every share of ``coverage`` reaches its limit (``LIMITS``, from the
-    years of development); 95 % of the universe needs a prediction (``pred`` None: not asked yet). A few missing auctions are the ledger's matter.
+    years of development); 95 % of the universe needs a prediction (``pred`` None: not asked yet). On every day, those to settle in too, the
+    names of each decision of the ten sessions before must still have their opening auctions. A few missing are the ledger's matter.
     ``known``: holes of the source in the years of development, named beforehand; the session stays in and the ledger treats what is stuck."""
     if any(d >= S.HOLDOUT for d in known):
         raise SystemExit("no hole of the judged years may be excused")
@@ -92,7 +105,7 @@ def sample(first, end, settle, days, pred, universe, opened, closed, morning, kn
     before = sessions((date.fromisoformat(plan[0]) - timedelta(10)).isoformat(), plan[0])[-2]
     after = [d for d in sessions(end, settle) if d > end]
     at, bad, on = {str(d): i for i, d in enumerate(days)}, [], []
-    if len(after) < 10:
+    if len(after) < WAIT:
         bad.append(f"only {len(after)} sessions to settle in")
     extra = [d for d in at if plan[0] <= d <= settle and d not in set(plan) | set(after)]
     bad += [f"{d}: in the panel, not in the calendar" for d in extra]
@@ -104,17 +117,16 @@ def sample(first, end, settle, days, pred, universe, opened, closed, morning, kn
         if i != t + 1:
             bad.append(f"{d}: does not follow {prev} in the panel")
             continue
-        have = coverage(t, i, universe, opened, closed, morning, late)
-        bad += [f"{d}: missing data, {k} {v:.3f}" for k, v in have.items() if v < LIMITS[k] and not (k == "prices at 15:33" and prev in SHORT) and not (d in known and k == "closing auctions")]
-        if pred is not None and not (universe[t].any() and np.isfinite(pred[t])[universe[t]].mean() >= .95):
+        have = coverage(t, i, universe, prices) | {OLD: held_before(i, on, universe, prices["opening auctions"])}
+        bad += [f"{d}: missing data, {k} {v:.3f}" for k, v in have.items() if v < LIMITS[k] and not (k == "prices at 15:33" and prev in SHORT) and not (d in known and k in ("closing auctions", "closing volume"))]
+        if pred is not None and there(pred[t], universe[t]) < .95:
             bad.append(f"{d}: missing data, predictions")
         on.append(t)
-    last = universe[at[plan[-1]]] if plan[-1] in at else None
     for d in after:
         if d not in at:
             bad.append(f"{d}: a day to settle in, not in the panel")
-        elif last is not None and not (last.any() and np.isfinite(opened[at[d]])[last].mean() >= LIMITS["opening auctions"]):
-            bad.append(f"{d}: a day to settle in, missing data, opening auctions")
+        elif (v := held_before(at[d], on, universe, prices["opening auctions"])) < LIMITS[OLD]:
+            bad.append(f"{d}: a day to settle in, missing data, {OLD} {v:.3f}")
     if bad:
         raise Incomplete(bad)
     return np.array(on), np.array(plan)
@@ -157,37 +169,40 @@ def told(x, days, boot=False):
 
 
 def raw_prices(p, x, pre, late=None):
-    """The prices as the ledger pays them, before any split: the auctions through the day's factor, the morning as it was seen. The gate
-    asks this and nothing else, so what it finds whole is what the ledger will find. A price that is not above zero is no price."""
+    """Every table the ledger reads, as it reads it: raw prices, before any split. The gate asks this and nothing else, so what it finds whole
+    is what the ledger will find. A price or a volume that is not above zero is none. With ``late``: the model's own tables too."""
     n, f = len(p.days), p.c / p.raw
-    m, k = np.full_like(p.raw, np.nan), min(n, len(pre["days"]))
-    m[:k] = pre["p912"][:k]
-    out = {"opened": x["ao"][:n] / f, "closed": x["ac"][:n] / f, "morning": m}
-    if late is not None:
-        out["late"] = late["price"][:n] * f
+    k, full = min(n, len(pre["days"])), {}
+    for q in ("p912", "v912", "w912", "first"):
+        full[q] = np.full(p.raw.shape, np.nan, np.float32)
+        if q in pre:
+            full[q][:k] = pre[q][:k]
+    out = {"opening auctions": x["ao"][:n] / f, "closing auctions": x["ac"][:n] / f, "opening volume": x["vo"][:n], "closing volume": x["vc"][:n], "tape's opening": p.o / f, "tape's close": p.raw, "volatility": G.rstd(p.ret, 63), "prices by 09:12": full["p912"]}
     with np.errstate(all="ignore"):
-        return {a: np.where(np.isfinite(v) & (v > 0), v, np.nan) for a, v in out.items()}
+        good = lambda v: np.isfinite(v) & (v > 0)                                                              # noqa: E731
+        if late is not None:
+            out["prices at 15:33"] = np.where(good(late["dollars"][:n]), late["price"][:n] * f, np.nan)
+            out["prices by 09:12"] = np.where(good(full["v912"]) & good(full["w912"]) & good(full["first"]), full["p912"], np.nan)
+            out["evening bar"] = np.where(np.all([good(v) for v in (p.o, p.h, p.l, p.c, p.v, p.n, p.w, p.raw)], 0), 1.0, np.nan)
+        return {a: np.where(good(v), v, np.nan) for a, v in out.items()}
 
 
 class Ledger:
     def __init__(self, p, z, x, pre):
         """Raw prices only. ``z``: the panel's file, ``x``: the auctions', ``pre``: the morning's."""
         n = len(p.days)
-        f = p.c / p.raw
-        self.p, self.f, self.n = p, f, n
-        r = raw_prices(p, x, pre)
-        self.ao, self.ac, self.vo, self.vc = r["opened"], r["closed"], x["vo"][:n], x["vc"][:n]
-        self.open, self.close = p.o / f, p.raw
-        self.morning = m = r["morning"]
+        self.p, self.f, self.n, self.prices = p, p.c / p.raw, n, raw_prices(p, x, pre)
+        self.ao, self.ac, self.vo, self.vc, self.open, self.close, self.morning, sigma = (self.prices[k] for k in ("opening auctions", "closing auctions", "opening volume", "closing volume", "tape's opening", "tape's close", "prices by 09:12", "volatility"))
+        m = self.morning
         with np.errstate(all="ignore"):
             self.ex = np.abs(m / G.lag(p.raw, 1) - 1) > .3                             # what the raw prices themselves say at 09:12
-        self.sigma = np.nan_to_num(np.clip(G.rstd(p.ret, 63), .005, .3), nan=.05)
+        self.sigma = np.nan_to_num(np.clip(sigma, .005, .3), nan=.05)
 
     def run(self, wish, on, equity=EQUITY, push=.1, base=1e-4, drop=None, part=None):
         """``wish``: rows of decisions. Returns the day's result, its cost, both in parts of the equity and by day of trade, and the notes."""
         gain, cost, late = np.zeros(self.n), np.zeros(self.n), []
         names = np.zeros((2, wish.shape[1]))
-        big, gross, trades, notes, short_gain = 0.0, [], 0, {"stuck": 0, "lost": 0, "far_open": 0, "far_close": 0, "no_trade_gap_over_30pct": 0, "no_opening_auction": 0, "stuck_gain": 0.0, "far_gain": 0.0, "stuck_dollars_max": 0.0, "settled_after_the_end": 0, "settled_after_the_end_gain": 0.0, "days_cut_for_room": 0}, np.zeros(wish.shape[1])
+        big, gross, trades, notes, short_gain = 0.0, [], 0, {"stuck": 0, "lost": 0, "far_open": 0, "far_close": 0, "no_trade_gap_over_30pct": 0, "no_opening_auction": 0, "no_volume": 0, "no_tape_opening": 0, "stuck_gain": 0.0, "far_gain": 0.0, "stuck_dollars_max": 0.0, "settled_after_the_end": 0, "settled_after_the_end_gain": 0.0, "days_cut_for_room": 0}, np.zeros(wish.shape[1])
         end, held, items = int(max(on)) + 1, [], 0.0                                           # held: (first day it is free again, dollars at the last price)
         for t in on:
             d, stuck = t + 1, 0.0
@@ -219,6 +234,10 @@ class Ledger:
             far = ~(np.abs(a / tape - 1) < .2) & np.isfinite(tape)
             entry = np.where(far, np.where(side > 0, np.fmax(a, tape), np.fmin(a, tape)), a)
             notes["far_open"] += int(far.sum())
+            blind = ~np.isfinite(tape)
+            entry = np.where(blind, entry * (1 + .02 * side), entry)
+            notes["no_tape_opening"] += int(blind.sum())
+            notes["no_volume"] += int((~np.isfinite(self.vo[d, j])).sum() + (~np.isfinite(self.vc[d, j]) & np.isfinite(self.ac[d, j])).sum())
             c, last = self.ac[d, j].astype(float), self.close[d, j].astype(float)
             none = ~np.isfinite(c)
             farc = ~none & ~(np.abs(c / last - 1) < .2) & np.isfinite(last)
@@ -288,7 +307,7 @@ def main(argv=None):
         raise Incomplete("the files have different days or names")
     pred = predictions(a.preds, a.manifest, p.days)
     L = Ledger(whole, None, x, pre)
-    on, days = sample(a.first, a.last, a.settle, whole.days, pred, whole.universe, L.ao, L.ac, L.morning, tuple(a.known.split(",")) if a.known else ())
+    on, days = sample(a.first, a.last, a.settle, whole.days, pred, whole.universe, L.prices, tuple(a.known.split(",")) if a.known else ())
     au, q = Auctions(a.auctions, p), Neutral(p)
     book = J.chosen(pred, q, p, au, "day", GAMMA, TIMES, RULE, CAP)
     quiet = [str(d) for t, d in zip(on, days) if not book[t].any()]

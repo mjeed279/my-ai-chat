@@ -6,6 +6,7 @@ on:
     paths: ['discovery/judge-now.json']
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: discovery-judge
 jobs:
@@ -29,6 +30,7 @@ jobs:
           j = json.load(open(f"discovery/{n}.json"))
           for k, v in (("GATE", "gate"), ("LEARN", "learn"), ("AFTER", "after"), ("PARTS", "parts"), ("PRE", "pre"), ("LATE", "late")):
               print(f"{k}={j[v]}")
+          print(f"PLAN={n}")
           open("data.sha256", "w").writelines(f"{h}  data/{k}.npz\n" for k, h in j["data"].items())
           X
       - uses: actions/cache/restore@v4
@@ -59,6 +61,10 @@ jobs:
       - run: |
           sha256sum --check --strict data.sha256
           lscpu | grep -E 'Model name|^CPU\(s\)'
+      - name: Only once
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python -m discovery.once "$PLAN"
       - name: Gate
         run: python -m $GATE --panel data/panel.npz
       - name: Learn, in silence

@@ -10,7 +10,7 @@ import unittest
 
 import numpy as np
 
-from discovery import gate, learn3
+from discovery import gate, learn3, once
 from discovery.calendar_nyse import sessions
 from discovery.honest import Incomplete, Ledger, raw_prices
 from discovery.signals import Panel
@@ -109,6 +109,47 @@ class Judging(unittest.TestCase):
                     self.assertEqual((code, self.learned), (3, False))
                     self.assertIn(f"{day}: ", out)
 
+    def test_no_table_can_be_emptied_unseen(self):
+        """Every table of every file that the model or the ledger reads, emptied (or zero) for one judged day: the gate must not open."""
+        days = invent(self.d)
+        read = {"panel": ("o", "h", "l", "c", "v", "n", "w", "raw"), "auctions": ("ao", "ac", "vo", "vc"), "pre": ("p912", "v912", "w912", "first"), "late": ("price", "dollars")}
+        for file, keys in read.items():
+            path = os.path.join(self.d, file + ".npz")
+            whole = dict(np.load(path))
+            self.assertEqual({k for k in whole if whole[k].ndim == 2} - set(keys), {"p927", "v927"} if file == "pre" else set())
+            for key in keys:
+                for bad in (np.nan, 0.0):
+                    with self.subTest(file=file, key=key, bad=bad):
+                        x = whole[key].copy()
+                        x[list(days).index("2020-12-10")] = bad
+                        np.savez(path, **(whole | {key: x}))
+                        self.learned = False
+                        code, out = self.path()
+                        self.assertEqual((code, self.learned), (3, False))
+                        self.assertIsNone(SAYS.search(out), out)
+            np.savez(path, **whole)
+
+    def test_the_judged_years_are_looked_at_once(self):
+        step = lambda c, s="completed": {"jobs": [{"steps": [{"name": "Gate", "conclusion": "success", "status": "completed"}, {"name": "Verdict", "conclusion": c, "status": s}]}]}     # noqa: E731
+
+        def hub(*runs):
+            def ask(path, raw=False):
+                if path.startswith("actions/workflows/"):
+                    return {"total_count": len(runs) + 1, "workflow_runs": [{"id": 99, "head_sha": "now", "run_attempt": 1}] + [{"id": i, "head_sha": str(i), "run_attempt": len(r[1])} for i, r in enumerate(runs)]}
+                if path.startswith("contents/"):
+                    return {"plan": runs[int(path.split("=")[1])][0]}
+                i, k = int(path.split("/")[2]), int(path.split("/")[4])
+                return runs[i][1][k - 1]
+            return ask
+        self.assertIsNone(once.used("99", "1", hub()))
+        self.assertIsNone(once.used("99", "1", hub(("rehearse", [step("success")]), ("judge", [step("skipped")]))))      # stopped at the gate
+        for c, s in (("success", "completed"), ("failure", "completed"), (None, "in_progress"), ("cancelled", "completed")):
+            self.assertIn("run 1,", once.used("99", "1", hub(("rehearse", [step("success")]), ("judge", [step(c, s)]))))
+        self.assertIn("attempt 1", once.used("99", "1", hub(("judge", [step("success"), step("skipped")]))))
+        self.assertIn("attempt 2", once.used("99", "2", hub()))
+        with self.assertRaises(RuntimeError):
+            once.used("99", "1", lambda path, raw=False: {"total_count": 5, "workflow_runs": []})
+
     def test_the_gate_and_the_ledger_see_the_same(self):
         days = invent(self.d)
         f = {k: dict(np.load(os.path.join(self.d, k + ".npz"))) for k in ("panel", "auctions", "pre", "late")}
@@ -120,9 +161,12 @@ class Judging(unittest.TestCase):
         p = Panel(os.path.join(self.d, "panel.npz"))
         with np.errstate(all="ignore"):
             led, seen = Ledger(p, None, f["auctions"], f["pre"]), raw_prices(p, f["auctions"], f["pre"], f["late"])
-        for a, b in ((led.ao, seen["opened"]), (led.ac, seen["closed"]), (led.morning, seen["morning"])):
-            self.assertTrue(np.array_equal(a, b, equal_nan=True))
-            self.assertFalse((a <= 0).any())
+        self.assertEqual(set(seen) - set(led.prices), {"prices at 15:33", "evening bar"})                   # what only the model reads
+        for k in led.prices:
+            if k != "prices by 09:12":                                                                  # the gate also asks for the morning's volume
+                self.assertTrue(np.array_equal(led.prices[k], seen[k], equal_nan=True), k)
+            self.assertFalse((led.prices[k] <= 0).any())
+            self.assertFalse((np.isfinite(seen[k]) & ~np.isfinite(led.prices[k])).any())
 
     def test_nothing_leaves_the_machine_before_the_verdict(self):
         """The judging workflow: one machine; gate, learning, ledger in this order, and only the ledger's own files are kept, and only at the end."""
@@ -133,11 +177,11 @@ class Judging(unittest.TestCase):
         self.assertNotIn("always()", steps)
         fast = open(os.path.join(os.path.dirname(__file__), "..", ".github", "workflows", "discovery-fast.yml")).read()
         self.assertIn('assert "holdout" not in json.dumps(j)', fast)
-        at = [steps.index(x) for x in ("sha256sum --check --strict", "run: python -m $GATE", "python -m $LEARN", "run: python -m $AFTER", "upload-artifact")]
+        at = [steps.index(x) for x in ("sha256sum --check --strict", 'python -m discovery.once "$PLAN"', "run: python -m $GATE", "python -m $LEARN", "run: python -m $AFTER", "upload-artifact")]
         self.assertEqual(at, sorted(at))
-        self.assertIn("path: verdict", steps[at[4]:])
-        self.assertIn("--out verdict", steps[at[3]:at[4]])
-        self.assertIn("--out predictions", steps[at[2]:at[3]])
+        self.assertIn("path: verdict", steps[at[5]:])
+        self.assertIn("--out verdict", steps[at[4]:at[5]])
+        self.assertIn("--out predictions", steps[at[3]:at[4]])
 
     def test_the_plan_that_will_be_run(self):
         """The judging file itself: a gate over the same days, the phrase in every step, the learner's last day is the last one judged."""

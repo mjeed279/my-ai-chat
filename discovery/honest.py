@@ -1,8 +1,10 @@
-"""The day book kept like a ledger, order by order, with exits that could really have been made. (v5 of the accounts)
+"""The day book kept like a ledger, order by order, with exits that could really have been made. (v6 of the accounts)
 
     python -m discovery.honest --panel P --auctions A --pre F --preds DIR --manifest discovery/manifest.json --first 2019-01-02 --last 2023-12-29 --out out
 
-Dates are the days of the trades, not of the decisions.
+Dates are the days of the trades, not of the decisions. The sessions are those of the exchange's calendar, none left out: each is in the
+average, traded or not. A session whose data or predictions are missing, in the judged days or in the ten that settle them, stops the run
+before any number: INCOMPLETE is neither PASS nor FAIL. Predictions end with the last judged day; the later prices are read by the ledger only.
 - An order for the opening auction is filled if the auction was printed. If that print is 20 % or more away from the tape, the trade is kept
   and the WORSE of the two prices for us is taken. The closing auction likewise.
 - No closing auction: the position is stuck. It is valued at the last price but sold only in the next opening auction there is, at three
@@ -19,40 +21,85 @@ import argparse
 import hashlib
 import json
 import os
+from datetime import date, timedelta
 
 import numpy as np
 
 from discovery import joint as J
 from discovery import score as S
 from discovery import signals as G
+from discovery.calendar_nyse import sessions
 from discovery.learn3 import Auctions
 from discovery.risk import Neutral
 
 GAMMA, TIMES, RULE, CAP, EQUITY, LAGS, BLOCK, DRAWS, SEED = 100.0, 2.0, "no_ssr", 0.02, 1e5, 10, 10, 10000, 20261226
 
 
+class Incomplete(SystemExit):
+    """The data or the models failed, not the strategy."""
+
+    def __init__(self, why):
+        print(json.dumps({"verdict": "INCOMPLETE", "why": why}), flush=True)
+        super().__init__(3)
+
+
 def predictions(folder, manifest, days):
-    """The mean of exactly the files of the manifest: every one there, its fingerprint and its days checked, nothing else read."""
+    """The mean of exactly the files of the manifest: every one there, its fingerprint and its days checked, nothing else read.
+    ``days`` are those up to the last judged one; a file that goes on after it is refused."""
     want, found = json.load(open(manifest))["files"], {}
     for root, _, names in os.walk(folder):
         for n in names:
             if n in want:
                 if n in found:
-                    raise SystemExit(f"{n} is there twice")
+                    raise Incomplete(f"{n} is there twice")
                 found[n] = os.path.join(root, n)
     if set(found) != set(want):
-        raise SystemExit(f"missing predictions: {sorted(set(want) - set(found))}")
+        raise Incomplete(f"missing predictions: {sorted(set(want) - set(found))}")
     out = []
     for n, path in sorted(found.items()):
-        h = hashlib.sha256(np.load(path)["pred"].tobytes()).hexdigest()
-        if want[n] and h != want[n]:
-            raise SystemExit(f"{n} is not the file that was frozen: {h}")
         z = np.load(path)
-        if len(z["days"]) < len(days) or not (z["days"][:len(days)] == days).all():
-            raise SystemExit(f"{n}: other days")
+        h = hashlib.sha256(z["pred"].tobytes()).hexdigest()
+        if want[n] and h != want[n]:
+            raise Incomplete(f"{n} is not the file that was frozen: {h}")
+        if len(z["days"]) != len(days) or not (z["days"] == days).all():
+            raise Incomplete(f"{n}: other days, {z['days'][0]} to {z['days'][-1]}")
         print(n, h, z["days"][0], z["days"][-1])
-        out.append(z["pred"][:len(days)].astype(np.float32))
+        out.append(z["pred"].astype(np.float32))
     return np.mean(out, 0)
+
+
+def sample(first, end, settle, days, pred, universe, opened, closed, morning):
+    """The decisions of every session of the calendar from ``first`` to ``end``, or Incomplete. ``days``: the panel's, to the last that settles.
+    A session is whole if its day and the one before it are in the panel, 95 % of the universe has a prediction, half of it an opening and
+    half a closing auction, a tenth a price before 09:12. Fewer auctions than that is a hole in the data; a few missing are the ledger's matter."""
+    plan = sessions(first, end)
+    before = sessions((date.fromisoformat(plan[0]) - timedelta(10)).isoformat(), plan[0])[-2]
+    after = [d for d in sessions(end, settle) if d > end]
+    at, bad, on = {str(d): i for i, d in enumerate(days)}, [], []
+    if len(after) < 10:
+        bad.append(f"only {len(after)} sessions to settle in")
+    extra = [d for d in at if plan[0] <= d <= settle and d not in set(plan) | set(after)]
+    bad += [f"{d}: in the panel, not in the calendar" for d in extra]
+    for prev, d in zip([before] + plan, plan):
+        if d not in at or prev not in at:
+            bad.append(f"{d}: not in the panel" if d not in at else f"{d}: the day before it, {prev}, is not in the panel")
+            continue
+        t, i = at[prev], at[d]
+        if i != t + 1:
+            bad.append(f"{d}: does not follow {prev} in the panel")
+            continue
+        u = universe[t]
+        have = {"universe": u.sum() / 1000 / .5, "predictions": np.isfinite(pred[t])[u].mean() / .95 if u.any() else 0, "opening auctions": np.isfinite(opened[i])[u].mean() / .5 if u.any() else 0, "closing auctions": np.isfinite(closed[i])[u].mean() / .5 if u.any() else 0, "prices by 09:12": np.isfinite(morning[i])[u].mean() / .1 if u.any() else 0}
+        bad += [f"{d}: missing data, {k}" for k, v in have.items() if v < 1]
+        on.append(t)
+    for d in after:
+        if d not in at:
+            bad.append(f"{d}: a day to settle in, not in the panel")
+        elif np.isfinite(opened[at[d]])[universe[at[plan[-1]]]].mean() < .5 if plan[-1] in at else True:
+            bad.append(f"{d}: a day to settle in, missing data, opening auctions")
+    if bad:
+        raise Incomplete(bad)
+    return np.array(on), np.array(plan)
 
 
 def verdict(rows):
@@ -199,24 +246,24 @@ class Ledger:
 
 def main(argv=None):
     ap = argparse.ArgumentParser()
-    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("pre", "data/pre.npz"), ("preds", ""), ("manifest", "discovery/manifest.json"), ("last", "2023-12-29"), ("first", "2019-01-02"), ("out", "out"), ("holdout", ""), ("settle", "")):
+    for k, d in (("panel", ""), ("auctions", "data/auctions.npz"), ("pre", "data/pre.npz"), ("preds", ""), ("manifest", "discovery/manifest.json"), ("last", "2023-12-29"), ("first", "2019-01-03"), ("out", "out"), ("holdout", ""), ("settle", "")):
         ap.add_argument("--" + k, default=d)
     a = ap.parse_args(argv)
-    end = a.last
-    a.last = a.settle or a.last                                                            # prices up to here, only to sell what is stuck
-    if a.last >= S.HOLDOUT and a.holdout != "opened-once-after-the-review":
+    a.settle = a.settle or a.last
+    if max(a.last, a.settle) >= S.HOLDOUT and a.holdout != "opened-once-after-the-review":
         raise SystemExit("these years are kept back")
-    p = G.Panel(a.panel, last=a.last)
+    p, whole = G.Panel(a.panel, last=a.last), G.Panel(a.panel, last=a.settle)            # whole: only for the ledger, which sells what is stuck
     x, pre = dict(np.load(a.auctions)), dict(np.load(a.pre))
-    assert (x["days"][:len(p.days)] == p.days).all() and (x["names"] == p.names).all() and (pre["names"] == p.names).all()
-    m = min(len(p.days), len(pre["days"]))
-    assert (pre["days"][:m] == p.days[:m]).all()
-    pred, au, q = predictions(a.preds, a.manifest, p.days), Auctions(a.auctions, p), Neutral(p)
+    m = min(len(whole.days), len(pre["days"]))
+    if not ((x["days"][:len(whole.days)] == whole.days).all() and (x["names"] == p.names).all() and (pre["names"] == p.names).all() and (pre["days"][:m] == whole.days[:m]).all()):
+        raise Incomplete("the files have different days or names")
+    pred = predictions(a.preds, a.manifest, p.days)
+    L = Ledger(whole, None, x, pre)
+    on, days = sample(a.first, a.last, a.settle, whole.days, pred, whole.universe, L.ao, L.ac, L.morning)
+    au, q = Auctions(a.auctions, p), Neutral(p)
     book = J.chosen(pred, q, p, au, "day", GAMMA, TIMES, RULE, CAP)
-    L = Ledger(p, None, x, pre)
-    on = np.array([t for t in range(len(p.days) - 1) if a.first <= str(p.days[t + 1]) <= end and np.isfinite(pred[t]).any()])
-    days = p.days[on + 1]
-    print(f"trades from {days[0]} to {days[-1]}, {len(days)} days; decisions from {p.days[on[0]]} to {p.days[on[-1]]}")
+    quiet = [str(d) for t, d in zip(on, days) if not book[t].any()]
+    print(f"trades from {days[0]} to {days[-1]}, {len(days)} sessions of the calendar, all whole; no trade by the rule on {len(quiet)}: {quiet[:20]}")
     ys = np.array([str(d)[:4] for d in days])
     for y in sorted(set(ys)):                                                             # what is missing, by year
         r = on[ys == y]

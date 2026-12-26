@@ -1,1 +1,1 @@
-{"run": [], "after": "discovery.joint --last 2021-12-31 --gammas 30,50,100,200,400 --times 2 --caps 0.01,0.02 --only day", "preds": 51904013467}
+{"run": [{"name": "learn3w", "parts": 6, "cmd": "discovery.learn3 --pre data/pre.npz --refit 3 --weight 1 --jobs day:6:1,day:6:2,day:4:1,day:6:3,day:7:1,day:5:1 --last 2021-12-31", "auctions": "auctions-a1", "pre": "pre-p1"}], "after": "discovery.joint --last 2021-12-31 --gammas 50,100,200 --times 2 --caps 0.01,0.02 --only day"}

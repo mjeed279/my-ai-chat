@@ -1,1 +1,1 @@
-{"run": [{"name": "learn5", "parts": 5, "cmd": "discovery.learn3 --pre data/pre.npz --late data/late.npz --alone 1 --pit 2 --refit 6 --jobs day:6:1,day:6:2,day:6:3,day:4:1,day:5:1 --last 2023-12-31", "auctions": "auctions-a1", "pre": "pre-p2", "late": "late-l2"}], "after": "discovery.honest --first 2019-01-02 --last 2023-12-14 --settle 2023-12-29"}
+{"run": [{"name": "firsthalf", "parts": 1, "cmd": "discovery.firsthalf --first 2017-01-03 --last 2021-12-31", "half": "h2"}]}

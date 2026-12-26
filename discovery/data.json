@@ -1,1 +1,1 @@
-{"run": [{"cmd": "discovery.premarket --last 2026-12-24", "save": "pre-p3"}, {"cmd": "discovery.late --last 2026-12-24 --rate 175", "save": "late-l3"}], "try": 13}
+{"run": [{"cmd": "discovery.halfhours --first 2022-01 --last 2023-12-31 --top 0 --rate 20", "save": "half-e1"}], "try": 14}

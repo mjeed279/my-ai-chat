@@ -24,18 +24,22 @@ def main(argv=None):
     ap.add_argument("--panel", required=True)
     ap.add_argument("--out", required=True)
     ap.add_argument("--last", default="2021-12-31")
+    ap.add_argument("--first", default="")
+    ap.add_argument("--top", type=int, default=TOP)
+    ap.add_argument("--rate", type=int, default=175)
     a = ap.parse_args(argv)
     from discovery.signals import Panel
     p = Panel(a.panel)
     months = sorted({d[:7] for d in p.days if d <= a.last})[4:]
+    months = [m for m in months if m >= a.first]
     want = {}
     for m in months:
         t = int(np.searchsorted(p.days, m)) - 1
-        want[m] = np.flatnonzero((p.place[t] < TOP) & p.universe[t]).tolist() + np.flatnonzero(p.etf & np.isfinite(p.c[t])).tolist()
+        want[m] = np.flatnonzero((p.place[t] < a.top) & p.universe[t]).tolist() + np.flatnonzero(p.etf & np.isfinite(p.c[t])).tolist()
     cols = sorted({j for v in want.values() for j in v})
     col, at, T = {j: k for k, j in enumerate(cols)}, {d: i for i, d in enumerate(p.days)}, len(p.days)
     F = {k: np.full((T, 13, len(cols)), np.nan, np.float32) for k in "ocv"}
-    client = Client(os.environ["ALPACA_PAPER_KEY_ID"], os.environ["ALPACA_PAPER_SECRET"], per_min=175)
+    client = Client(os.environ["ALPACA_PAPER_KEY_ID"], os.environ["ALPACA_PAPER_SECRET"], per_min=a.rate)
 
     def month(m):
         days = [d for d in p.days if d[:7] == m]

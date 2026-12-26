@@ -3,7 +3,7 @@ What both books want is not sold and bought again, and only the difference pays.
 
     python -m discovery.joint --panel P --auctions A --preds DIR --last 2021-12-31 --out out
 
-Costs a side: 1 bp + a tenth of the volatility times the root of our share of the auction (100,000 dollars), SEC fee, 3 % a year for
+Costs a side: 1 bp + a tenth of the volatility times the root of our share of the auction (100,000 dollars), SEC and FINRA fees, 3 % a year for
 nights short. Told once and with the costs doubled."""
 import argparse
 import glob
@@ -55,6 +55,24 @@ def chosen(pred, q, p, au, what, gamma, times=1.0, rule="no_ssr", cap=0.02, equi
     return out
 
 
+def real_orders(p, au, wd, wn, equity=1e5):
+    """Whole shares, and no order that crosses from long to short: the broker takes a sale of what is held or a new short, not both at once.
+    A name that should turn is only closed in that auction. Rows as in ``account``; the size comes from the prices of the evening."""
+    wd, wn, price = np.where(au.fills["day"], wd, 0), np.where(au.fills["night"], wn, 0), np.maximum(p.raw, 1)
+    one, held, turned = price / equity, np.zeros(wd.shape[1], np.float32), 0
+    d, n = np.zeros_like(wd), np.zeros_like(wn)
+    for t in range(len(wd)):
+        x = np.nan_to_num(np.round(wd[t] / one[t]) * one[t])
+        cross = x * held < 0
+        turned += int(cross.sum())
+        d[t] = np.where(cross, 0, x)
+        x = np.nan_to_num(np.round(wn[t] / one[t]) * one[t])
+        cross = x * d[t] < 0
+        turned += int(cross.sum())
+        n[t] = held = np.where(cross, 0, x)
+    return d, n, turned
+
+
 def account(p, au, wd, wn, equity=1e5):
     """Rows t: day of t+1, then the night after it. Returns gross, costs once, of each row; all in parts of the equity."""
     nxt = lambda x, n: np.vstack([x[n:], np.full((n, x.shape[1]), np.nan, np.float32)])                      # noqa: E731
@@ -67,7 +85,7 @@ def account(p, au, wd, wn, equity=1e5):
         cost = cost + (d * (1e-4 + 0.1 * sig * np.sqrt(d * equity / np.maximum(np.nan_to_num(volume, nan=1e4), 1e4)))).sum(1)
         sold = sold + np.maximum(-change, 0).sum(1)
     gross = (wd * au.paid["day"]).sum(1) + (wn * au.paid["night"]).sum(1)
-    return gross, cost + sold * S.SEC + np.maximum(-wn, 0).sum(1) * S.BORROW, np.abs(wd - before).sum(1) + np.abs(wn - wd).sum(1)
+    return gross, cost + sold * S.SEC + sold * 0.000166 / 20 + np.maximum(-wn, 0).sum(1) * S.BORROW, np.abs(wd - before).sum(1) + np.abs(wn - wd).sum(1)
 
 
 def main(argv=None):
@@ -100,8 +118,9 @@ def main(argv=None):
     for rule, times, gamma in itertools.product(a.rules.split(","), a.times.split(",") if a.gammas else (), a.gammas.split(",")):
         wd, wn = (chosen(x, q, p, au, what, float(gamma), float(times), rule) for x, what in ((pd, "day"), (pn, "night")))
         for name, d, n in (("both", wd, wn), ("day", wd, zero), ("night", zero, wn)):
+            d, n, turned = real_orders(p, au, d, n)
             g, c, turn = account(p, au, d, n)
-            r = {"rule": f"{rule}*{times}g{gamma} {name}", "edge_day": 0.0, "edge_night": 0.0, "models": [nd, nn], "turnover": round(float(turn[k].mean()), 2), "gross_day": round(float(np.abs(d[k]).sum(1).mean()), 2), "gross_night": round(float(np.abs(n[k]).sum(1).mean()), 2),
+            r = {"rule": f"{rule}*{times}g{gamma} {name}", "turned": turned, "edge_day": 0.0, "edge_night": 0.0, "models": [nd, nn], "turnover": round(float(turn[k].mean()), 2), "gross_day": round(float(np.abs(d[k]).sum(1).mean()), 2), "gross_night": round(float(np.abs(n[k]).sum(1).mean()), 2),
                  "names_day": round(float((np.abs(d[k]) > 1e-4).sum(1).mean()), 1), "names_night": round(float((np.abs(n[k]) > 1e-4).sum(1).mean()), 1), "left_common": round(float(np.mean([np.linalg.norm(q.Q[t, q.ok[t]].T @ (d[t, q.idx[t, q.ok[t]]] * q.vol[t, q.ok[t]])) / (np.linalg.norm(d[t, q.idx[t, q.ok[t]]] * q.vol[t, q.ok[t]]) + 1e-9) for t in k[::20]])), 3),
                  "before": B.told(g[k], p.days[k]), "real": B.told((g - c)[k], p.days[k]), "double": B.told((g - 2 * c)[k], p.days[k])}
             rows.append(r)

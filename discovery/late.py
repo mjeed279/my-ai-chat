@@ -43,7 +43,7 @@ def main(argv=None):
                 q["page_token"] = token
         return t
     todo = [t for t in range(1, T) if p.days[t] >= a.first]
-    with ThreadPoolExecutor(4) as ex:
+    with ThreadPoolExecutor(8) as ex:
         for t in ex.map(day, todo):
             if t % 100 == 0:
                 print(p.days[t], client.requests, "requests", flush=True)

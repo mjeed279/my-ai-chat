@@ -2,9 +2,10 @@
 import itertools
 import random
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta
 
-from trading.asof import EPS, SKEW, Fill, Read, Scope, judge
+from trading.asof import EPS, SKEW, Decision, Fill, Read, Scope, judge
 
 T = datetime(2026, 12, 28, 15, 0, 0)
 
@@ -13,8 +14,17 @@ def at(s):
     return T + timedelta(seconds=s)
 
 
+def asked(told, decided=4.0, run="a", **kw):
+    return Decision(**{"id": "d1", "symbol": "SPY", "account": "paper-1", "run": run, "at": at(decided), "told": told, **kw})
+
+
+def read(began, ended, filled, run="a", fallback=False, **kw):
+    return Read(**{"decision": "d1", "account": "paper-1", "run": run, "began": at(began), "ended": at(ended), "filled": filled, "symbol": "SPY",
+                   "fallback": fallback, **kw})
+
+
 def fills(*rows):
-    return [Fill(f"f{i}", order, at(s), q, "SPY") for i, (order, s, q) in enumerate(rows)]
+    return [Fill(f"f{i}", order, at(s), q, "SPY", "paper-1") for i, (order, s, q) in enumerate(rows)]
 
 
 def final(fs):
@@ -26,14 +36,14 @@ def final(fs):
 
 def scope(done, start=0.0, **kw):
     """A whole hour around everything, with the position that our own fills lead to."""
-    return Scope(**{"symbol": "SPY", "began": at(-1800), "ended": at(1800), "start": start, "end": start + sum(done.values()), "whole": True, "foreign": 0, **kw})
+    return Scope(**{"symbol": "SPY", "account": "paper-1", "began": at(-1800), "ended": at(1800), "start": start, "end": start + sum(done.values()), "whole": True, "foreign": 0, **kw})
 
 
 class Asof(unittest.TestCase):
-    def says(self, verdict, why, told, fs, filled, decided=4.0, read=(0, 3), run="a", by="a", fallback=False, end=None, sym="SPY", **kw):
-        ref = Read(by, at(read[0]), at(read[1]), filled, sym, fallback)
+    def says(self, verdict, why, told, fs, filled, decided=4.0, moments=(0, 3), by="a", fallback=False, end=None, sym="SPY", **kw):
+        ref = read(*moments, filled, by, fallback, symbol=sym)
         end = final(fs) if end is None else end
-        got = judge(told, at(decided), run, ref, fs, end, scope(end, **kw))
+        got = judge(asked(told, decided), ref, fs, end, scope(end, **kw))
         self.assertEqual(got[0], verdict, got)
         self.assertIn(why, got[1])
 
@@ -61,7 +71,7 @@ class Asof(unittest.TestCase):
     def test_a_negative_difference_of_the_clocks_is_refused(self):
         """ChatGPT, 20261226T124710Z: 5 bought half a second before the decision; -1 s left that fill out and "proved" 0."""
         fs = fills(("e", 3.5, 5))
-        ask = lambda skew: judge(0, at(4), "a", Read("a", at(0), at(1), {}, "SPY"), fs, {"e": 5}, scope({"e": 5}), timedelta(seconds=skew))  # noqa: E731
+        ask = lambda skew: judge(asked(0), read(0, 1, {}), fs, {"e": 5}, scope({"e": 5}), timedelta(seconds=skew))  # noqa: E731
         self.assertEqual(ask(1)[0], "unproven")
         self.assertEqual(ask(0)[0], "differs")                                                         # clocks said to be equal: allowed
         for bad in (-1, -1e-6):
@@ -93,13 +103,13 @@ class Asof(unittest.TestCase):
         self.says("unproven", "older book", 5, fs, {"e": 5}, fallback=True)
         self.says("unproven", "another process", 5, fs, {"e": 5}, by="b")
         self.says("unproven", "no reference", 5, fs, None)
-        self.assertEqual(judge(5, at(4), "a", None, fs, final(fs), scope(final(fs)))[0], "unproven")
+        self.assertEqual(judge(asked(5), None, fs, final(fs), scope(final(fs)))[0], "unproven")
 
     def test_moments_that_cannot_be(self):
         fs = fills(("e", -60, 5))
-        self.says("unproven", "does not end before", 5, fs, {"e": 5}, read=(0, 4.1))
-        self.says("unproven", "does not end before", 5, fs, {"e": 5}, read=(3, 2))
-        self.says("proven", "", 5, fs, {"e": 5}, read=(0, 4))
+        self.says("unproven", "does not end before", 5, fs, {"e": 5}, moments=(0, 4.1))
+        self.says("unproven", "does not end before", 5, fs, {"e": 5}, moments=(3, 2))
+        self.says("proven", "", 5, fs, {"e": 5}, moments=(0, 4))
         self.says("proven", "", 5, fills(("e", 4, 5)), {"e": 5}, decided=9)                          # within the clocks' difference
         self.says("unproven", "from after it", 5, fills(("e", 4.1, 5)), {"e": 5}, decided=9)
 
@@ -115,7 +125,7 @@ class Asof(unittest.TestCase):
             self.says("unproven", "none", bad, fs, {"e": 5}, end=end)
             self.says("unproven", "none", 5, fs, {"e": bad}, end=end)
             self.says("unproven", "none", 5, fs, {"e": 5}, end={**end, "x": bad})
-            self.says("unproven", "none", 5, fs + [Fill("z", "x", T, bad, "SPY")], {"e": 5}, end=end)
+            self.says("unproven", "none", 5, fs + [Fill("z", "x", T, bad, "SPY", "paper-1")], {"e": 5}, end=end)
 
     def test_the_position_at_the_start(self):
         """ChatGPT, 20261226T115618Z: fills that add up do not show what was held before them."""
@@ -125,14 +135,14 @@ class Asof(unittest.TestCase):
         self.says("proven", "", 2, [], {}, start=2)
         self.says("proven", "", -2, [], {}, start=-2)
         for kw in ({"start": 0.0, "end": None}, {"start": None, "end": 5.0}):
-            got = judge(5, at(4), "a", Read("a", at(0), at(3), {"e": 5}, "SPY"), fs, {"e": 5}, Scope("SPY", at(-1800), at(1800), whole=True, foreign=0, **kw))
+            got = judge(asked(5), read(0, 3, {"e": 5}), fs, {"e": 5}, Scope("SPY", "paper-1", at(-1800), at(1800), whole=True, foreign=0, **kw))
             self.assertEqual(got, ("unproven", "no position to start from, or none at the end"))
-        got = judge(5, at(4), "a", Read("a", at(0), at(3), {"e": 5}, "SPY"), fs, {"e": 5}, None)
+        got = judge(asked(5), read(0, 3, {"e": 5}), fs, {"e": 5}, None)
         self.assertEqual(got[0], "unproven")
 
     def test_somebody_else_moved_the_position(self):
         fs = fills(("e", -60, 5))
-        got = judge(5, at(4), "a", Read("a", at(0), at(3), {"e": 5}, "SPY"), fs, {"e": 5}, scope({"e": 5}, end=0.0))
+        got = judge(asked(5), read(0, 3, {"e": 5}), fs, {"e": 5}, scope({"e": 5}, end=0.0))
         self.assertEqual(got, ("unproven", "the position at the end is not what our fills make of the one at the start"))   # closed by hand
         self.says("unproven", "not ours", 5, fs, {"e": 5}, foreign=2)                                  # sold and bought back by hand: the end alone would not show it
 
@@ -145,7 +155,37 @@ class Asof(unittest.TestCase):
         fs = fills(("e", -60, 5))
         self.says("unproven", "another symbol", 5, fs, {"e": 5}, sym="QQQ")
         self.says("unproven", "another symbol", 5, fs, {"e": 5}, symbol="QQQ")
-        self.says("unproven", "another symbol", 5, fs + [Fill("z", "x", at(-50), 1, "QQQ")], {"e": 5})
+        self.says("unproven", "another symbol", 5, fs + [Fill("z", "x", at(-50), 1, "QQQ", "paper-1")], {"e": 5})
+
+    def test_a_decision_on_another_symbol(self):
+        """ChatGPT, 20261226T135549Z: a decision on QQQ was "proven" by a whole and empty listing of SPY from the same process."""
+        for sym in ("QQQ", "", None):
+            self.assertEqual(judge(asked(0, symbol=sym), read(0, 3, {}), [], {}, scope({})), ("unproven", "another symbol"))
+        self.assertEqual(judge(asked(0, symbol=""), read(0, 3, {}, symbol=""), [], {}, scope({}, symbol="")), ("unproven", "another symbol"))
+        self.assertEqual(judge(asked(0, symbol="QQQ"), read(0, 3, {}, symbol="QQQ"), [], {}, scope({}, symbol="QQQ"))[0], "proven")
+
+    def test_the_reference_of_another_decision(self):
+        fs = fills(("e", -60, 5))
+        ask = lambda one, other: judge(asked(5, id=one), read(0, 3, {"e": 5}, decision=other), fs, {"e": 5}, scope({"e": 5}))  # noqa: E731
+        self.assertEqual(ask("d2", "d2")[0], "proven")
+        for one, other in (("d2", "d1"), ("d1", "d2"), ("d1", None), (None, None), ("", "")):
+            self.assertEqual(ask(one, other), ("unproven", "the reference of another decision"))
+
+    def test_another_account(self):
+        fs = fills(("e", -60, 5))
+
+        def ask(asks="paper-1", reads="paper-1", lists="paper-1", trades="paper-1"):
+            return judge(asked(5, account=asks), read(0, 3, {"e": 5}, account=reads), [replace(f, account=trades) for f in fs], {"e": 5},
+                         scope({"e": 5}, account=lists))
+        self.assertEqual(ask()[0], "proven")
+        for kw in ({"asks": "paper-2"}, {"reads": "paper-2"}, {"lists": "paper-2"}, {"trades": "paper-2"}, {"reads": None}, {"lists": None},
+                   dict.fromkeys(("asks", "reads", "lists", "trades")), dict.fromkeys(("asks", "reads", "lists", "trades"), "")):
+            with self.subTest(kw):
+                self.assertEqual(ask(**kw), ("unproven", "another account"))
+
+    def test_a_process_that_is_not_known(self):
+        for run in (None, ""):
+            self.assertEqual(judge(asked(0, run=run), read(0, 3, {}, run), [], {}, scope({})), ("unproven", "the book was read by another process"))
 
     def test_outside_the_scope(self):
         fs = fills(("e", -60, 5))
@@ -163,7 +203,7 @@ class Asof(unittest.TestCase):
     def test_a_start_or_an_end_that_is_none(self):
         for bad in (float("nan"), float("inf")):
             for kw in ({"start": bad}, {"end": bad}):
-                got = judge(0, at(4), "a", Read("a", at(0), at(3), {}, "SPY"), [], {}, scope({}, **kw))
+                got = judge(asked(0), read(0, 3, {}), [], {}, scope({}, **kw))
                 self.assertEqual(got, ("unproven", "a quantity that is none"))
 
     def test_small_quantities(self):
@@ -173,7 +213,7 @@ class Asof(unittest.TestCase):
             self.says("differs", "another quantity", 0, fs, {"e": q})
             self.says("unproven", "no step", 0, fs, {"e": q / 2})
         self.says("unproven", "side", 5, fills(("e", -60, 5), ("e", -50, 0)), {"e": 5})
-        self.says("proven", "", 0, [], {}, read=(3, 3))                                               # an answer in no time at all
+        self.says("proven", "", 0, [], {}, moments=(3, 3))                                            # an answer in no time at all
 
     def test_against_a_simulated_account(self):
         """Made-up days. The truth is known here: never "proven" when the account held another quantity at the decision, never
@@ -187,13 +227,13 @@ class Asof(unittest.TestCase):
                 side = rng.choice((1, -1))
                 for _ in range(rng.randrange(1, 4)):
                     true.append((f"o{o}", rng.choice((rng.uniform(-10, 10), rng.randrange(-3, 7))), side * rng.randrange(1, 4)))
-            fs = [Fill(str(next(n)), o, at(s + off), q, "SPY") for o, s, q in true]
+            fs = [Fill(str(next(n)), o, at(s + off), q, "SPY", "paper-1") for o, s, q in true]
             snap = rng.uniform(0, 3)                                                                   # when the broker made its answer
             ref = {o: sum(q for p, s, q in true if p == o and s <= snap) for o, _, _ in true}
             then = start + sum(q for _, s, q in true if s <= snap)
             told = then if rng.random() < .8 else then + rng.choice((1, -1))
             now = start + sum(q for _, s, q in true if s <= 4)
-            verdict, _ = judge(told, at(4), "a", Read("a", at(0), at(3), ref, "SPY"), fs, final(fs), scope(final(fs), start))
+            verdict, _ = judge(asked(told), read(0, 3, ref), fs, final(fs), scope(final(fs), start))
             seen[verdict] = seen.get(verdict, 0) + 1
             if verdict == "proven":
                 self.assertLess(abs(told - now), EPS)

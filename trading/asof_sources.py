@@ -6,13 +6,14 @@ shape the broker's answer has: a whole list is refused for one row that is not i
 is completed or guessed; whoever writes a record later puts False where ``Bad`` was raised.
 
 whole     One list, read page by page (``Page``). Every page asks the same question (account, symbol, list, from, to, limit), was
-          sent after the end of that time and after the answer before it, and was answered in full. That a page is shorter than the
-          limit we asked for is NOT the end: the server may have a limit of its own that it does not tell. The end is
-            by "id"    (the next page starts behind the id of the last row): an empty page;
-            by "time"  (the next page starts behind a time, so rows of one instant could be lost between two pages): each page
-                       starts before the last row of the one before and shows again all that it has to. The end is a page with
-                       nothing new that is shorter than another page of the same list. So it was not cut, provided that the
-                       server's limit did not shrink in between. When every page has the same length, nothing is known.
+          sent after the answer before it, and was answered in full. What the pages look like does not say that they are all:
+          a server may cut a page at a limit that it does not tell, and lower that limit in between. So the end, and that nothing
+          is entered behind it, rest on what the source itself documents (``Terms``). What it does not say is ``Bad``:
+            the end       a page shorter than the source always fills (``full``), or, by "id", an empty page (``empty``);
+            the entries   the first page is asked for only when nothing is entered or changed any more for that time (``final``).
+                          Two readings that agree are no proof of it.
+          By "id" the next page starts behind the id of the last row. By "time" it starts behind a time, so rows of one instant
+          could be lost between two pages: each page starts before the last row of the one before and shows again all it has to.
 ours      One order of the broker. Its client id was saved before it was sent, once, and the broker confirmed that id with this
           very order id. A leg has no such line: it is ours when the broker lists it under an order that is. An order that took the
           place of another needs both: its own line, and that the two name each other and the other one is ours. So an order of ours
@@ -24,12 +25,17 @@ measured  The largest difference between the bot's clock and the clock that stam
           time of the broker can be given here, a header of the answer neither: another layer may have written it. The stamp is
           taken to be as coarse as it is written, zeros at its end not counted, and to be rounded either way.
 
-What stays open: that a list was read after its end does not say that the broker had entered everything by then, and between two
-fills the clocks are assumed not to jump and come back; ``gap`` is how long that is believed, and no value for it is proposed here.
+          Between two fills nothing is measured. That takes a proven bound for how fast the two clocks part, over a time in which
+          neither was set, stopped or restarted (``Drift``); it is added for the whole time that is covered. Without one: ``Bad``.
+          The bot's own clock, however well it is known, says nothing about the clock that stamps the executions.
+
+What stays open: no source has been read for its ``Terms`` and no ``Drift`` has been proven, and none is proposed here. Until then
+every real list and every real clock stays without evidence. The functions take the word of whoever gives them these two.
 """
 
 from __future__ import annotations
 
+import math
 import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -58,32 +64,47 @@ class Page:
     rows: list | None          # each with at least id, ts and symbol, as the broker gave them
 
 
-def whole(ask: Ask, pages: list[Page], by: str) -> list[dict]:
+@dataclass(frozen=True)
+class Terms:
+    """What the source documents about its lists. Left out: it does not say, and nothing may rest on it."""
+    full: int | None = None          # while there are more rows, a page always has this many, or as many as were asked for if that is less
+    empty: bool = False              # by "id": an empty page is given only when no row is behind that id
+    final: timedelta | None = None   # this long after a time, by the bot's clock, nothing is entered or changed for it any more
+
+
+def whole(ask: Ask, pages: list[Page], by: str, terms: Terms) -> list[dict]:
     """Every row of the list, each once, or ``Bad``."""
     if by not in ("id", "time"):
         raise ValueError("by: id or time")
+    if terms.full is not None and (type(terms.full) is not int or terms.full < 1):
+        raise ValueError("full: a number of rows")
+    if terms.final is None:
+        raise Bad("the source does not say when its list is final")
+    if terms.final < timedelta(0):
+        raise ValueError("final: not before the end")
+    if terms.full is None and not (by == "id" and terms.empty is True):
+        raise Bad("the source does not say how its list ends")
+    most = ask.limit if terms.full is None else min(ask.limit, terms.full)
     for name in (ask.source, ask.account, ask.symbol):
         text(name)
     if not pages:
         raise Bad("nothing was asked")
     seen: dict[str, dict] = {}
-    last, before = None, ask.ended         # the last row so far; when the answer before came
+    last, before = None, ask.ended + terms.final        # the last row so far; when the answer before came
     for i, p in enumerate(pages):
         if p.ask != ask:
             raise Bad("a page of another question")
         if p.status != 200 or p.received is None or not isinstance(p.rows, list):
             raise Bad("a page without a full answer")
         if not before <= p.sent <= p.received:
-            raise Bad("asked before the end of the time, or before the answer it goes on from")
+            raise Bad("asked before the list was final, or before the answer it goes on from")
         before = p.received
-        if len(p.rows) > ask.limit:
-            raise Bad("more rows than were asked for")
+        if len(p.rows) > most:
+            raise Bad("more rows than a page can have")
         since = ask.began
         if i == 0:
             if p.cursor is not None:
                 raise Bad("the first page does not start at the beginning")
-        elif last is None:
-            raise Bad("a page after the end")
         elif by == "id":
             if p.cursor != last["id"]:
                 raise Bad("a page does not go on where the one before ended")
@@ -112,13 +133,13 @@ def whole(ask: Ask, pages: list[Page], by: str) -> list[dict]:
             raise Bad("rows out of order")
         if by == "time" and i and any(utc(r["ts"]) > since and k not in here for k, r in seen.items()):
             raise Bad("a row is gone that has to come again")
-        if not new:
+        seen.update((r["id"], r) for r in new)
+        if not p.rows or (terms.full is not None and len(p.rows) < most):
             if i != len(pages) - 1:
                 raise Bad("a page after the end")
-            if p.rows and len(p.rows) >= max(len(q.rows) for q in pages):
-                raise Bad("the last page may have been cut")
             return list(seen.values())
-        seen.update((r["id"], r) for r in new)
+        if not new:
+            raise Bad("a full page with nothing new: rows of one instant may be cut")
         last = p.rows[-1]
     raise Bad("the end was not reached")
 
@@ -215,10 +236,22 @@ def grain(ts: str) -> timedelta:
     return timedelta(seconds=10.0 ** -min(n, 6))
 
 
-def measured(fills: list[dict], sent: dict[str, datetime], seen: dict[str, datetime], width: timedelta, gap: timedelta) -> Clocks:
+@dataclass(frozen=True)
+class Drift:
+    """Proven for both clocks, the bot's and the one that stamps the executions: neither was set, stopped or restarted in between."""
+    rate: float                # seconds that they part at most in one second
+    began: datetime            # by the bot's clock
+    ended: datetime
+
+
+def measured(fills: list[dict], sent: dict[str, datetime], seen: dict[str, datetime], width: timedelta, drift: Drift | None) -> Clocks:
     """``fills``: id, order, ts, as the broker gave them. ``sent``: {order id: when it was sent; for a leg, its parent};
     ``seen``: {fill id: when the first answer that showed it had come}. ``width``: a fill that is known less exactly measures
-    nothing, but it still has to agree. ``gap``: the longest time between two that measure."""
+    nothing, but it still has to agree. A fill that does not lie within ``drift`` says nothing about that time."""
+    if drift is None:
+        raise Bad("nothing proves how far the clocks part between two fills")
+    if type(drift.rate) not in (int, float) or not math.isfinite(drift.rate) or drift.rate < 0:
+        raise ValueError("rate: seconds in one second")
     used, near = [], []
     for f in listed(fills, "fills"):
         if not isinstance(f, dict):
@@ -228,19 +261,16 @@ def measured(fills: list[dict], sent: dict[str, datetime], seen: dict[str, datet
             continue
         if not a <= b:
             raise Bad("the bot's clock went back")
+        if a < drift.began or b > drift.ended:
+            continue
         low, high = ts - b - grain(f["ts"]), ts - a + grain(f["ts"])        # the broker's clock less the bot's lies between them
         near.append(max(low, -high, timedelta(0)))                          # so it is at least this far from 0
         if high - low <= width:
             used.append((a, b, max(-low, high)))                            # and at most this far
     if not used:
         raise Bad("no fill that measures the clocks")
-    used.sort()
-    end = used[0][1]
-    for a, b, _ in used:
-        if a - end > gap:
-            raise Bad("too long between two fills that measure")
-        end = max(end, b)
-    skew = max(far for *_, far in used)
-    if max(near) > skew:
+    began, ended = min(a for a, *_ in used), max(b for _, b, _ in used)
+    skew = max(far for *_, far in used).total_seconds() + drift.rate * (ended - began).total_seconds()
+    if max(near).total_seconds() > skew:
         raise Bad("a fill shows a larger difference")
-    return Clocks(used[0][0], end, skew.total_seconds())
+    return Clocks(began, ended, skew)

@@ -21,6 +21,12 @@ The broker stamps the fills and the bot's machine the read and the decision, so 
 inside it nothing is decided. Only our own orders belong here. ``filled`` is what an order did itself: a moved order that
 shows the fills of the one before it has to be corrected first (``paper.own_fills``). One order of somebody else, or a position
 at the end that our fills do not explain (closed by hand, a split, an assignment), and no decision of that scope is judged.
+
+Two changes that cancel out leave no trace in the position at the end. Whoever fills a ``Scope`` from a broker may say ``whole``
+only after ruling out, in the account's activities of that symbol, everything that moves shares without an order of ours:
+orders by hand or from another program, corrections and cancellations of fills, transfers and journals in or out, splits,
+share dividends, mergers, spin-offs and symbol changes, exercises and assignments of options, and closing by the broker.
+``SKEW`` is an assumption for made-up data, not a measurement; a real use needs a bound that was measured.
 """
 
 from __future__ import annotations
@@ -87,6 +93,8 @@ def judge(told: float, at: datetime, run: str, read: Read | None, fills: list[Fi
           skew: timedelta = SKEW) -> tuple[str, str]:
     """``told``: signed, 0 when the strategy was told that nothing is held. ``at``: when it was asked. (verdict, reason)"""
     no = lambda why: ("unproven", why)  # noqa: E731
+    if skew < timedelta(0):
+        raise ValueError("the clocks' difference cannot be negative: it would leave out fills from before the decision")
     if scope is None or scope.start is None or scope.end is None:
         return no("no position to start from, or none at the end")
     if scope.whole is not True:

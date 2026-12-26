@@ -58,6 +58,15 @@ class Asof(unittest.TestCase):
             with self.subTest(s):
                 self.says(verdict, "", 0, fills(("e", s, 5)), {})
 
+    def test_a_negative_difference_of_the_clocks_is_refused(self):
+        """ChatGPT, 20261226T124710Z: 5 bought half a second before the decision; -1 s left that fill out and "proved" 0."""
+        fs = fills(("e", 3.5, 5))
+        ask = lambda skew: judge(0, at(4), "a", Read("a", at(0), at(1), {}, "SPY"), fs, {"e": 5}, scope({"e": 5}), timedelta(seconds=skew))  # noqa: E731
+        self.assertEqual(ask(1)[0], "unproven")
+        self.assertEqual(ask(0)[0], "differs")                                                         # clocks said to be equal: allowed
+        for bad in (-1, -1e-6):
+            self.assertRaises(ValueError, ask, bad)
+
     def test_a_change_that_came_back(self):
         self.says("unproven", "between", 0, fills(("e", 1, 5), ("x", 2, -5)), {})
 

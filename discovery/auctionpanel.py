@@ -34,7 +34,7 @@ def main(argv=None):
     for j, s in enumerate(names):
         base.setdefault(s.split("#")[0], []).append(j)
     F = {k: np.full((len(days), len(names)), np.nan, np.float32) for k in ("ao", "ac", "vo", "vc")}
-    client, marks, kinds = Client(os.environ["ALPACA_PAPER_KEY_ID"], os.environ["ALPACA_PAPER_SECRET"], per_min=28), {"o": ("O", "Q"), "c": ("6", "M")}, {}
+    client, marks, kinds = Client(os.environ["ALPACA_PAPER_KEY_ID"], os.environ["ALPACA_PAPER_SECRET"], per_min=175), {"o": ("O", "Q"), "c": ("6", "M")}, {}
 
     def batch(part):
         q, seen, n = {"symbols": ",".join(part), "start": str(days[0]), "end": str(days[-1]), "limit": 10000, "feed": "sip", "asof": "-"}, set(), 0
@@ -66,7 +66,7 @@ def main(argv=None):
                 return n
             q["page_token"] = token
     todo = sorted(base)
-    with ThreadPoolExecutor(3) as ex:
+    with ThreadPoolExecutor(8) as ex:
         for k, n in enumerate(ex.map(batch, [todo[i:i + 20] for i in range(0, len(todo), 20)])):
             if k % 20 == 0:
                 print(k, n, client.requests, "requests", flush=True)

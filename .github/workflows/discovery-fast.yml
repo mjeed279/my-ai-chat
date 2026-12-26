@@ -52,9 +52,11 @@ jobs:
       - if: matrix.job.half != ''
         uses: actions/cache/restore@v4
         with:
-          path: data/half.npz
+          path: out
           key: half-${{ matrix.job.half }}
           fail-on-cache-miss: true
+      - if: matrix.job.half != ''
+        run: mv out/half.npz data/ && rm -r out
       - if: matrix.job.auctions != ''
         uses: actions/cache/restore@v4
         with:

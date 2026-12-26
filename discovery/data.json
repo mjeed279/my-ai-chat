@@ -1,1 +1,1 @@
-{"cmd": "discovery.auctionpanel", "save": "auctions-a1", "try": 2}
+{"run": [{"cmd": "discovery.auctionpanel", "save": "auctions-a1"}, {"cmd": "discovery.halfhours --last 2021-12-31", "save": "half-h2"}]}

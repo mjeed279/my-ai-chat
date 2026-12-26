@@ -40,17 +40,6 @@ jobs:
       - run: |
           pip install -q --require-hashes --only-binary :all: -r trading/requirements-ml.lock.txt
           python -m discovery.check_leaks --panel data/panel.npz --cut 2020-03-05
-      - run: echo "HALF=$(python -c "import json;print(json.load(open('discovery/job.json'))['half'])")" >> "$GITHUB_ENV"
-      - id: half
-        uses: actions/cache@v4
-        with:
-          path: data/half.npz
-          key: half-${{ env.HALF }}
-      - if: steps.half.outputs.cache-hit != 'true'
-        env:
-          ALPACA_PAPER_KEY_ID: ${{ secrets.ALPACA_PAPER_KEY_ID }}
-          ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
-        run: python -m discovery.halfhours --panel data/panel.npz --out data/half.npz
   search:
     needs: panel
     if: needs.panel.outputs.parts != '[]'

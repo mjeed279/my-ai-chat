@@ -1,11 +1,14 @@
 {
  "run": [
   {
-   "name": "learn3",
+   "name": "round2",
+   "parts": 14,
+   "cmd": "discovery.round2 --n 6400 --seed 1 --last 2021-12-31"
+  },
+  {
+   "name": "learn2",
    "parts": 6,
-   "cmd": "discovery.learn3 --last 2021-12-31",
-   "auctions": "auctions-a1"
+   "cmd": "discovery.learn2 --last 2021-12-31"
   }
- ],
- "after": "discovery.book --last 2021-12-31"
+ ]
 }

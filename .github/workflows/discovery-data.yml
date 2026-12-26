@@ -8,10 +8,29 @@ permissions:
 concurrency:
   group: discovery-data-${{ github.sha }}
 jobs:
-  data:
+  plan:
     runs-on: ubuntu-24.04
-    timeout-minutes: 330
+    timeout-minutes: 5
+    outputs:
+      jobs: ${{ steps.p.outputs.jobs }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - id: p
+        run: python3 -c "import json;print('jobs='+json.dumps(json.load(open('discovery/data.json'))['run']))" >> "$GITHUB_OUTPUT"
+  data:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 1            # one quota for all
+      matrix:
+        job: ${{ fromJSON(needs.plan.outputs.jobs) }}
     env:
+      CMD: ${{ matrix.job.cmd }}
+      SAVE: ${{ matrix.job.save }}
       ALPACA_PAPER_KEY_ID: ${{ secrets.ALPACA_PAPER_KEY_ID }}
       ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
     steps:
@@ -21,9 +40,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: |
-          echo "CMD=$(python -c "import json;print(json.load(open('discovery/data.json'))['cmd'])")" >> "$GITHUB_ENV"
-          echo "SAVE=$(python -c "import json;print(json.load(open('discovery/data.json')).get('save') or 'none')")" >> "$GITHUB_ENV"
       - uses: actions/cache/restore@v4
         with:
           path: data/panel.npz

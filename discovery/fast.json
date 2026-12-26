@@ -11,6 +11,6 @@
  ],
  "after": "discovery.honest --first 2019-01-03 --last 2023-12-14 --settle 2023-12-29 --known 2019-08-12",
  "after_pre": "pre-p3",
- "gate": "discovery.gate --first 2019-01-03 --last 2023-12-14 --settle 2023-12-29",
+ "gate": "discovery.gate --first 2019-01-03 --last 2023-12-14 --settle 2023-12-29 --known 2019-08-12",
  "gate_late": "late-l3"
 }

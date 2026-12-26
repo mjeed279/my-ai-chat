@@ -49,7 +49,7 @@ def main(argv=None):
     for k in HOURS:
         entry = (h.o[:, k + 1][:, g] + h.c[:, k + 1][:, g]) / 2
         move = end / entry - 1
-        ok = np.isfinite(move) & np.isfinite(vol) & np.isfinite(h.c[:, k][:, g]) & (np.abs(np.nan_to_num(move)) < .3)
+        ok = np.isfinite(move) & (np.nan_to_num(vol) > 1e-4) & np.isfinite(h.c[:, k][:, g]) & (np.abs(np.nan_to_num(move)) < .3)
         f = {s: h.feature(s, k)[:, g] for s in FEATURES}
         left = ((12 - k) / 13) ** .5
         x = dict(daily)

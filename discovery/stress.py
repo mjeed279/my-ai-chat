@@ -2,7 +2,7 @@
 
     python -m discovery.stress --panel P --auctions A --preds DIR --first 2019-01-01 --last 2021-12-31 --out out
 
-The book is fixed: predictions averaged, ``joint.chosen(day, gamma 100, costs counted twice, no_ssr, at most 1 % in a name)``, whole shares, 100,000 dollars."""
+The book is fixed: predictions averaged, ``joint.chosen(day, gamma 100, costs counted twice, no_ssr, at most 2 % in a name)``, whole shares, 100,000 dollars."""
 import argparse
 import json
 import os
@@ -16,7 +16,7 @@ from discovery import signals as G
 from discovery.learn3 import Auctions
 from discovery.risk import Neutral
 
-GAMMA, TIMES, RULE, EQUITY, CAP = 100.0, 2.0, "no_ssr", 1e5, 0.01             # v2; v1 was 50 and 0.02
+GAMMA, TIMES, RULE, EQUITY, CAP = 100.0, 2.0, "no_ssr", 1e5, 0.02             # v3 (v1: 50 and 0.02; v2: 100 and 0.01)
 
 
 def main(argv=None):

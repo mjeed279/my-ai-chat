@@ -123,7 +123,7 @@ def main(argv=None):
     print(f"insiders: {seen} forms with trades, {used} placed, {len(owner)} tickers with a company number", flush=True)
 
     # filings: every form of those companies with the time it was accepted
-    path = fetch("https://www.sec.gov/Archives/edgar/daily-index/bulk-data/submissions.zip", "/tmp/submissions.zip")
+    path = fetch("https://www.sec.gov/Archives/edgar/daily-index/bulkdata/submissions.zip", "/tmp/submissions.zip")
     f = zipfile.ZipFile(path)
     have = collections.defaultdict(list)
     for n in f.namelist():

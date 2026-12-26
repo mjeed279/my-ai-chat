@@ -1,1 +1,1 @@
-{"run": [], "after": "discovery.joint --last 2021-12-31 --gammas 20,50,100 --times 2,3", "preds": 51892017305}
+{"run": [], "after": "discovery.stress --last 2021-12-31", "preds": 51892017305}

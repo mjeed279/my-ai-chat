@@ -54,7 +54,23 @@ def news_blocks(path, p):
     z, n = np.load(path), len(p.days)
     assert (z["days"][:n] == p.days).all() and (z["names"] == p.names).all()
     f = {k: z[k][:n].astype(np.float32) for k in z.files if k not in ("days", "names")}
-    out, res = {}, f["results"] > 0
+    out, res = {}, f["results"] > 0 if "results" in f else None
+    if "offexchange" in f:
+        x = f["offexchange"] / p.v
+        for w in (1, 5, 21):
+            out[f"n_off{w}"] = G.rmean(x, w)
+        out["n_off_new"] = x - G.lag(G.rmean(x, 21), 1)
+    if res is not None:
+        _filings(out, f, p, res)
+    x = f["short"]
+    for w in (1, 3, 5, 21):
+        out[f"n_short{w}"] = G.rmean(x, w)
+    out["n_short_new"], out["n_short_shock"] = x - G.lag(G.rmean(x, 21), 1), (x - G.lag(G.rmean(x, 63), 1)) / (G.rstd(x, 63) + 1e-3)
+    out["n_short_up"] = np.where(p.ret > 0, 1, -1) * out["n_short_new"]
+    return {k: np.asarray(v, np.float32) for k, v in out.items()}
+
+
+def _filings(out, f, p, res):
     out["n_results"], out["n_since_results"] = res, since(f["results"])
     was = lambda x: np.where(res, x, 0).astype(np.float32)                                              # noqa: E731
     for name, x in (("ret", p.ret), ("night", p.night), ("day", p.day), ("volume", p.v / G.lag(p.adv, 1))):      # the move of the day the results came out
@@ -67,12 +83,6 @@ def news_blocks(path, p):
         b, s = G.rsum(f["bought"], w), G.rsum(f["sold"], w)
         out[f"n_bought{w}"], out[f"n_sold{w}"], out[f"n_net{w}"] = b / p.adv, s / p.adv, (b - s) / p.adv
         out[f"n_buyers{w}"] = G.rsum(f["buyers"], w)
-    x = f["short"]
-    for w in (1, 3, 5, 21):
-        out[f"n_short{w}"] = G.rmean(x, w)
-    out["n_short_new"], out["n_short_shock"] = x - G.lag(G.rmean(x, 21), 1), (x - G.lag(G.rmean(x, 63), 1)) / (G.rstd(x, 63) + 1e-3)
-    out["n_short_up"] = np.where(p.ret > 0, 1, -1) * out["n_short_new"]
-    return {k: np.asarray(v, np.float32) for k, v in out.items()}
 
 
 def fill(x, most):

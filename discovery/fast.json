@@ -1,1 +1,1 @@
-{"run": [{"name": "midday", "parts": 4, "cmd": "discovery.midday --last 2021-12-31", "half": "h2", "auctions": "auctions-a1"}], "try": 1}
+{"run": [{"name": "fundday", "parts": 2, "cmd": "discovery.fundday --last 2021-12-31", "half": "h2"}], "try": 1}

@@ -539,6 +539,16 @@ class Control(unittest.TestCase):
         self.assertIsNone(b.position("QQQ"))
         self.assertNotIn("session_end", kinds(r))
 
+    def test_emergency_stop_does_not_query_the_closer(self):
+        r, _, _, _ = make(utc(9, 40), control=lambda: (False, "flatten"))
+        actions = []
+        r.closer_fn = lambda: actions.append("check_closer")
+        r.close_out = lambda reason, deadline: actions.append(reason)
+
+        self.assertFalse(r.control())
+        self.assertEqual(actions, ["emergency_stop"])
+        self.assertIn("emergency_stop", kinds(r))
+
     def test_manual_flatten_blocks_until_resume(self):
         def http_for(runs, enabled=True):
             def http(method, url, headers, body):

@@ -2,14 +2,28 @@
 import json
 import os
 import unittest
+from datetime import timedelta
+from types import SimpleNamespace
 
-from tests.trading.storm import flaws
+from tests.trading.storm import blame, flaws
 from tests.trading.test_network_faults import FAULTS, session
-from tests.trading.test_paper import hold
+from tests.trading.test_paper import hold, utc
 from trading import exposure
 
 
 class Storm(unittest.TestCase):
+    def test_exit_delay_is_the_brokers_only_after_a_timely_submission(self):
+        start = utc(10, 0)
+        end = start + timedelta(seconds=20)
+        report = {"positions": [{"start": start, "end": end, "entry_no_stop_s": 0,
+                                 "exit_no_stop_s": 20, "other_no_stop_s": 0}]}
+        for seconds, expected in ((2, "slow fill"), (5, "slow fill"), (8, "our own time"),
+                                  (None, "our own time")):
+            with self.subTest(seconds=seconds):
+                log = [] if seconds is None else [("exit", start + timedelta(seconds=seconds))]
+                broker = SimpleNamespace(log=log, failed=[], deaths=[], faults={"exit_delay": 25})
+                self.assertEqual([row["why"] for row in blame(broker, report)], [expected])
+
     def test_many_faults_at_once(self):
         """256 and 833 once left a position of three shares under a stop of 33: the look after a
         partial entry had failed and was repeated a minute later. The stop then turned the position."""

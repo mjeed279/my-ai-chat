@@ -1870,11 +1870,11 @@ class Runner:
             self.block("control_unreadable", error=str(e)[:160])
             return True
         self.unblock("control_unreadable")
-        self.look_for_the_closer()
         if not allowed:
             self.log("emergency_stop", reason=reason)
             self.close_out("emergency_stop", self.now() + timedelta(minutes=10))
             return False
+        self.look_for_the_closer()
         return True
 
     def look_for_the_closer(self) -> None:

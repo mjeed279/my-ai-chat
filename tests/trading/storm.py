@@ -246,7 +246,15 @@ def blame(b, rep) -> list:
             n = sum(a <= t <= z for t in b.failed)
             sent = [c[1] for c in calls(b, "exit") if part == "exit" and a <= c[1] <= z]
             own = (sent[0] - a).total_seconds() if sent else sec            # until the sale was sent: that is ours. The rest is the broker's
-            why = "slow fill" if part == "exit" and sent and own <= exposure.LIMIT_S and b.faults["exit_delay"] else "runner died" if any(a - timedelta(seconds=2) <= t <= z for t in b.deaths) else "requests failed" if n else "our own time"
+            delay = b.faults["exit_delay"]
+            if part == "exit" and sent and own <= exposure.LIMIT_S and delay and sec - delay <= exposure.LIMIT_S:
+                why = "slow fill"
+            elif any(a - timedelta(seconds=2) <= t <= z for t in b.deaths):
+                why = "runner died"
+            elif n:
+                why = "requests failed"
+            else:
+                why = "our own time"
             out.append({"part": part, "s": sec, "why": why, "failed_requests": n, **({"until_sent_s": round(own, 3)} if part == "exit" else {})})
     return out
 

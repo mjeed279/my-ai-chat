@@ -12,16 +12,27 @@ from trading import exposure
 
 
 class Storm(unittest.TestCase):
-    def test_exit_delay_is_the_brokers_only_after_a_timely_submission(self):
+    def test_exit_delay_only_excuses_the_time_explained_by_the_broker(self):
         start = utc(10, 0)
-        end = start + timedelta(seconds=20)
-        report = {"positions": [{"start": start, "end": end, "entry_no_stop_s": 0,
-                                 "exit_no_stop_s": 20, "other_no_stop_s": 0}]}
-        for seconds, expected in ((2, "slow fill"), (5, "slow fill"), (8, "our own time"),
-                                  (None, "our own time")):
-            with self.subTest(seconds=seconds):
+        scenarios = (
+            # Configured fill delay, total time without a stop, time to send, expected cause.
+            (25, 20, 2, "slow fill"),
+            (25, 20, 5, "slow fill"),
+            (25, 20, 8, "our own time"),
+            (25, 20, None, "our own time"),
+            (3, 20, 2, "our own time"),
+            (3, 120, 2, "our own time"),
+            (25, 120, 2, "our own time"),
+            (12, 20, 4, "our own time"),
+            (3, 8, 4, "slow fill"),
+        )
+        for delay, duration, seconds, expected in scenarios:
+            with self.subTest(delay=delay, duration=duration, seconds=seconds):
+                end = start + timedelta(seconds=duration)
+                report = {"positions": [{"start": start, "end": end, "entry_no_stop_s": 0,
+                                         "exit_no_stop_s": duration, "other_no_stop_s": 0}]}
                 log = [] if seconds is None else [("exit", start + timedelta(seconds=seconds))]
-                broker = SimpleNamespace(log=log, failed=[], deaths=[], faults={"exit_delay": 25})
+                broker = SimpleNamespace(log=log, failed=[], deaths=[], faults={"exit_delay": delay})
                 self.assertEqual([row["why"] for row in blame(broker, report)], [expected])
 
     def test_many_faults_at_once(self):

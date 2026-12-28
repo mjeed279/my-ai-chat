@@ -10,7 +10,9 @@ the free plan withholds for about 15 minutes. This probe measures, on a live ses
 
 What it cannot say. A request every 15 seconds finds the moment only to 15 seconds: each result
 carries ``not_before_s``, the last request that still came back empty, and the truth lies in between
-(null: nobody asked before). It asks over REST, for 21 liquid names (single trades: QQQ only). The
+(null: that request was never refused before; the trades never borrow the refusal of the bars, which open at
+another moment). ``complete`` of the trades says that every page was read; only ``trades_later``, the count of
+the same window asked again at the end, says whether the first answer already held them all. It asks over REST, for 21 liquid names (single trades: QQQ only). The
 delay of the live feed that the bot trades on is measured by the bot itself (``bar_delay_s_*`` in
 its log), not here.
 
@@ -116,8 +118,8 @@ class Probe:
         now = (self.now() - self.at(5)).total_seconds()
         return FINE if a <= now < b else GAP
 
-    def first(self, kind: str, start: float, stop: float, empty: float | None = None) -> dict | None:
-        """``empty``: the last moment at which this feed was already seen to refuse."""
+    def first(self, kind: str, start: float, stop: float) -> dict | None:
+        empty = None                                       # the last moment at which this very request came back empty
         self.until(self.at(start))
         while self.now() < self.at(stop):
             r = self.ask(kind, self.gap(kind))
@@ -136,10 +138,13 @@ class Probe:
             later = self.ask("iex")
             out["iex_bar"] = self.verdict(iex, later)
         bar = self.first("sip", 19.5, 30)
-        trades = self.first("sip_trades", 19.5, 30, bar and bar["not_before_s"])       # the same wall stands before both
+        trades = self.first("sip_trades", 19.5, 30)
         self.until(self.at(45))
         out["sip_bar"] = self.verdict(bar, self.ask("sip"))
         out["sip_trades"] = None if trades is None else {k: trades[k] for k in ("after_window_s", "not_before_s", "took_s", "trades", "pages", "complete")}
+        if trades is not None:                             # null: the later answer failed or was cut, nothing to compare
+            later = self.ask("sip_trades")
+            out["sip_trades"]["trades_later"] = later["trades"] if later.get("complete") else None
         out["requests"] = self.log
         return out
 

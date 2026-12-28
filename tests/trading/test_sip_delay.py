@@ -98,6 +98,17 @@ class SipDelay(unittest.TestCase):
         t = Fake(-5, late_trades=2).p.run()["sip_trades"]
         self.assertEqual((t["trades"], t["trades_later"]), (7, 9))
         self.assertIsNone(Fake(15, pages=99).p.run()["sip_trades"]["trades_later"])         # cut: nothing to compare
+        for body, count in (({}, None), ({"trades": None}, None), ({"trades": {}}, 0), ({"trades": {"QQQ": []}}, 0)):
+            f = Fake(-5)                                    # a body without the trades is no answer; an empty list is one
+            whole = f.http
+            f.p.http = lambda url, h: (200, body) if "/trades" in url and f.t > 45 * 60 else whole(url, h)
+            t = f.p.run()["sip_trades"]
+            self.assertEqual((t["trades"], t["trades_later"]), (7, count), body)
+        f = Fake(15, pages=2)                               # the same on a later page
+        whole = f.http
+        f.p.http = lambda url, h: (200, {}) if "page_token=2" in url else whole(url, h)
+        t = f.p.run()["sip_trades"]
+        self.assertEqual((t["complete"], t["trades_later"]), (False, None))
         self.assertNotIn("trades_later", D.summary(Fake(0, wall=600).p.run()))
 
     def test_paper_keys_only(self):

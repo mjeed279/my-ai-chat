@@ -1,0 +1,29 @@
+{
+ "verdict": {
+  "day": "2026-12-28",
+  "commits": [],
+  "runs": [],
+  "traded": [],
+  "eligible": false,
+  "no_session": false,
+  "reasons": [
+   "runner silent for 23100 s from 2026-12-28T14:30:00+00:00",
+   "the runner never ended the session",
+   "live_bars_unknown at 2026-12-28T20:55:00+00:00",
+   "closer not watching for 23400 s from 2026-12-28T14:30:00+00:00",
+   "the number of trades is not known"
+  ],
+  "open": "2026-12-28T14:30:00+00:00",
+  "close": "2026-12-28T21:00:00+00:00",
+  "counted": {
+   "trades": null,
+   "protected": 0,
+   "undecided": 0
+  },
+  "entries_blocked": []
+ },
+ "logs": {},
+ "logs_hmac": {
+  "logs": "988999fdb65785ca94582b95144f3b6f99400d019ba0d47789314f07a149cb87"
+ }
+}

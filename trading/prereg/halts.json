@@ -1,0 +1,6 @@
+{
+ "source": null,
+ "note": "not read yet: every day is UNKNOWN and nothing can be simulated. Filled by trading/halts.py",
+ "days": {},
+ "halts": {}
+}

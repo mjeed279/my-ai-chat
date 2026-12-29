@@ -1,0 +1,136 @@
+{
+ "run": "https://github.com/mjeed279/my-ai-chat/actions/runs/51441195008",
+ "commit": "192a620",
+ "what": "stocks-in-play dry: selection and orders only; nothing after the orders was read",
+ "days": [
+  "2026-12-14",
+  "2026-12-15",
+  "2026-12-16",
+  "2026-12-17",
+  "2026-12-18"
+ ],
+ "requests": 840,
+ "versions": {
+  "B": {
+   "2026-12-14": {
+    "orders": 7,
+    "eligible": 1248,
+    "with_volume": 1128,
+    "unnamed": 1,
+    "no": {
+     "low_relative_volume": 665,
+     "no_data_at_decision": 120,
+     "outside_top_20": 443,
+     "candle_not_rising": 13
+    }
+   },
+   "2026-12-15": {
+    "orders": 14,
+    "eligible": 1241,
+    "with_volume": 1066,
+    "unnamed": 0,
+    "no": {
+     "low_relative_volume": 683,
+     "no_data_at_decision": 175,
+     "outside_top_20": 363,
+     "candle_not_rising": 6
+    }
+   },
+   "2026-12-16": {
+    "orders": 12,
+    "eligible": 1240,
+    "with_volume": 1120,
+    "unnamed": 1,
+    "no": {
+     "low_relative_volume": 638,
+     "no_data_at_decision": 120,
+     "outside_top_20": 462,
+     "candle_not_rising": 8
+    }
+   },
+   "2026-12-17": {
+    "orders": 13,
+    "eligible": 1263,
+    "with_volume": 1171,
+    "unnamed": 1,
+    "no": {
+     "no_data_at_decision": 92,
+     "low_relative_volume": 621,
+     "outside_top_20": 530,
+     "candle_not_rising": 7
+    }
+   },
+   "2026-12-18": {
+    "orders": 13,
+    "eligible": 1303,
+    "with_volume": 1190,
+    "unnamed": 0,
+    "no": {
+     "low_relative_volume": 755,
+     "no_data_at_decision": 113,
+     "outside_top_20": 415,
+     "candle_not_rising": 7
+    }
+   }
+  },
+  "C": {
+   "2026-12-14": {
+    "orders": 7,
+    "eligible": 1248,
+    "with_volume": 1248,
+    "unnamed": 1,
+    "no": {
+     "low_relative_volume": 744,
+     "outside_top_20": 484,
+     "candle_not_rising": 13
+    }
+   },
+   "2026-12-15": {
+    "orders": 11,
+    "eligible": 1241,
+    "with_volume": 1241,
+    "unnamed": 0,
+    "no": {
+     "low_relative_volume": 800,
+     "outside_top_20": 421,
+     "candle_not_rising": 9
+    }
+   },
+   "2026-12-16": {
+    "orders": 11,
+    "eligible": 1240,
+    "with_volume": 1240,
+    "unnamed": 1,
+    "no": {
+     "low_relative_volume": 665,
+     "outside_top_20": 555,
+     "candle_not_rising": 9
+    }
+   },
+   "2026-12-17": {
+    "orders": 8,
+    "eligible": 1263,
+    "with_volume": 1261,
+    "unnamed": 1,
+    "no": {
+     "low_relative_volume": 711,
+     "no_data_at_decision": 2,
+     "outside_top_20": 530,
+     "candle_not_rising": 12
+    }
+   },
+   "2026-12-18": {
+    "orders": 10,
+    "eligible": 1303,
+    "with_volume": 1303,
+    "unnamed": 0,
+    "no": {
+     "low_relative_volume": 182,
+     "outside_top_20": 1101,
+     "candle_not_rising": 10
+    }
+   }
+  }
+ },
+ "same_day_and_stock_in_B_and_C": 17
+}

@@ -56,7 +56,7 @@ class ScannerData(unittest.TestCase):
     def test_unnamed_tickers_are_kept_and_reported(self):
         a = [{"symbol": "AAA", "status": "active", "exchange": "NYSE", "name": "A Inc"}, {"symbol": "ETFX", "status": "inactive", "exchange": "NASDAQ", "name": "X ETF"},
              {"symbol": "OTCA", "status": "active", "exchange": "OTC", "name": "O Inc"}, {"symbol": "OTCB", "status": "active", "exchange": "OTC", "name": "B Inc"}]
-        self.assertEqual(D.candidates(a, {"GONE": "2026-01-01", "ETFX": "2026-01-01", "OTCB": "2026-01-01"}), ({"AAA", "GONE", "OTCB"}, {"GONE"}))
+        self.assertEqual(D.candidates(a, {"GONE": "2026-01-01", "ETFX": "2026-01-01", "OTCB": "2026-01-01"}), ({"AAA", "GONE", "OTCA", "OTCB"}, {"GONE"}))
 
     def test_rename_and_reused_ticker(self):
         w = D.Identity({"name_changes": [{"old_symbol": "FB", "new_symbol": "META", "process_date": "2022-06-09"}],

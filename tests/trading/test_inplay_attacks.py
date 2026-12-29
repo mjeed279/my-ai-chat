@@ -162,8 +162,8 @@ class Roster(unittest.TestCase):
 
     def test_the_decision_cannot_receive_a_roster(self):
         self.assertEqual(list(inspect.signature(I.decide).parameters), ["day", "sent", "equity"])
-        self.assertEqual(set(I.Stock.__annotations__), {"atr", "open_volume", "sip_open_volume", "tape"})
-        used = set(I.decide.__code__.co_names) | set(I.opening.__code__.co_names)
+        self.assertEqual(set(I.Stock.__annotations__), {"atr", "open_volume", "sip_open_volume", "tape", "bar"})
+        used = set(I.decide.__code__.co_names) | set(I.opening.__code__.co_names) | set(I.shortlist.__code__.co_names)
         self.assertFalse(used & {"finra_symbols", "roster_before", "coverage"})
 
 

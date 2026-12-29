@@ -1,0 +1,82 @@
+{
+  "verified": true,
+  "sec_usd_per_million": [
+    [
+      "2015-02-14",
+      18.4
+    ],
+    [
+      "2016-02-16",
+      21.8
+    ],
+    [
+      "2017-07-04",
+      23.1
+    ],
+    [
+      "2018-05-22",
+      13.0
+    ],
+    [
+      "2019-04-16",
+      20.7
+    ],
+    [
+      "2020-02-18",
+      22.1
+    ],
+    [
+      "2021-02-25",
+      5.1
+    ],
+    [
+      "2022-05-14",
+      22.9
+    ],
+    [
+      "2023-02-27",
+      8.0
+    ],
+    [
+      "2024-05-22",
+      27.8
+    ],
+    [
+      "2025-05-14",
+      0.0
+    ],
+    [
+      "2026-04-04",
+      20.6
+    ]
+  ],
+  "taf_per_share": [
+    [
+      "2012-07-01",
+      0.000119
+    ],
+    [
+      "2022-01-01",
+      0.00013
+    ],
+    [
+      "2023-01-01",
+      0.000145
+    ],
+    [
+      "2024-01-01",
+      0.000166
+    ],
+    [
+      "2026-01-01",
+      0.000195
+    ]
+  ],
+  "verified_through": "2026-12-21",
+  "checked_2026_12_23": {
+    "taf": "every rate from 2020 on, against FINRA's schedules: finra.org/rules-guidance/rule-filings/sr-finra-2020-032/fee-increase-schedule and sr-finra-2024-019/fee-adjustment-schedule. 0.000119 before 2020 rests on the last earlier change listed by FINRA being July 2012",
+    "sec": "every rate and date from 2016-02-16 on, against the SEC advisories: 2016-2, 2017-111, 2018-67, 2019-30, 2020-7, 2021-8, 2022-60, 2023-15, 2024-2, 2025-2, 2026-2; no change in 2016-35, 2020-49, 2021-36, 2023-41. The 18.4 before is the old rate named in 2016-2; its start date was not checked and is before the study",
+    "cap": "TAF is capped per trade (5.95 to 9.79 USD), above 50,000 shares: never reached here",
+    "by": "Claude; the reviewer should check it again"
+  }
+}

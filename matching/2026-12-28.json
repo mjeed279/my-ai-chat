@@ -1,0 +1,13 @@
+{
+ "result": {
+  "day": "2026-12-28",
+  "matched": false,
+  "reasons": [
+   "no_runs"
+  ],
+  "executions": 0,
+  "positions": 0,
+  "others": 0,
+  "states": {}
+ }
+}

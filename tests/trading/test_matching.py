@@ -391,6 +391,20 @@ class Counted(unittest.TestCase):
         self.assertEqual(s, before)                             # the first verdict stays as it was
         self.assertEqual(M.counted({"a": {**s["a"], "day": "z"}}, m)["counted"], [])
 
+    def test_a_day_without_runs_is_shown_as_not_measured_and_decides_nothing(self):
+        bad = {"eligible": False, "reasons": ["runner silent for 60 s", "second"]}
+        s = {"empty": {**bad, "runs": []}, "ran": {**bad, "runs": [{"id": 1}]}, "missing": bad, "null": {**bad, "runs": None}, "bare": {"eligible": False, "runs": [{"id": 1}]},
+             "shut": {**bad, "runs": [], "no_session": True}, "unmatched": {"eligible": True, "runs": []}, "good": {"eligible": True, "runs": [{"id": 1}]}}
+        s = {d: {"day": d, **v} for d, v in s.items()} | {"other": {**bad, "day": "z", "runs": []}}
+        c = M.counted(s, {"good": {"day": "good", "matched": True}})
+        before = copy.deepcopy((c, s))
+        r, first = M.shown(c, s), "not eligible; runner silent for 60 s"
+        self.assertEqual(r, {"counted": ["good"], "not_counted": {
+            "empty": "not measured: no runs", "ran": first, "missing": first, "null": first, "bare": "not eligible", "shut": "not eligible",
+            "unmatched": "not matched with the broker yet", "other": "a file about another day"}})
+        self.assertEqual((c, s), before)                        # the data stay as they were
+        self.assertEqual(c["not_counted"]["empty"], "not eligible")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -297,6 +297,19 @@ def counted(sessions: dict[str, dict], matchings: dict[str, dict], late=()) -> d
     return {"counted": out, "not_counted": no}
 
 
+def shown(c: dict, sessions: dict[str, dict]) -> dict:
+    """``counted`` as it is printed: a day on which nothing ran was not measured, and that is no failed test.
+    Words only. ``counted`` decides. No ``runs`` in the file, or null, does not say that nothing ran."""
+    def why(d: str, said: str) -> str:
+        v = sessions[d]
+        if said != "not eligible" or v.get("no_session"):
+            return said
+        if v.get("runs") == []:
+            return "not measured: no runs"
+        return "; ".join([said, *v.get("reasons", [])[:1]])
+    return {**c, "not_counted": {d: why(d, said) for d, said in c["not_counted"].items()}}
+
+
 def activities(broker: AlpacaPaper, day: str) -> list[dict]:
     """Every raw execution of the account on that New York day."""
     d = date.fromisoformat(day)
@@ -399,7 +412,7 @@ def main(argv=None) -> int:
             print(f"{day}: not matched yet: {type(e).__name__}" + (f": {e}" if a.details else ""))
             code = 1
     c = counted(verdicts, results, {*late, *late_matching})
-    print(json.dumps(c, indent=1))
+    print(json.dumps(shown(c, verdicts), indent=1))
     return int(code)
 
 

@@ -28,17 +28,23 @@ let cdp; if (cr) { cdp = await ctx.newCDPSession(p); await cdp.send('WebAuthn.en
 try {
   await p.goto(url + '/#setup=' + SETUP); await p.fill('#p1', PW); await p.fill('#p2', PW); assert.ok(!p.url().includes('setup')); const rec = await p.textContent('code.key'); await shot('1-setup'); await p.check('#saved'); await B('إنشاء الخزنة').click(); await p.waitForSelector('#app:not([hidden])'); ok('setup');
   const paste = t => p.evaluate(t => { const u = document.querySelector('#url'), d = new DataTransfer(); d.setData('text/plain', t); u.focus(); const e = new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }); if (u.dispatchEvent(e)) { u.value = t; u.dispatchEvent(new Event('input')); } }, t);
+  // Safari may ask for a second tap once a small MP4 has been decrypted; a person would press the button too.
+  const plays = async min => {
+    const hit = await p.waitForFunction(m => { const v = document.querySelector('#player video'); return v?.currentTime > m ? 'on' : [...document.querySelectorAll('#player button')].some(b => b.textContent === 'اضغط للتشغيل') && 'tap'; }, min).then(h => h.jsonValue()).catch(() => 'stuck');
+    if (hit === 'tap') { ok('second tap needed to play'); await B('اضغط للتشغيل').click(); }
+    if (hit !== 'on') await p.waitForFunction(m => document.querySelector('#player video')?.currentTime > m, min).catch(async () => { throw new Error('player ' + hit + ': ' + JSON.stringify(await p.evaluate(() => { const v = document.querySelector('#player video'); return { text: document.querySelector('#player [role=status]')?.textContent, t: v?.currentTime, ready: v?.readyState, net: v?.networkState, paused: v?.paused, err: v?.error?.message, src: v?.src.slice(0, 5) }; }))); });
+  };
   assert.ok(await B('تحميل').isDisabled()); await paste(`${src.url}/clip.${ext} ${src.url}/second.${ext}`); await p.waitForTimeout(1000);
   assert.ok((await p.inputValue('#url')).includes('/clip.')); assert.equal(await p.locator('.job').count(), 0); assert.equal(await p.locator('#jobCount').isHidden(), true); ok('paste only fills the box');
   await B('تحميل').click(); await p.waitForFunction(() => [...document.querySelectorAll('.job .ok')].length === 2); await shot('2-jobs'); ok('the button starts two downloads');
   await p.getByRole('tab', { name: 'المكتبة' }).click(); await p.waitForSelector('.file'); assert.equal(await p.locator('.file').count(), 2);
   await p.getByRole('button', { name: `فتح clip.${ext}` }).click(); const v = p.locator('video');
-  await p.waitForFunction(() => document.querySelector('video')?.currentTime > 1); ok('encrypted video plays');
+  await plays(1); ok('encrypted video plays');
   await v.evaluate(x => { x.currentTime = 48; }); await p.waitForFunction(() => { const x = document.querySelector('video'); return x.currentTime > 48.5 && !x.seeking; }); ok('seek to 48s plays on');
   await B('−10').click(); await p.waitForFunction(() => { const t = document.querySelector('video').currentTime; return t > 37 && t < 46; });
   await p.getByLabel('سرعة التشغيل').selectOption('1.5'); assert.equal(await v.evaluate(x => x.playbackRate), 1.5); await p.waitForTimeout(1500); await shot('3-player'); await B('إغلاق').click(); ok('skip, speed');
   await p.waitForSelector('.cover i'); await p.waitForSelector('.cover time'); await p.waitForTimeout(500);
-  await p.getByRole('button', { name: `فتح clip.${ext}` }).click(); await p.waitForFunction(() => document.querySelector('video')?.currentTime > 35); await B('إغلاق').click(); ok('resumes at the last position');
+  await p.getByRole('button', { name: `فتح clip.${ext}` }).click(); await plays(35); await B('إغلاق').click(); ok('resumes at the last position');
   const left = await p.evaluate(async () => ({ caches: (await caches.keys()).length, dbs: indexedDB.databases ? (await indexedDB.databases()).length : 0, ls: JSON.stringify(localStorage) })); assert.equal(left.caches + left.dbs, 0); assert.ok(left.ls.length < 200); ok('no video in Cache Storage or IndexedDB');
   writeFileSync(dir + '/note.txt', 'secret note '.repeat(200000)); await p.setInputFiles('#pick', [dir + '/note.txt', dir + '/second.' + ext]); await p.waitForFunction(() => document.querySelectorAll('.file').length === 4); await p.waitForSelector('.cover img'); ok('uploads from the phone');
   const menu = n => p.getByRole('button', { name: 'خيارات ' + n }).first().click();

@@ -64,7 +64,8 @@ class Border(unittest.TestCase):
     def test_bars_are_made_only_where_they_are_checked(self):
         """A new ``Bar(`` in another function has to be checked there and entered here."""
         known = {("trading/data.py", "load_csv"), ("trading/data.py", "synthetic"), ("trading/data.py", "provenance"),      # validated; made valid; only its time is used
-                 ("trading/fetch.py", "check"), ("trading/shadow.py", "main"), ("trading/paper.py", "live_bars")}           # validated; by the engine; by BarFilter
+                 ("trading/fetch.py", "check"), ("trading/shadow.py", "main"), ("trading/paper.py", "live_bars"),            # validated; by the engine; by BarFilter
+                 ("trading/capture.py", "bar")}           # by BarFilter, in the replay
         found = set()
         for path, text in sources():
             for f in ast.walk(ast.parse(text)):

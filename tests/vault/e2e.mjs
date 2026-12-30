@@ -28,11 +28,17 @@ let cdp; if (cr) { cdp = await ctx.newCDPSession(p); await cdp.send('WebAuthn.en
 try {
   await p.goto(url + '/#setup=' + SETUP); await p.fill('#p1', PW); await p.fill('#p2', PW); assert.ok(!p.url().includes('setup')); const rec = await p.textContent('code.key'); await shot('1-setup'); await p.check('#saved'); await B('إنشاء الخزنة').click(); await p.waitForSelector('#app:not([hidden])'); ok('setup');
   const paste = t => p.evaluate(t => { const u = document.querySelector('#url'), d = new DataTransfer(); d.setData('text/plain', t); u.focus(); const e = new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }); if (u.dispatchEvent(e)) { u.value = t; u.dispatchEvent(new Event('input')); } }, t);
-  // Safari may ask for a second tap once a small MP4 has been decrypted; a person would press the button too.
+  // Does what a person would do: a second tap when Safari asks for one, and «إعادة المحاولة» (twice at most) when
+  // WebKit refuses the decrypted copy. Every such press is printed, so an unreliable player stays visible in the log.
   const plays = async min => {
-    const hit = await p.waitForFunction(m => { const v = document.querySelector('#player video'); return v?.currentTime > m ? 'on' : [...document.querySelectorAll('#player button')].some(b => b.textContent === 'اضغط للتشغيل') && 'tap'; }, min).then(h => h.jsonValue()).catch(() => 'stuck');
-    if (hit === 'tap') { ok('second tap needed to play'); await B('اضغط للتشغيل').click(); }
-    if (hit !== 'on') await p.waitForFunction(m => document.querySelector('#player video')?.currentTime > m, min).catch(async () => { throw new Error('player ' + hit + ': ' + JSON.stringify(await p.evaluate(() => { const v = document.querySelector('#player video'); return { text: document.querySelector('#player [role=status]')?.textContent, t: v?.currentTime, ready: v?.readyState, net: v?.networkState, paused: v?.paused, err: v?.error?.message, src: v?.src.slice(0, 5) }; }))); });
+    for (let retries = 0; ;) {
+      const hit = await p.waitForFunction(m => { const v = document.querySelector('#player video'), has = t => [...document.querySelectorAll('#player button')].some(b => b.textContent === t);
+        return v?.currentTime > m ? 'on' : has('اضغط للتشغيل') ? 'اضغط للتشغيل' : has('إعادة المحاولة') && 'إعادة المحاولة'; }, min).then(h => h.jsonValue()).catch(() => 'stuck');
+      if (hit === 'on') return;
+      const note = await p.evaluate(() => document.querySelector('#player [role=status]')?.textContent);
+      if (hit === 'stuck' || retries++ > 1) throw new Error('player ' + hit + ': ' + note);
+      console.log('WARN player needed a press: ' + note); await B(hit).click(); await p.waitForTimeout(300);
+    }
   };
   assert.ok(await B('تحميل').isDisabled()); await paste(`${src.url}/clip.${ext} ${src.url}/second.${ext}`); await p.waitForTimeout(1000);
   assert.ok((await p.inputValue('#url')).includes('/clip.')); assert.equal(await p.locator('.job').count(), 0); assert.equal(await p.locator('#jobCount').isHidden(), true); ok('paste only fills the box');

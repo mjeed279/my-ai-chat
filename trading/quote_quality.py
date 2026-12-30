@@ -11,7 +11,9 @@ Per symbol and day, 09:30 to 16:00 New York:
 - the time under a defect: from a defective time stamp to the next one (a tie counts if any member is bad);
 - the 100 ms snapshots that rest on a defect, and the share of 5-minute windows (151 snapshots, 2 s apart)
   that hold at least one;
-- the longest silences of trades, and of trades and quotes together; trades whose venue and id came before.
+- the same snapshots and windows for each defect alone (a tie counts for every defect in it);
+- the longest silences of trades, and of trades and quotes together;
+- trades whose venue and id came before: the same print again, or another print under a used id.
 
     python -m trading.quote_quality --out quality.json
 """
@@ -22,6 +24,7 @@ import argparse
 import json
 import os
 import urllib.parse
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from datetime import date
 
@@ -36,12 +39,52 @@ SESSION_NS = 390 * 60 * 10**9
 GRID_NS = 10**8
 WINDOW, STEP = 3000, 20                                               # snapshots: 5 minutes, every 2 s
 KINDS = ("no_price", "empty", "locked", "crossed")
-SILENCES_MS = (250, 1000, 5000)
+SILENCES_MS = (250, 1000, 5000, 15000)
 
 
 def defects(bid, ask, bs, as_) -> np.ndarray:
     """0 = usable, otherwise 1 + the index in ``KINDS``; the first that fits."""
     return np.select([~((bid > 0) & (ask > 0)), ~((bs > 0) & (as_ > 0)), bid == ask, bid > ask], [1, 2, 3, 4], 0)
+
+
+def windows_hit(hit: np.ndarray) -> int:
+    """5-minute windows with at least one marked snapshot."""
+    windows = np.zeros(max(len(hit) - WINDOW, 0), dtype=bool)
+    for k in range(0, WINDOW + 1, STEP):
+        windows |= hit[k:k + len(windows)]
+    return int(windows.sum())
+
+
+def repeats(rows: list) -> dict:
+    """``rows``: (venue, id, time, price, size, everything else), in the order received.
+
+    Every row whose (venue, id) came before is one of: the same row again, the same time, price and size with
+    other fields, or another print. ``left_by_key`` counts the rows that a longer key would still call repeated.
+    """
+    ids, prints, full = {}, set(), set()
+    out = {"identical": 0, "same_print": 0, "other_print": 0}
+    venues, differs, gaps = Counter(), Counter(), []
+    for row in rows:
+        first = ids.get(row[:2])
+        if first is None:
+            ids[row[:2]] = row
+        else:
+            venues[str(row[0])] += 1
+            if row in full:
+                out["identical"] += 1
+            elif row[:5] in prints:
+                out["same_print"] += 1
+            else:
+                out["other_print"] += 1
+                differs["+".join(n for n, a, b in zip(("time", "price", "size"), first[2:5], row[2:5]) if a != b)] += 1
+                gaps.append(abs(row[2] - first[2]) / 1e6)
+        prints.add(row[:5])
+        full.add(row)
+    n = len(rows)
+    return {**out, "by_venue": dict(venues.most_common()), "other_print_differs_in": dict(differs.most_common()),
+            "other_print_gap_ms_median": round(float(np.median(gaps)), 3) if gaps else None,
+            "left_by_key": {"venue_id": n - len(ids), "venue_id_time": n - len({x[:3] for x in rows}),
+                            "venue_id_time_price_size": n - len(prints), "whole_row": n - len(full)}}
 
 
 def quote_report(t: np.ndarray, kind: np.ndarray, end: int = SESSION_NS) -> dict:
@@ -60,9 +103,10 @@ def quote_report(t: np.ndarray, kind: np.ndarray, end: int = SESSION_NS) -> dict
     grid = np.arange(0, end + 1, GRID_NS)
     i = np.searchsorted(at, grid, side="right") - 1
     seen, hit = i >= 0, (i >= 0) & bad[np.maximum(i, 0)]
-    windows = np.zeros(max(len(grid) - WINDOW, 0), dtype=bool)
-    for k in range(0, WINDOW + 1, STEP):
-        windows |= hit[k:k + len(windows)]
+    alone = {}
+    for n, k in enumerate(KINDS):
+        one = seen & np.maximum.reduceat(kind == n + 1, first)[np.maximum(i, 0)]
+        alone[k] = {"snapshots": int(one.sum()), "windows": windows_hit(one)}
     ms = lambda x: round(float(x) / 1e6, 3)  # noqa: E731
     return {"quotes": len(t), **{k: int((kind == n + 1).sum()) for n, k in enumerate(KINDS)},
             "same_time": int(len(t) - len(at)),
@@ -71,7 +115,7 @@ def quote_report(t: np.ndarray, kind: np.ndarray, end: int = SESSION_NS) -> dict
             "episode_ms_max": ms(episodes.max()) if len(episodes) else None,
             "first_bad_s": round(float(at[bad][0]) / 1e9, 3) if bad.any() else None,
             "snapshots": int(seen.sum()), "bad_snapshots": int(hit.sum()),
-            "windows": len(windows), "bad_windows": int(windows.sum())}
+            "windows": max(len(grid) - WINDOW, 0), "bad_windows": windows_hit(hit), "by_kind": alone}
 
 
 def silences(t: np.ndarray, end: int = SESSION_NS) -> dict:
@@ -101,12 +145,13 @@ def symbol_day(client: Client, symbol: str, day: date) -> dict:
         kinds.append(defects(*(np.array([r.get(k) or 0 for r in rows], dtype=float) for k in ("bp", "ap", "bs", "as"))))
     for rows in pages(client, "trades", symbol, day):
         tt.append(_ns([r["t"] for r in rows]) - a)
-        ids += [(r.get("x"), r.get("i")) for r in rows]
+        ids += [(r.get("x"), r.get("i"), int(n), r.get("p"), r.get("s"),
+                 json.dumps({k: v for k, v in r.items() if k not in "xitps"}, sort_keys=True)) for r, n in zip(rows, tt[-1])]
     q, k, t = np.concatenate(qt), np.concatenate(kinds), np.concatenate(tt)
     back = int((np.diff(q) < 0).sum())
     order = np.argsort(q, kind="stable")
     return {"symbol": symbol, "day": str(day), "out_of_order": back, **quote_report(q[order], k[order]),
-            "trades": len(t), "repeated_trade_ids": len(ids) - len(set(ids)),
+            "trades": len(t), "repeated_trades": repeats(ids),
             "trade_silence": silences(t), "any_silence": silences(np.r_[q, t])}
 
 

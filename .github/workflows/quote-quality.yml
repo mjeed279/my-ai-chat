@@ -1,0 +1,40 @@
+name: SIP quote quality (read-only)
+# Counts locked, crossed and empty best bid/offers on three fixed days of 2021 (trading/quote_quality.py).
+# No returns, no orders. Started by hand only, and it refuses to run while the market is open.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: quote-quality
+  cancel-in-progress: false
+jobs:
+  count:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    env:
+      ALPACA_PAPER_KEY_ID: ${{ secrets.ALPACA_PAPER_KEY_ID }}
+      ALPACA_PAPER_SECRET: ${{ secrets.ALPACA_PAPER_SECRET }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: |
+          pip install -q --require-hashes --only-binary :all: -r trading/requirements-ml.lock.txt
+      - name: Count
+        run: |
+          set -o pipefail
+          python -m trading.quote_quality --out quality.json | tee quality.txt
+      - name: Summary, also of a run that failed
+        if: always()
+        run: |
+          for f in quality.txt; do [ ! -s "$f" ] || { echo '```'; tail -c 200000 "$f"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"; done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quote-quality
+          path: quality.*
+          retention-days: 90

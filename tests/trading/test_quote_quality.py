@@ -1,0 +1,73 @@
+"""Synthetic quotes and a fake server only."""
+import unittest
+from datetime import date
+
+import numpy as np
+
+from trading import quote_quality as Q
+from trading.flow import Client, _rfc, session_open_ns
+from trading.guard import LiveTradingBlocked
+
+MS = 10**6
+
+
+class QuoteQuality(unittest.TestCase):
+    def test_defects(self):
+        rows = [(100, 101, 1, 1), (100, 100, 1, 1), (101, 100, 1, 1), (100, 101, 0, 1), (100, 101, 1, 0), (0, 101, 0, 1), (100, 0, 1, 1)]
+        self.assertEqual(Q.defects(*np.array(rows, float).T).tolist(), [0, 3, 4, 2, 2, 1, 1])
+
+    def test_time_and_snapshots(self):
+        # locked 150..350 ms (two quotes, one episode), a tie at 500 with one bad member until 501
+        t = np.array([0, 150, 200, 350, 500, 500, 501]) * MS
+        for tie in ([3, 0], [0, 3]):
+            r = Q.quote_report(t, np.array([0, 3, 3, 0, *tie, 0]), 1000 * MS)
+            self.assertEqual((r["bad_ms"], r["episodes"], r["episode_ms_max"], r["same_time"], r["locked"]), (201, 2, 200, 1, 3))
+            self.assertEqual((r["snapshots"], r["bad_snapshots"], r["first_bad_s"]), (11, 3, .15))       # 200, 300, 500
+
+    def test_defect_until_the_end(self):
+        r = Q.quote_report(np.array([100, 900]) * MS, np.array([0, 4]), 1000 * MS)
+        self.assertEqual((r["bad_ms"], r["snapshots"], r["bad_snapshots"]), (100, 10, 2))
+
+    def test_windows(self):
+        # one bad snapshot at index 3020 of 6021: only windows that step on it
+        end = 6020 * 100 * MS
+        t = np.array([0, 3020 * 100, 3020 * 100 + 1]) * MS
+        r = Q.quote_report(t, np.array([0, 3, 0]), end)
+        want = sum(any(s + k == 3020 for k in range(0, 3001, 20)) for s in range(3021))
+        self.assertEqual((r["windows"], r["bad_windows"]), (3021, want))
+
+    def test_refuses_disorder(self):
+        for t in ([2, 1], [-1, 1], [0, 2000 * MS]):
+            with self.assertRaises(ValueError):
+                Q.quote_report(np.array(t), np.zeros(2, int), 1000 * MS)
+
+    def test_silences(self):
+        r = Q.silences(np.array([300, 100]) * MS, 2000 * MS)
+        self.assertEqual((r["max_ms"], r["over_250_ms"], r["over_1000_ms"], r["over_5000_ms"]), (1700, 1, 1, 0))
+
+    def test_symbol_day_reads_every_page(self):
+        day = date(2021, 3, 10)
+        a = session_open_ns(day)
+        quote = lambda ms, b, k: {"t": _rfc(a + ms * MS), "bp": b, "ap": k, "bs": 1, "as": 1}  # noqa: E731
+        trade = lambda ms, i: {"t": _rfc(a + ms * MS), "x": "V", "i": i, "p": 100, "s": 1}  # noqa: E731
+        urls = []
+
+        def get(url, headers):
+            urls.append(url)
+            two = "page_token=n" in url
+            if "/quotes" in url:
+                return {"quotes": {"SPY": [quote(20, 100, 100)] if two else [quote(0, 100, 101)]}, "next_page_token": None if two else "n"}
+            return {"trades": {"SPY": [trade(5, 1), trade(6, 1)]}, "next_page_token": None}
+
+        r = Q.symbol_day(Client("PKTEST", "s", getter=get, sleep=lambda s: None), "SPY", day)
+        self.assertEqual((r["quotes"], r["locked"], r["trades"], r["repeated_trade_ids"], len(urls)), (2, 1, 2, 1, 3))
+        self.assertTrue(all(u.startswith("https://data.alpaca.markets/") and "2021-03-10" in u for u in urls))
+
+    def test_paper_keys_only_and_days_before_2022(self):
+        with self.assertRaises(LiveTradingBlocked):
+            Client("AKLIVE", "s")
+        self.assertTrue(all(d < date(2022, 1, 1) and d.weekday() < 5 for d in Q.DAYS))
+
+
+if __name__ == "__main__":
+    unittest.main()

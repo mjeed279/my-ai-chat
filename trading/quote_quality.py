@@ -15,7 +15,12 @@ Per symbol and day, 09:30 to 16:00 New York:
 - the longest silences of trades, and of trades and quotes together;
 - trades whose venue and id came before: the same print again, or another print under a used id.
 
+With ``--silence-days``, only the silences of trades, on the second Wednesday of the other months of 2021.
+Trades and quotes together are never silent for longer than trades alone, so a day whose trades pause for at
+most 5 s is also inside a 5 s limit on both.
+
     python -m trading.quote_quality --out quality.json
+    python -m trading.quote_quality --silence-days --out quality.json
 """
 
 from __future__ import annotations
@@ -35,6 +40,8 @@ from .flow import DATA, Client, _ns, _rfc, market_busy, session_open_ns
 
 SYMBOLS = ("SPY", "QQQ", "IWM")
 DAYS = (date(2021, 3, 10), date(2021, 6, 9), date(2021, 10, 13))      # ordinary full sessions, fixed in advance
+# Fixed on 2026-12-30 before the first look: the second Wednesday of every month without the days above. All full sessions.
+SILENCE_DAYS = tuple(d for d in (date(2021, m, 8 + (2 - date(2021, m, 1).weekday()) % 7) for m in range(1, 13)) if d not in DAYS)
 SESSION_NS = 390 * 60 * 10**9
 GRID_NS = 10**8
 WINDOW, STEP = 3000, 20                                               # snapshots: 5 minutes, every 2 s
@@ -119,8 +126,9 @@ def quote_report(t: np.ndarray, kind: np.ndarray, end: int = SESSION_NS) -> dict
 
 
 def silences(t: np.ndarray, end: int = SESSION_NS) -> dict:
-    gap = np.diff(np.r_[0, np.sort(t), end]) / 1e6
-    return {"max_ms": round(float(gap.max()), 3), **{f"over_{m}_ms": int((gap > m).sum()) for m in SILENCES_MS}}
+    at = np.r_[0, np.sort(t), end]
+    gap = np.diff(at) / 1e6
+    return {"max_ms": round(float(gap.max()), 3), "max_from_s": round(float(at[gap.argmax()]) / 1e9, 3), **{f"over_{m}_ms": int((gap > m).sum()) for m in SILENCES_MS}}
 
 
 def pages(client: Client, kind: str, symbol: str, day: date):
@@ -155,17 +163,27 @@ def symbol_day(client: Client, symbol: str, day: date) -> dict:
             "trade_silence": silences(t), "any_silence": silences(np.r_[q, t])}
 
 
+def silence_day(client: Client, symbol: str, day: date) -> dict:
+    a = session_open_ns(day)
+    t = np.concatenate([np.zeros(0, "int64"), *(_ns([r["t"] for r in rows]) - a for rows in pages(client, "trades", symbol, day) if rows)])
+    if len(t) == 0:
+        raise ValueError(f"no trades for {symbol} on {day}")
+    return {"symbol": symbol, "day": str(day), "trades": len(t), "trade_silence": silences(t)}
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--silence-days", action="store_true", help="only trade silences, on SILENCE_DAYS")
     args = ap.parse_args(argv)
+    count, days = (silence_day, SILENCE_DAYS) if args.silence_days else (symbol_day, DAYS)
     if market_busy():
         print("the market is open: the paper runner needs the request budget")
         return 1
     client = Client(os.environ.get("ALPACA_PAPER_KEY_ID", ""), os.environ.get("ALPACA_PAPER_SECRET", ""))
     out = []
     with ThreadPoolExecutor(len(SYMBOLS)) as pool:
-        for r in pool.map(lambda x: symbol_day(client, *x), [(s, d) for d in DAYS for s in SYMBOLS]):
+        for r in pool.map(lambda x: count(client, *x), [(s, d) for d in days for s in SYMBOLS]):
             out.append(r)
             print(json.dumps(r), flush=True)
             with open(args.out, "w", encoding="utf-8") as f:

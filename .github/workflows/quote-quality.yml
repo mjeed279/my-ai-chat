@@ -1,8 +1,13 @@
 name: SIP quote quality (read-only)
 # Counts locked, crossed and empty best bid/offers on three fixed days of 2021 (trading/quote_quality.py).
-# No returns, no orders. Started by hand only, and it refuses to run while the market is open.
+# With silence_days: only the silences of trades, on nine other fixed days. No returns, no orders. Started by hand only, and it refuses to run while the market is open.
 on:
   workflow_dispatch:
+    inputs:
+      silence_days:
+        description: Only trade silences, on the second Wednesdays of 2021
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -25,9 +30,11 @@ jobs:
       - run: |
           pip install -q --require-hashes --only-binary :all: -r trading/requirements-ml.lock.txt
       - name: Count
+        env:
+          MODE: ${{ inputs.silence_days && '--silence-days' || '' }}
         run: |
           set -o pipefail
-          python -m trading.quote_quality --out quality.json | tee quality.txt
+          python -m trading.quote_quality $MODE --out quality.json | tee quality.txt
       - name: Summary, also of a run that failed
         if: always()
         run: |

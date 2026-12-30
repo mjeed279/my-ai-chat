@@ -82,6 +82,26 @@ class QuoteQuality(unittest.TestCase):
         self.assertEqual((r["quotes"], r["locked"], r["trades"], r["repeated_trades"]["other_print"], len(urls)), (2, 1, 2, 1, 3))
         self.assertTrue(all(u.startswith("https://data.alpaca.markets/") and "2021-03-10" in u for u in urls))
 
+    def test_silence_days(self):
+        self.assertEqual([(d.month, d.day) for d in Q.SILENCE_DAYS],
+                         [(1, 13), (2, 10), (4, 14), (5, 12), (7, 14), (8, 11), (9, 8), (11, 10), (12, 8)])
+        self.assertTrue(all(d.year == 2021 and d.weekday() == 2 for d in Q.SILENCE_DAYS))
+        day = Q.SILENCE_DAYS[0]
+        a, urls = session_open_ns(day), []
+
+        def get(url, headers):
+            urls.append(url)
+            two = "page_token=n" in url
+            at = range(20, 23401, 2) if two else (0, 2, 4)          # silent from 4 s to 20 s, across the pages
+            return {"trades": {"QQQ": [{"t": _rfc(a + s * 1000 * MS - (s == 23400))} for s in at]}, "next_page_token": None if two else "n"}
+
+        r = Q.silence_day(Client("PKTEST", "s", getter=get, sleep=lambda s: None), "QQQ", day)
+        s = r["trade_silence"]
+        self.assertEqual((s["max_ms"], s["max_from_s"], s["over_5000_ms"], s["over_15000_ms"]), (16000, 4, 1, 1))
+        self.assertTrue(len(urls) == 2 and all("/trades?" in u for u in urls))
+        with self.assertRaises(ValueError):
+            Q.silence_day(Client("PKTEST", "s", getter=lambda u, h: {"trades": {}}, sleep=lambda s: None), "QQQ", day)
+
     def test_paper_keys_only_and_days_before_2022(self):
         with self.assertRaises(LiveTradingBlocked):
             Client("AKLIVE", "s")

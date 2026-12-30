@@ -36,6 +36,25 @@ class QuoteQuality(unittest.TestCase):
         want = sum(any(s + k == 3020 for k in range(0, 3001, 20)) for s in range(3021))
         self.assertEqual((r["windows"], r["bad_windows"]), (3021, want))
 
+    def test_each_defect_alone(self):
+        # locked at snapshot 3020, crossed at 3021, and a tie at 3022 that holds both
+        end = 6020 * 100 * MS
+        t = np.array([0, 302000, 302001, 302100, 302101, 302200, 302200, 302201]) * MS
+        r = Q.quote_report(t, np.array([0, 3, 0, 4, 0, 3, 4, 0]), end)
+        near = lambda *at: sum(any(s + k in at for k in range(0, 3001, 20)) for s in range(3021))  # noqa: E731
+        self.assertEqual(r["by_kind"]["locked"], {"snapshots": 2, "windows": near(3020, 3022)})
+        self.assertEqual(r["by_kind"]["crossed"], {"snapshots": 2, "windows": near(3021, 3022)})
+        self.assertEqual((r["by_kind"]["empty"]["windows"], r["bad_windows"]), (0, near(3020, 3021, 3022)))
+
+    def test_repeats(self):
+        a = ("V", 1, 5 * MS, 100, 10, "{}")
+        rows = [a, a, a[:5] + ("late",), ("V", 1, 9 * MS, 100, 20, "{}"), ("P", 1, *a[2:]), ("V", 2, *a[2:])]
+        r = Q.repeats(rows)
+        self.assertEqual((r["identical"], r["same_print"], r["other_print"]), (1, 1, 1))
+        self.assertEqual((r["by_venue"], r["other_print_differs_in"], r["other_print_gap_ms_median"]), ({"V": 3}, {"time+size": 1}, 4))
+        self.assertEqual(r["left_by_key"], {"venue_id": 3, "venue_id_time": 2, "venue_id_time_price_size": 2, "whole_row": 1})
+        self.assertIsNone(Q.repeats([a])["other_print_gap_ms_median"])
+
     def test_refuses_disorder(self):
         for t in ([2, 1], [-1, 1], [0, 2000 * MS]):
             with self.assertRaises(ValueError):
@@ -60,7 +79,7 @@ class QuoteQuality(unittest.TestCase):
             return {"trades": {"SPY": [trade(5, 1), trade(6, 1)]}, "next_page_token": None}
 
         r = Q.symbol_day(Client("PKTEST", "s", getter=get, sleep=lambda s: None), "SPY", day)
-        self.assertEqual((r["quotes"], r["locked"], r["trades"], r["repeated_trade_ids"], len(urls)), (2, 1, 2, 1, 3))
+        self.assertEqual((r["quotes"], r["locked"], r["trades"], r["repeated_trades"]["other_print"], len(urls)), (2, 1, 2, 1, 3))
         self.assertTrue(all(u.startswith("https://data.alpaca.markets/") and "2021-03-10" in u for u in urls))
 
     def test_paper_keys_only_and_days_before_2022(self):

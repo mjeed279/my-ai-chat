@@ -15,9 +15,10 @@ Per symbol and day, 09:30 to 16:00 New York:
 - the longest silences of trades, and of trades and quotes together;
 - trades whose venue and id came before: the same print again, or another print under a used id.
 
-With ``--silence-days``, only the silences of trades, on the second Wednesday of the other months of 2021.
-Trades and quotes together are never silent for longer than trades alone, so a day whose trades pause for at
-most 5 s is also inside a 5 s limit on both.
+With ``--silence-days``, only silences, on the second Wednesday of the other months of 2021. Trades and quotes
+together are never silent for longer than trades alone, so every joint silence over 5 s lies inside a trade
+silence over 5 s: only the quotes inside those are read. ``joint_silence`` counts exactly what is over 5 s;
+its ``max_ms`` is the day's longest only when it is over 5 s, otherwise the day's longest is at most 5 s.
 
     python -m trading.quote_quality --out quality.json
     python -m trading.quote_quality --silence-days --out quality.json
@@ -47,6 +48,7 @@ GRID_NS = 10**8
 WINDOW, STEP = 3000, 20                                               # snapshots: 5 minutes, every 2 s
 KINDS = ("no_price", "empty", "locked", "crossed")
 SILENCES_MS = (250, 1000, 5000, 15000)
+JOINT_MS = 5000                                                       # the limit on quotes and trades together
 
 
 def defects(bid, ask, bs, as_) -> np.ndarray:
@@ -131,11 +133,12 @@ def silences(t: np.ndarray, end: int = SESSION_NS) -> dict:
     return {"max_ms": round(float(gap.max()), 3), "max_from_s": round(float(at[gap.argmax()]) / 1e9, 3), **{f"over_{m}_ms": int((gap > m).sum()) for m in SILENCES_MS}}
 
 
-def pages(client: Client, kind: str, symbol: str, day: date):
-    """One page at a time: a day of quotes is millions of rows. The first instant after 16:00 is left out."""
+def pages(client: Client, kind: str, symbol: str, day: date, start: int = 0, end: int = SESSION_NS - 1):
+    """One page at a time: a day of quotes is millions of rows. ``start`` and ``end``: nanoseconds after the open,
+    both included. The first instant after 16:00 is left out."""
     a, token, seen = session_open_ns(day), None, set()
     while True:
-        q = {"symbols": symbol, "start": _rfc(a), "end": _rfc(a + SESSION_NS - 1), "feed": "sip", "limit": 10000, "sort": "asc"}
+        q = {"symbols": symbol, "start": _rfc(a + start), "end": _rfc(a + min(end, SESSION_NS - 1)), "feed": "sip", "limit": 10000, "sort": "asc"}
         if token:
             q["page_token"] = token
         page = client.get(f"{DATA}/{kind}?" + urllib.parse.urlencode(q))
@@ -163,18 +166,35 @@ def symbol_day(client: Client, symbol: str, day: date) -> dict:
             "trade_silence": silences(t), "any_silence": silences(np.r_[q, t])}
 
 
+def joint_silences(client: Client, symbol: str, day: date, t: np.ndarray) -> dict:
+    """``t``: the day's trades. Reads the quotes inside every trade silence over ``JOINT_MS``."""
+    a, at = session_open_ns(day), np.r_[0, np.sort(t), SESSION_NS]
+    limit, gaps, looked, quotes = JOINT_MS * 10**6, [], 0, 0
+    for i in np.flatnonzero(np.diff(at) > limit):
+        lo, hi = int(at[i]), int(at[i + 1])
+        q = np.concatenate([np.zeros(0, "int64"), *(_ns([r["t"] for r in rows]) - a for rows in pages(client, "quotes", symbol, day, lo, hi) if rows)])
+        if len(q) and (q.min() < lo or q.max() > hi):
+            raise ValueError("a quote outside the window that was asked for")
+        edges = np.r_[lo, np.sort(q), hi]
+        gaps += zip(np.diff(edges).tolist(), edges[:-1].tolist())
+        looked, quotes = looked + 1, quotes + len(q)
+    longest, start = max(gaps, default=(None, None), key=lambda g: g[0])
+    return {"trade_silences_read": looked, "quotes_read": quotes, f"over_{JOINT_MS}_ms": sum(g > limit for g, _ in gaps),
+            "max_ms": None if longest is None else round(longest / 1e6, 3), "max_from_s": None if start is None else round(start / 1e9, 3)}
+
+
 def silence_day(client: Client, symbol: str, day: date) -> dict:
     a = session_open_ns(day)
     t = np.concatenate([np.zeros(0, "int64"), *(_ns([r["t"] for r in rows]) - a for rows in pages(client, "trades", symbol, day) if rows)])
     if len(t) == 0:
         raise ValueError(f"no trades for {symbol} on {day}")
-    return {"symbol": symbol, "day": str(day), "trades": len(t), "trade_silence": silences(t)}
+    return {"symbol": symbol, "day": str(day), "trades": len(t), "trade_silence": silences(t), "joint_silence": joint_silences(client, symbol, day, t)}
 
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", required=True)
-    ap.add_argument("--silence-days", action="store_true", help="only trade silences, on SILENCE_DAYS")
+    ap.add_argument("--silence-days", action="store_true", help="only silences, on SILENCE_DAYS")
     args = ap.parse_args(argv)
     count, days = (silence_day, SILENCE_DAYS) if args.silence_days else (symbol_day, DAYS)
     if market_busy():

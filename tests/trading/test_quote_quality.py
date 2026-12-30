@@ -92,15 +92,43 @@ class QuoteQuality(unittest.TestCase):
         def get(url, headers):
             urls.append(url)
             two = "page_token=n" in url
+            if "/quotes?" in url:                                    # 4 (kept), 6, 13.5, 20: 7.5 s is the longest
+                return {"quotes": {"QQQ": [{"t": _rfc(a + int(s * 1000) * MS)} for s in ((13.5, 20) if two else (4, 6))]},
+                        "next_page_token": None if two else "n"}
             at = range(20, 23401, 2) if two else (0, 2, 4)          # silent from 4 s to 20 s, across the pages
             return {"trades": {"QQQ": [{"t": _rfc(a + s * 1000 * MS - (s == 23400))} for s in at]}, "next_page_token": None if two else "n"}
 
         r = Q.silence_day(Client("PKTEST", "s", getter=get, sleep=lambda s: None), "QQQ", day)
         s = r["trade_silence"]
         self.assertEqual((s["max_ms"], s["max_from_s"], s["over_5000_ms"], s["over_15000_ms"]), (16000, 4, 1, 1))
-        self.assertTrue(len(urls) == 2 and all("/trades?" in u for u in urls))
+        self.assertEqual(r["joint_silence"], {"trade_silences_read": 1, "quotes_read": 4, "over_5000_ms": 2, "max_ms": 7500, "max_from_s": 6})
+        self.assertEqual([k in u for u in urls for k in ("/trades?", "/quotes?")], [True, False] * 2 + [False, True] * 2)
+        self.assertIn("start=" + Q.urllib.parse.quote(_rfc(a + 4000 * MS)), urls[2])
+        self.assertIn("end=" + Q.urllib.parse.quote(_rfc(a + 20000 * MS)), urls[2])
         with self.assertRaises(ValueError):
             Q.silence_day(Client("PKTEST", "s", getter=lambda u, h: {"trades": {}}, sleep=lambda s: None), "QQQ", day)
+
+    def test_joint_silences_match_the_whole_day(self):
+        # against the longest silence counted from every quote and trade of the day; 1 s units, also at the open and the close
+        day, rng = Q.SILENCE_DAYS[0], np.random.default_rng(7)
+        a = session_open_ns(day)
+        for _ in range(20):
+            t, q = (np.sort(rng.choice(23400, n, replace=False)) * 1000 * MS for n in (4000, 6000))
+
+            def get(url, headers):
+                ask = Q.urllib.parse.parse_qs(Q.urllib.parse.urlsplit(url).query)
+                lo, hi = (Q._ns([ask[k][0]])[0] - a for k in ("start", "end"))
+                return {"quotes": {"SPY": [{"t": _rfc(a + int(x))} for x in q[np.searchsorted(q, lo):np.searchsorted(q, hi, side="right")]]}}
+
+            r = Q.joint_silences(Client("PKTEST", "s", getter=get, sleep=lambda s: None), "SPY", day, t)
+            whole = Q.silences(np.r_[q, t])
+            self.assertGreater(whole["over_5000_ms"], 0)
+            self.assertEqual((r["over_5000_ms"], r["max_ms"]), (whole["over_5000_ms"], whole["max_ms"]))
+
+    def test_no_long_trade_silence_reads_no_quotes(self):
+        t = np.arange(0, 23401, 5) * 1000 * MS
+        r = Q.joint_silences(Client("PKTEST", "s", getter=lambda u, h: self.fail(u)), "SPY", Q.SILENCE_DAYS[0], t)
+        self.assertEqual((r["trade_silences_read"], r["over_5000_ms"], r["max_ms"]), (0, 0, None))
 
     def test_paper_keys_only_and_days_before_2022(self):
         with self.assertRaises(LiveTradingBlocked):

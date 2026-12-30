@@ -1,0 +1,17 @@
+{
+ "result": {
+  "day": "2026-12-29",
+  "matched": true,
+  "reasons": [],
+  "executions": 0,
+  "positions": 0,
+  "others": 0,
+  "states": {},
+  "raw_hmac": {
+   "executions": "988999fdb65785ca94582b95144f3b6f99400d019ba0d47789314f07a149cb87",
+   "logs": "c37b31f2e454544e0ffb46018d954a2df78cd13ed5f4ae139283a09cb2f09503",
+   "orders": "988999fdb65785ca94582b95144f3b6f99400d019ba0d47789314f07a149cb87"
+  },
+  "config_commit": "bb4725db681332d9fc11a58052b115e27453aae5"
+ }
+}

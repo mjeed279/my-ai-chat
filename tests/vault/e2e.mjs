@@ -6,11 +6,20 @@ import { mkdtempSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { boot, source, SETUP } from './harness.mjs';
-const pw = createRequire(new URL('../../vault/', import.meta.url))('playwright'), kind = process.argv[2] || 'chromium', cr = kind === 'chromium', shots = process.env.SHOTS;
+const need = createRequire(new URL('../../vault/', import.meta.url)), { Response: MfResponse, fetch: mfFetch } = need('miniflare');
+const pw = need('playwright'), kind = process.argv[2] || 'chromium', cr = kind === 'chromium', shots = process.env.SHOTS;
 const dir = mkdtempSync(path.join(tmpdir(), 'vault-e2e-')), PW = 'browser test password only';
 const vid = (n, d) => { execFileSync('ffmpeg', ['-v', 'error', '-f', 'lavfi', '-i', `testsrc2=s=854x480:r=25:d=${d}`, '-f', 'lavfi', '-i', `sine=330:d=${d}`, ...(cr ? ['-c:v', 'libvpx', '-b:v', '3M', '-deadline', 'realtime', '-cpu-used', '8', '-c:a', 'libopus'] : ['-c:v', 'libx264', '-b:v', '3M', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-movflags', '+faststart']), path.join(dir, n)]); return readFileSync(path.join(dir, n)); };
 const ext = cr ? 'webm' : 'mp4', src = await source({ ['/clip.' + ext]: vid('clip.' + ext, 60), ['/second.' + ext]: vid('second.' + ext, 5) });
-const srv = await boot({}, cr ? {} : { https: true }), url = srv.url.replace('127.0.0.1', 'localhost');
+// A slow stand-in for video.twimg.com; everything else reaches the local source as before.
+let xHits = 0; const X_SIZE = 12e6;
+const outboundService = q => {
+  if (new URL(q.url).hostname !== 'video.twimg.com') return mfFetch(q);
+  xHits++; const from = +(/bytes=(\d+)/.exec(q.headers.get('range') || '')?.[1] || 0); let at = from;
+  return new MfResponse(new ReadableStream({ async pull(c) { if (at >= X_SIZE) return c.close(); await new Promise(r => setTimeout(r, 40)); const n = Math.min(131072, X_SIZE - at); c.enqueue(new Uint8Array(n)); at += n; } }),
+    { status: 206, headers: { 'content-type': 'video/mp4', 'content-range': `bytes ${from}-${X_SIZE - 1}/${X_SIZE}`, 'content-length': String(X_SIZE - from) } });
+};
+const srv = await boot({}, { outboundService, ...(cr ? {} : { https: true }) }), url = srv.url.replace('127.0.0.1', 'localhost');
 const b = await pw[kind].launch({ executablePath: process.env.CHROME || undefined, args: cr ? ['--autoplay-policy=no-user-gesture-required'] : [] });
 const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: cr, hasTouch: true, locale: 'ar', ignoreHTTPSErrors: !cr, colorScheme: 'dark' }), p = await ctx.newPage(), errs = [];
 p.on('pageerror', e => errs.push(e.message)); p.on('console', m => m.type() === 'error' && !/status of (401|403|404|409)/.test(m.text()) && errs.push(m.text())); p.setDefaultTimeout(30000);
@@ -18,8 +27,10 @@ const ok = m => console.log('ok  ' + m), shot = async n => shots && (mkdirSync(s
 let cdp; if (cr) { cdp = await ctx.newCDPSession(p); await cdp.send('WebAuthn.enable'); await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', ctap2Version: 'ctap2_1', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, hasPrf: true, automaticPresenceSimulation: true } }); }
 try {
   await p.goto(url + '/#setup=' + SETUP); await p.fill('#p1', PW); await p.fill('#p2', PW); assert.ok(!p.url().includes('setup')); const rec = await p.textContent('code.key'); await shot('1-setup'); await p.check('#saved'); await B('إنشاء الخزنة').click(); await p.waitForSelector('#app:not([hidden])'); ok('setup');
-  const paste = t => p.evaluate(t => { const u = document.querySelector('#url'); u.focus(); u.value = t; u.dispatchEvent(new ClipboardEvent('paste')); }, t);
-  await paste(`${src.url}/clip.${ext} ${src.url}/second.${ext}`); await p.waitForFunction(() => [...document.querySelectorAll('.job .ok')].length === 2); await shot('2-jobs'); ok('paste starts two downloads with no button');
+  const paste = t => p.evaluate(t => { const u = document.querySelector('#url'), d = new DataTransfer(); d.setData('text/plain', t); u.focus(); const e = new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }); if (u.dispatchEvent(e)) { u.value = t; u.dispatchEvent(new Event('input')); } }, t);
+  assert.ok(await B('تحميل').isDisabled()); await paste(`${src.url}/clip.${ext} ${src.url}/second.${ext}`); await p.waitForTimeout(1000);
+  assert.ok((await p.inputValue('#url')).includes('/clip.')); assert.equal(await p.locator('.job').count(), 0); assert.equal(await p.locator('#jobCount').isHidden(), true); ok('paste only fills the box');
+  await B('تحميل').click(); await p.waitForFunction(() => [...document.querySelectorAll('.job .ok')].length === 2); await shot('2-jobs'); ok('the button starts two downloads');
   await p.getByRole('tab', { name: 'المكتبة' }).click(); await p.waitForSelector('.file'); assert.equal(await p.locator('.file').count(), 2);
   await p.getByRole('button', { name: `فتح clip.${ext}` }).click(); const v = p.locator('video');
   await p.waitForFunction(() => document.querySelector('video')?.currentTime > 1); ok('encrypted video plays');
@@ -38,7 +49,11 @@ try {
   await p.fill('#search', 'خاصة'); await p.waitForFunction(() => document.querySelectorAll('.file').length === 1); await p.fill('#search', ''); ok('rename, folder, favourite, search');
   if (cr) { const d = p.waitForEvent('download'); await menu('ملاحظة خاصة'); await B('حفظ نسخة على الجهاز').click(); assert.equal(readFileSync(await (await d).path(), 'utf8').length, 2400000); ok('save a copy decrypts correctly'); }
   await menu('ملاحظة خاصة'); await B('نقل إلى المحذوفات').click(); await p.locator('#folders').getByText(/المحذوفات/).click(); await menu('ملاحظة خاصة'); await B('استعادة').click(); await p.locator('#folders').getByText('الكل').click(); await p.waitForFunction(() => document.querySelectorAll('.file').length === 4); await shot('5-library'); ok('trash and restore');
-  await paste(`${src.url}/clip.${ext}`); await p.getByText('موجود لديك مسبقاً').waitFor(); ok('duplicate refused');
+  await paste(`${src.url}/clip.${ext}`); await B('تحميل').click(); await p.getByText('الفيديو موجود في المكتبة أو المحذوفات').waitFor(); ok('duplicate refused');
+  await ctx.route('https://api.fxtwitter.com/**', r => r.fulfill({ headers: { 'access-control-allow-origin': '*' }, json: { tweet: { id: '1234567890', media: { videos: [{ url: 'https://video.twimg.com/ext/720x1280/a.mp4', width: 720, height: 1280 }] } } } }));
+  await p.evaluate(() => { window.pcts = []; const f = () => { const m = document.querySelector('#meter'), n = m.hidden ? null : +m.getAttribute('aria-valuenow'); if (n !== null && n !== window.pcts.at(-1)) window.pcts.push(n); requestAnimationFrame(f); }; f(); });
+  await paste('https://x.com/a/status/1234567890?s=46'); await p.waitForTimeout(500); assert.equal(xHits, 0); await B('تحميل').click(); await p.locator('#activity').getByText('100%').waitFor(); await shot('5b-progress');
+  const pcts = await p.evaluate(() => window.pcts); assert.ok(pcts.filter(n => n > 0 && n < 100).length >= 2 && pcts.at(-1) === 100 && pcts.every((n, i) => !i || n > pcts[i - 1]), pcts.join()); await p.locator('#jobs').getByText('X-1234567890.mp4').waitFor(); ok('X video: percentage climbs to 100 (' + pcts.join() + ')');
   await p.getByRole('tab', { name: 'الإعدادات' }).click(); await p.getByText('مساحة التخزين').waitFor(); await shot('6-settings');
   if (cr) { await B('تفعيل Face ID').click(); await p.getByText('فُعّل الفتح بـ Face ID').waitFor(); await B('قفل').click(); await B('فتح بـ Face ID').click(); await p.waitForSelector('#app:not([hidden])'); await p.waitForSelector('.file'); ok('passkey (PRF) unlocks and decrypts'); }
   await B('قفل').click(); await p.waitForSelector('#pw'); await shot('7-locked'); assert.equal(await p.locator('.file').count(), 0); assert.equal(await p.evaluate(() => fetch('/api/list', { headers: { 'x-vault': '1' } }).then(r => r.status)), 401);

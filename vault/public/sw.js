@@ -44,8 +44,10 @@ async function serve(req, id, save) {
   let a = 0, b = f.size - 1;
   if (m && (m[1] || m[2])) { if (m[1]) { a = +m[1]; if (m[2]) b = Math.min(b, +m[2]); } else a = Math.max(0, f.size - +m[2]); }
   if (a > b || a >= f.size) return new Response(null, { status: 416, headers: { 'content-range': `bytes */${f.size}` } });
+  const bounded = !save && req.method==='GET' && m && m[1] && new URL(req.url).searchParams.get('slice')==='1';
+  if (bounded) b = Math.min(b, (Math.floor(a/CHUNK)+1)*CHUNK-1);
   let i = Math.floor(a / CHUNK), pos = a;
-  const body = new ReadableStream({
+  const body = req.method==='HEAD' ? null : (bounded || b-a<65536) && Math.floor(b/CHUNK)===i ? (await chunk(f,i)).slice(a-i*CHUNK,b+1-i*CHUNK) : new ReadableStream({
     async pull(c) {
       try {
         const d = await chunk(f, i), s = i * CHUNK, part = d.slice(pos - s, Math.min(d.length, b + 1 - s));
@@ -56,7 +58,7 @@ async function serve(req, id, save) {
   }, { highWaterMark: 0 });
   h['content-length'] = String(b - a + 1);
   if (m) h['content-range'] = `bytes ${a}-${b}/${f.size}`;
-  return new Response(body, { status: m ? 206 : 200, headers: h });
+  return new Response(req.method==='HEAD' ? null : body, { status: m ? 206 : 200, headers: h });
 }
 self.addEventListener('fetch', e => {
   const m = /^\/v\/([0-9a-f]{32})(\/save)?$/.exec(new URL(e.request.url).pathname);

@@ -3,7 +3,7 @@
 // cloud downloads from alarms, so a download continues when the phone is locked or Safari is closed.
 import { DurableObject } from 'cloudflare:workers';
 import { CHUNK, OVERHEAD, random, b64, hex, sha256, fileKeyFromRaw, seal, sealJSON, wrapFileKey, unb64 } from './public/crypto.js';
-import { Permanent, checkUrl, classify, resolveTikTok, safeFetch } from './engine.js';
+import { Permanent, checkUrl, classify, safeFetch } from './engine.js';
 import HTML from './public/index.html?text';
 import CSS from './public/style.css?text';
 import APP from './public/app.js?text';
@@ -20,6 +20,8 @@ class Http extends Error { constructor(status, msg, extra) { super(msg); this.st
 const fail = (s, m, x) => { throw new Http(s, m, x); };
 const isId = s => /^[0-9a-f]{32}$/.test(s || '');
 const str = (s, max) => typeof s === 'string' && s.length > 0 && s.length <= max ? s : fail(400, 'بيانات غير صالحة');
+const X_MEDIA = 'https://video.twimg.com', isXMedia = u => u.origin === X_MEDIA && /[.]mp4$/i.test(u.pathname) && u.href.length <= 4000;
+const refuse = m => { throw Object.assign(new Permanent(m), { final: true }); };
 const chunksOf = size => Math.max(1, Math.ceil(size / CHUNK));
 
 export class VaultDO extends DurableObject {
@@ -115,7 +117,7 @@ export class VaultDO extends DurableObject {
     const runners = this.q('SELECT id,name,seen,info FROM runners');
     return {
       files: this.q("SELECT id,size,key,meta,thumb IS NOT NULL AS thumb,created,trashed FROM files WHERE state='ready' ORDER BY created DESC"),
-      jobs: this.o_jobs().jobs, library: this.get('library') || null, runners, online: runners.some(r => r.seen > now() - RUNNER_LEASE),
+      jobs: this.o_jobs().jobs, library: this.get('library') || null, runners,
       storage: { limit: this.limit(), used: this.used(), backend: 'Cloudflare Durable Objects' },
     };
   }
@@ -161,14 +163,27 @@ export class VaultDO extends DurableObject {
   // ---- download jobs ----
   job(id) { return this.q('SELECT * FROM jobs WHERE id=?', id)[0]; }
   setJob(id, o) { const k = Object.keys(o); this.q(`UPDATE jobs SET ${k.map(x => x + '=?').join()},updated=? WHERE id=?`, ...k.map(x => o[x] ?? null), now(), id); }
-  async addJob(url, quality, force, item = 0) {
-    const u = checkUrl(url, this.env.ALLOW_LOCAL === '1');
+  async addJob(url, quality, force, item = 0, xDirect) {
+    let u = checkUrl(url, this.env.ALLOW_LOCAL === '1');
     if (!['best', '1080', '720', '480'].includes(quality)) quality = 'best';
-    const c = classify(u), dk = (await sha256(this.get('dksalt') + c.key)) + ':' + item;
+    const c = classify(u);
+    if (c.key.startsWith('x:')) { // X refuses Workers, so the page looks the post up and sends its public MP4 link
+      if (!xDirect) refuse('حدّث الخزنة وأعد لصق رابط X');
+      const media = checkUrl(xDirect);
+      if (!isXMedia(media)) refuse('رابط فيديو X غير صالح');
+      item = Number(u.pathname.match(/[/]video[/]([1-4])(?:[/]|$)/)?.[1] || 1) - 1;
+      media.hash = c.key.slice(2); // the post number travels with the link, for the file name
+      u = media; c.engine = 'cloud';
+    }
+    const dk = (await sha256(this.get('dksalt') + c.key)) + ':' + item;
     if (!force) {
       const f = this.q("SELECT id,trashed FROM files WHERE dk=? AND state='ready'", dk)[0];
       if (f) return { url, duplicate: f.id, trashed: !!f.trashed };
-      const j = this.q("SELECT id FROM jobs WHERE dk=? AND state IN ('queued','running','paused','waiting')", dk)[0];
+      const j = this.q("SELECT id,state,engine,bytes FROM jobs WHERE dk=? AND state IN ('queued','running','paused','waiting')", dk)[0];
+      if (j && c.platform === 'X' && j.engine === 'runner' && j.state === 'waiting' && !j.bytes) { // an older request that waited for the runner
+        this.setJob(j.id, { url: u.href, engine: 'cloud', state: 'queued', quality, runner: null, error: null });
+        await this.pump(); return { id: j.id, platform: 'X', engine: 'cloud' };
+      }
       if (j) return { url, duplicate: j.id, active: true };
     }
     const id = hex(random(16));
@@ -179,7 +194,7 @@ export class VaultDO extends DurableObject {
   async o_add(b) {
     if (!Array.isArray(b.urls) || !b.urls.length || b.urls.length > 50) fail(400, 'أرسل من رابط إلى 50 رابطاً');
     const out = [];
-    for (const url of b.urls) try { out.push(await this.addJob(String(url).slice(0, 4000), b.quality, b.force === true)); }
+    for (const url of b.urls) try { out.push(await this.addJob(String(url).slice(0, 4000), b.quality, b.force === true, 0, b.xMedia?.[url])); }
       catch (e) { if (!(e instanceof Permanent)) throw e; out.push({ url, error: e.message }); }
     return { results: out };
   }
@@ -189,6 +204,17 @@ export class VaultDO extends DurableObject {
       this.setJob(j.id, { state: 'running', phase: 'resolve', error: null });
       await this.store(j.id, j.shard).start({ id: j.id, n: j.shard, url: j.url, quality: j.quality, item: j.item, pub: this.get('pub') });
     }
+  }
+  async o_resolveX(id, b) { // moves an old waiting X request to the cloud engine
+    const j = this.job(id) || fail(404, 'الطلب غير موجود');
+    if (j.state !== 'waiting' || j.engine !== 'runner' || j.platform !== 'X' || j.bytes || j.shard) return { started: false };
+    if (!b || classify(checkUrl(j.url)).key !== 'x:' + b.id || !/^\d{5,25}$/.test(b.id)) fail(400, 'رقم المنشور لا يطابق الطلب');
+    const media = checkUrl(b.media);
+    if (!isXMedia(media)) fail(400, 'ملف الفيديو غير صالح');
+    if (this.q('SELECT 1 FROM files WHERE id=?', id).length) fail(409, 'لهذا الطلب ملف محفوظ. أعد لصق الرابط لتحميل نسخة أخرى.');
+    media.hash = b.id;
+    this.setJob(id, { engine: 'cloud', url: media.href, state: 'queued', error: null, runner: null, phase: null, total: null, speed: 0 });
+    await this.pump(); return { started: true };
   }
   async o_control(id, action) {
     const j = this.job(id) || fail(404, 'غير موجود'), live = ['queued', 'running', 'waiting'];
@@ -224,7 +250,7 @@ export class VaultDO extends DurableObject {
   async failed(id, msg, fallback) {
     const j = this.job(id), error = String(msg).slice(0, 500);
     if (j?.state === 'running') {
-      if (fallback && j.engine === 'cloud' && this.q('SELECT 1 FROM runners WHERE seen>0').length) { // next engine: Cobalt, then yt-dlp
+      if (fallback && j.platform !== 'X' && j.engine === 'cloud' && this.q('SELECT 1 FROM runners WHERE seen>0').length) { // next engine: Cobalt, then yt-dlp
         await this.wipe(id, Math.max(j.total || 0, j.shard * PER_SHARD * CHUNK + 1)); this.q("DELETE FROM files WHERE id=? AND state='partial'", id);
         this.setJob(id, { engine: 'runner', state: 'waiting', phase: null, bytes: 0, total: null, shard: 0, speed: 0, error: 'المحرك السحابي: ' + error });
       } else this.setJob(id, { state: 'failed', error, speed: 0 });
@@ -307,8 +333,13 @@ export class StoreDO extends DurableObject {
     if (!job.raw) { const raw = random(32); job.raw = b64(raw); job.key = await wrapFileKey(job.pub, raw); }
     if (!job.src) {
       const c = classify(checkUrl(job.url, local));
-      job.src = c.platform === 'TikTok' ? await resolveTikTok(job.url, job.quality, job.denied) : { url: job.url, meta: { name: decodeURIComponent(new URL(job.url).pathname.split('/').pop() || 'ملف').slice(0, 120) } };
+      job.src = { url: job.url, meta: { name: decodeURIComponent(new URL(job.url).pathname.split('/').pop() || 'ملف').slice(0, 120) } };
       job.src.meta.url = job.url; job.src.meta.platform = c.platform;
+      const direct = checkUrl(job.url, local), post = new URL(job.url).hash.slice(1);
+      if (direct.origin === X_MEDIA && /^[0-9]{5,25}$/.test(post)) {
+        job.src.url = direct.href;
+        job.src.meta = { url: 'https://x.com/i/status/' + post, platform: 'X', name: 'X-' + post + (job.item ? '-' + (job.item + 1) : '') + '.mp4' };
+      }
     }
     await this.ctx.storage.put('job', job);
     if (!await this.tell({ title: job.src.meta.name, shard: job.n })) return;
@@ -321,7 +352,7 @@ export class StoreDO extends DurableObject {
     alive();
     let reader;
     try {
-      const res = await safeFetch(job.src.url, { signal: ac.signal, headers: { ...job.src.headers, range: `bytes=${from}-`, ...(from && job.etag ? { 'if-range': job.etag } : {}) } }, local);
+      const res = await safeFetch(job.src.url, { signal: ac.signal, headers: { range: `bytes=${from}-`, ...(from && job.etag ? { 'if-range': job.etag } : {}) } }, local);
       if ([401, 403, 404, 410].includes(res.status)) {
         await res.body?.cancel(); job.denied = (job.denied || 0) + 1; if (job.denied > 2) throw new Permanent(`المصدر رفض التحميل (${res.status}): الملف محذوف أو خاص أو يتطلب تسجيل دخول`);
         throw Object.assign(new Error('المصدر ردّ ' + res.status), { relink: true });
@@ -358,11 +389,16 @@ export class StoreDO extends DurableObject {
           const k = Math.min(CHUNK - n, v.length); buf.set(v.subarray(0, k), n); n += k; pos += k; v = v.subarray(k);
           if (n === CHUNK) { await flush(); if (next === end && (v.length || total === null || pos < total)) break outer; }
         }
+        if (job.src.meta.platform === 'X' && total && pos < total && next - (from / CHUNK) >= 24) { // continue in a fresh alarm every 24 MiB
+          reader.cancel().catch(() => {});
+          if (await this.tell({ bytes: next * CHUNK })) await this.ctx.storage.setAlarm(now());
+          return;
+        }
         const dt = now() - last;
-        if (dt > 2000) {
+        if (dt > (now() - t0 < 60e3 ? 500 : 2000)) { // quick reports at first, so short videos show a percentage too
           if (!await this.tell({ bytes: pos, speed: Math.round((pos - lastPos) * 1000 / dt) })) { reader.cancel().catch(() => {}); return; }
           last = now(); lastPos = pos;
-          if (last - t0 > 12 * 60e3) { reader.cancel().catch(() => {}); return void await this.ctx.storage.setAlarm(now()); } // stay under the 15-minute alarm limit
+          if (last - t0 > 12 * 60e3 && (!total || pos < total)) { reader.cancel().catch(() => {}); return void await this.ctx.storage.setAlarm(now()); } // stay under the 15-minute alarm limit
         }
       }
       if (!done) { // this shard is full: the next Durable Object continues from the same byte
@@ -372,15 +408,11 @@ export class StoreDO extends DurableObject {
       if (total !== null && pos !== total) throw new Error(`وصل ${pos} من ${total} بايت`);
       if (n || next === 0) await flush();
       if (!pos) throw new Permanent('الملف فارغ');
-      const meta = await sealJSON(key, { ...job.src.meta, size: pos, added: now() }, id + ':meta'), thumb = await this.thumb(key, id, job.src.thumb);
-      const c = await this.vault().call('complete', id, { size: pos, key: job.key, meta, thumb });
+      const meta = await sealJSON(key, { ...job.src.meta, size: pos, added: now() }, id + ':meta');
+      const c = await this.vault().call('complete', id, { size: pos, key: job.key, meta });
       if (c.error) throw new Permanent(c.error);
       await this.ctx.storage.delete('job'); // the raw file key leaves the server here
     } finally { clearTimeout(idle); }
-  }
-  async thumb(key, id, url) {
-    if (!url) return null;
-    try { const r = await safeFetch(url), d = r.ok && /^image\//.test(r.headers.get('content-type')) && new Uint8Array(await r.arrayBuffer()); return d && d.length < 250000 ? b64(await seal(key, d, id + ':thumb')) : null; } catch { return null; }
   }
   async handOff(job, p) {
     if (!await this.tell(p)) return;
@@ -395,7 +427,7 @@ const SECURE = {
   'cache-control': 'no-store', 'x-robots-tag': 'noindex, nofollow, noarchive, nosnippet', 'referrer-policy': 'no-referrer', 'x-content-type-options': 'nosniff',
   'x-frame-options': 'DENY', 'strict-transport-security': 'max-age=31536000', 'cross-origin-opener-policy': 'same-origin', 'cross-origin-resource-policy': 'same-origin',
   'permissions-policy': 'camera=(), microphone=(), geolocation=(), publickey-credentials-get=(self), publickey-credentials-create=(self)',
-  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' blob:; connect-src 'self'; worker-src 'self'; manifest-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
+  'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' blob:; media-src 'self' blob: https://video.twimg.com; connect-src 'self' https://api.fxtwitter.com https://api.vxtwitter.com; worker-src 'self'; manifest-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'",
 };
 const FILES = { '/': [HTML, 'text/html; charset=utf-8'], '/style.css': [CSS, 'text/css; charset=utf-8'], '/app.js': [APP, 'text/javascript; charset=utf-8'],
   '/crypto.js': [CRYPTO, 'text/javascript; charset=utf-8'], '/sw.js': [SW, 'text/javascript; charset=utf-8'], '/manifest.webmanifest': [MANIFEST, 'application/manifest+json'],
@@ -449,6 +481,7 @@ async function route(req, env) {
   if (R === 'GET list') return o('list');
   if (R === 'GET jobs') return o('jobs');
   if (R === 'POST jobs' && !id) return o('add', await body());
+  if (R === 'POST jobs' && isId(id) && sub === 'resolve-x') return o('resolveX', id, await body());
   if (R === 'POST jobs' && isId(id)) return o('control', id, sub);
   if (R === 'PUT library') return o('library', await body());
   if (R === 'POST methods') return o('method', await body());

@@ -57,7 +57,7 @@ async function enter(method, k, before) {
 async function opened(master, r) {
   V = { ...await C.openVault(master, r.priv), master, pub: r.pub }; // memory only
   $('#gate').hidden = true; $('#gate').replaceChildren(); $('#app').hidden = false; lastActive = Date.now();
-  await refresh(); tab('library');
+  await refresh(); xAttempts.clear(); tab(location.hash==='#downloads'||jobs.some(legacyX)?'jobs':'library'); void recoverPendingX();
 }
 async function secretMethod(kind, secret, master) {
   const salt = C.b64(C.random(16));
@@ -91,7 +91,7 @@ async function lock(tell = true) {
   if (!V) return; V = null; clearTimeout(timer); closePlayer(); files = []; jobs = []; lib = { folders: [] };
   for (const u of thumbs.values()) URL.revokeObjectURL(u); thumbs.clear();
   for (const id of ['#grid', '#jobs', '#settings', '#folders', '#uploads']) $(id).replaceChildren();
-  $('#search').value = ''; $('#url').value = ''; $('#pasteMsg').textContent = ''; if ($('#dlg').open) $('#dlg').close();
+  $('#search').value = ''; $('#url').value = ''; pending=null; finished=false; tracked.clear(); syncDownload(); $('#pasteMsg').textContent = ''; if ($('#dlg').open) $('#dlg').close();
   navigator.serviceWorker?.controller?.postMessage('lock');
   if (tell) await api('POST', 'lock').catch(() => {});
   await start().catch(e => gate(el('p', {}, e.message), btn('إعادة المحاولة', () => location.reload())));
@@ -126,7 +126,7 @@ function poll() {
       renderJobs();
     } catch {}
     poll();
-  }, jobs.some(j => ACTIVE.includes(j.state)) ? 2000 : 15000);
+  }, jobs.some(j => ACTIVE.includes(j.state) && Date.now() - j.created < 120000) ? 800 : jobs.some(j => ACTIVE.includes(j.state)) ? 2000 : 15000);
 }
 
 // ---- library ----
@@ -183,7 +183,7 @@ function menu(f) {
 // ---- playback through the decrypting service worker ----
 const swReady = (async () => {
   if (!navigator.serviceWorker) return false;
-  navigator.serviceWorker.addEventListener('message', e => { const f = V && files.find(x => x.id === e.data?.need); e.ports[0]?.postMessage(f && !f.broken ? { id: f.id, key: f.key, size: f.size, type: f.meta.type || (kind(f) === 'video' ? 'video/mp4' : ''), name: f.meta.name } : null); });
+  navigator.serviceWorker.addEventListener('message', e => { const f = V && files.find(x => x.id === e.data?.need); e.ports[0]?.postMessage(f && !f.broken ? { id: f.id, key: f.key, size: f.size, type: kind(f)==='video' && /[.]mp4$/i.test(f.meta.name) ? 'video/mp4' : f.meta.type || (kind(f) === 'video' ? 'video/mp4' : ''), name: f.meta.name } : null); });
   navigator.serviceWorker.startMessages?.();
   await navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }); await navigator.serviceWorker.ready;
   if (!navigator.serviceWorker.controller) await new Promise(r => { navigator.serviceWorker.addEventListener('controllerchange', r, { once: true }); setTimeout(r, 4000); });
@@ -192,11 +192,11 @@ const swReady = (async () => {
 const needSW = async () => { if (!await swReady) throw new Error('المتصفح لا يسمح بالمشغل المشفر هنا. أوقف التصفح الخاص أو حدّث iOS'); };
 async function save(f) { await needSW(); location.href = `/v/${f.id}/save`; }
 async function view(f) {
-  if (f.broken) throw new Error('تعذر فك تشفير هذا الملف'); await needSW();
-  const k = kind(f); if (k === 'file') return menu(f); if (k === 'pdf') return void window.open('/v/' + f.id, '_blank', 'noopener');
+  if (f.broken) throw new Error('تعذر فك تشفير هذا الملف');
+  const k = kind(f); if (k === 'file') return menu(f); if (k==='pdf' || k==='image') await needSW(); if (k === 'pdf') return void window.open('/v/' + f.id, '_blank', 'noopener');
   const box = $('#player'), src = '/v/' + f.id, top = el('div', { className: 'top' }, el('strong', { dir: 'auto' }, f.meta.name), btn('إغلاق', closePlayer));
   if (k === 'image') { box.replaceChildren(top, el('img', { src, alt: f.meta.name })); box.hidden = false; playing = { f }; return; }
-  const v = el('video', { src, controls: true, playsInline: true, preload: 'metadata' }), msg = el('p', { role: 'status' });
+  const v = el('video', { controls: true, playsInline: true, preload: 'metadata' }), msg = el('p', { role: 'status' });
   const speed = el('select', { 'aria-label': 'سرعة التشغيل', onchange: () => { v.playbackRate = v.defaultPlaybackRate = +speed.value; } }, [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2].map(x => el('option', { value: x, selected: x === 1 }, x + '×')));
   const jump = s => btn((s > 0 ? '+' : '−') + Math.abs(s), () => { v.currentTime = Math.max(0, Math.min(v.duration || 0, v.currentTime + s)); });
   v.addEventListener('loadedmetadata', () => {
@@ -204,54 +204,303 @@ async function view(f) {
     if (!f.meta.dur || !f.meta.h) saveMeta(f, { dur: v.duration, w: v.videoWidth, h: v.videoHeight }).catch(() => {});
   });
   v.addEventListener('playing', () => { msg.textContent = ''; if (!f.hasThumb && k === 'video') setTimeout(() => grab(f, v), 800); });
-  v.addEventListener('error', () => { msg.textContent = 'تعذر التشغيل: قد لا يدعم جهازك هذه الصيغة (' + (f.meta.codec || f.meta.type || 'غير معروفة') + ') أو انقطع الاتصال.'; });
+  const session = { f, v, keep: () => keep(), abort: new AbortController() };
+  let mode = 'stream';
+  const start = url => {
+    if (playing !== session) return;
+    v.src = url;
+    v.play().catch(err => {
+      if (playing === session && err.name === 'NotAllowedError')
+        msg.replaceChildren(btn('اضغط للتشغيل', () => v.play().catch(()=>{})));
+    });
+  };
+  function failed(reason) {
+    if (playing !== session) return;
+    msg.replaceChildren(reason + ' ', btn('إعادة المحاولة', () => { closePlayer(); view(f).catch(e=>toast(e.message)); }));
+    if (f.meta.platform === 'X' && f.meta.url && mode !== 'source')
+      msg.append(btn('بث من X مباشرة', async () => {
+        mode = 'source';
+        msg.textContent = 'جارٍ جلب نسخة البث من X…';
+        try {
+          const post = xPost(f.meta.url);
+          const number = /-([2-4])[.]mp4$/.exec(f.meta.name);
+          if (number) post.index = Number(number[1])-1;
+          v.setAttribute('referrerpolicy','no-referrer');
+          start(await xVideo(post,'720'));
+        } catch (err) { failed(err.message); }
+      }));
+  }
+  async function localPlay() {
+    if (playing !== session || !['stream','bounded'].includes(mode)) return;
+    mode = 'local';
+    if (f.size > 256*C.CHUNK) return failed('تعذر البث المشفّر. جرّب فتح الخزنة في تبويب سفاري عادي وإعادة التشغيل.');
+    const parts = [], signal = session.abort.signal;
+    try {
+      for (let i=0; i*C.CHUNK<f.size; i++) {
+        if (signal.aborted) return;
+        msg.textContent = 'جارٍ تجهيز الفيديو ' + Math.floor(i*C.CHUNK*100/f.size) + '%';
+        let data;
+        for (let attempt=0; ; attempt++) {
+          try {
+            const res = await fetch('/api/files/'+f.id+'/chunks/'+i, {headers:{'x-vault':'1'},cache:'no-store',signal});
+            if (!res.ok) throw Object.assign(Error('تعذر تحميل الجزء '+(i+1)+' ('+res.status+')'),{status:res.status});
+            data = await res.arrayBuffer();
+            if (data.byteLength !== Math.min(C.CHUNK,f.size-i*C.CHUNK)+C.OVERHEAD) throw Error('جزء الفيديو غير مكتمل');
+            break;
+          } catch (err) {
+            if (signal.aborted || attempt>=2 || err.status<500) throw err;
+            await new Promise(done=>setTimeout(done,400*(attempt+1)));
+          }
+        }
+        parts.push(new Blob([await C.open(f.key,data,f.id+':'+i)]));
+      }
+      if (signal.aborted || playing !== session) return;
+      session.blob = URL.createObjectURL(new Blob(parts,{type:'video/mp4'}));
+      msg.textContent = '';
+      start(session.blob);
+    } catch (err) {
+      if (!signal.aborted) failed(err.status===401 ? 'انتهت الجلسة، افتح الخزنة من جديد.' : err.name==='OperationError' ? 'تعذر فك تشفير جزء من الفيديو.' : err.message);
+    }
+  }
+  const mp4 = k==='video' && (f.meta.type==='video/mp4' || /[.]mp4$/i.test(f.meta.name));
+  v.addEventListener('error', () => {
+    if (playing !== session || !v.error) return;
+    if (mp4 && mode==='stream' && navigator.serviceWorker?.controller) {
+      mode='bounded';
+      msg.textContent='جارٍ إعادة البث بأجزاء صغيرة…';
+      return start(src+'?slice=1');
+    }
+    if (mp4 && (mode==='stream' || mode==='bounded')) return localPlay();
+    failed('تعذر تشغيل الوسائط (رمز '+v.error.code+').');
+  });
   v.addEventListener('pause', () => keep()); let t = 0; v.addEventListener('timeupdate', () => { lastActive = Date.now(); if (Date.now() - t > 20000) { t = Date.now(); keep(); } });
   const keep = () => { if (playing?.v === v && V && v.duration) saveMeta(f, { pos: v.currentTime > v.duration - 10 ? 0 : Math.floor(v.currentTime) }).catch(() => {}); };
   box.replaceChildren(top, v, msg, el('div', { className: 'ctl' }, jump(-30), jump(-10), speed, jump(10), jump(30), btn('ملء الشاشة', () => v.requestFullscreen ? v.requestFullscreen() : v.webkitEnterFullscreen?.())));
-  box.hidden = false; playing = { f, v, keep }; v.play().catch(() => {});
+  box.hidden = false; playing = session;
+  if (mp4 && f.size <= 24*C.CHUNK) return localPlay();
+  if (await swReady && navigator.serviceWorker.controller) start(mp4 ? src+'?video.mp4' : src);
+  else if (mp4) await localPlay();
+  else failed('تعذر الاتصال بخدمة البث المشفر.');
 }
-function closePlayer() { if (!playing) return; const { v, keep } = playing; keep?.(); playing = null; if (v) { v.pause(); v.removeAttribute('src'); v.load(); } $('#player').replaceChildren(); $('#player').hidden = true; if (V) renderGrid(); }
+function closePlayer() { if (!playing) return; const { v, keep, abort, blob } = playing; abort?.abort(); if(blob) URL.revokeObjectURL(blob); keep?.(); playing = null; if (v) { v.pause(); v.removeAttribute('src'); v.load(); } $('#player').replaceChildren(); $('#player').hidden = true; if (V) renderGrid(); }
 const frame = v => { const c = el('canvas'), s = 480 / Math.max(v.videoWidth, v.videoHeight, 1); c.width = v.videoWidth * s; c.height = v.videoHeight * s; c.getContext('2d').drawImage(v, 0, 0, c.width, c.height); return new Promise(r => c.toBlob(r, 'image/jpeg', .7)); };
 async function putThumb(id, key, blob) { if (blob && blob.size < 200000) await api('PUT', `files/${id}/thumb`, { data: C.b64(await C.seal(key, new Uint8Array(await blob.arrayBuffer()), id + ':thumb')) }); }
 const grab = async (f, v) => { try { if (f.hasThumb || !v.videoWidth) return; f.hasThumb = 1; await putThumb(f.id, f.key, await frame(v)); } catch { f.hasThumb = 0; } };
 
 // ---- links and jobs ----
-const add = guard(async text => {
-  const urls = [...new Set(text.match(/https?:\/\/[^\s<>"']+/gi) || [])]; if (!urls.length) return;
-  $('#url').value = ''; $('#pasteMsg').textContent = 'جارٍ الإضافة…';
-  let r; try { r = await api('POST', 'jobs', { urls, quality: pref.get('quality', 'best') }); } catch (e) { $('#url').value = text; $('#pasteMsg').textContent = e.message; return; }
-  const ok = r.results.filter(x => x.id), dup = r.results.filter(x => x.duplicate), bad = r.results.filter(x => x.error), say = [], go = ok.filter(x => x.engine === 'cloud' || info.online), hold = ok.length - go.length;
-  if (go.length) say.push(go.length === 1 ? `بدأ التحميل من ${go[0].platform}. يمكنك إغلاق الصفحة` : `بدأ ${go.length} تحميلات. يمكنك إغلاق الصفحة`);
-  if (hold) say.push(hold === 1 ? 'حُفظ الرابط ولم يبدأ التحميل: ينتظر ربط المحرك' : `حُفظ ${hold} روابط ولم يبدأ تحميلها: تنتظر ربط المحرك`);
-  if (dup.length) say.push('موجود لديك مسبقاً، فلم يُكرر'); for (const b of bad) say.push(b.error);
-  $('#pasteMsg').textContent = say.join('. ');
-  if (dup.length) $('#pasteMsg').append(' ', btn('حمّله مجدداً', guard(async () => { await api('POST', 'jobs', { urls: dup.map(d => d.url), quality: pref.get('quality', 'best'), force: true }); $('#pasteMsg').textContent = ''; await refresh(); })));
-  if (ok.length) { await refresh(); tab('jobs'); }
+function xPost(raw) {
+  const u = new URL(raw);
+  if (!/^(?:(?:www|mobile|m)\.)?(?:x|twitter|fxtwitter|vxtwitter|fixupx)\.com$/i.test(u.hostname)) return;
+  const p = u.pathname.match(/\/status(?:es)?\/(\d{5,25})(?:\/video\/([1-4]))?(?:\/|$)/);
+  if (p) return { id:p[1], index:Number(p[2] || 1)-1 };
+  throw Error('انسخ رابط المنشور من زر المشاركة في X');
+}
+async function xVideo(post, quality) {
+  const {id,index} = post; let missing=false;
+  for (const endpoint of ['https://api.fxtwitter.com/i/status/', 'https://api.vxtwitter.com/Twitter/status/']) {
+    const ctrl = new AbortController(), timer = setTimeout(()=>ctrl.abort(),12000);
+    try {
+      const res = await fetch(endpoint+id,{credentials:'omit',referrerPolicy:'no-referrer',redirect:'error',signal:ctrl.signal});
+      if(res.status===404) missing=true; if(!res.ok) continue;
+      const data = await res.json(), tweet = data.tweet || data;
+      if (String(tweet.id_str || tweet.tweetID || tweet.id || id) !== id) continue;
+      const videos = tweet.media?.videos || tweet.media_extended?.filter(m=>['video','gif','animated_gif'].includes(m.type)) || [];
+      const video = videos[index];
+      if(!video) continue;
+      const choices = [];
+      for(const v of [video,...(video.variants || video.video_info?.variants || [])]){
+        try {
+          const u = new URL(v.url || v.src);
+          if(u.origin !== 'https://video.twimg.com' || u.username || u.password || !/\.mp4$/i.test(u.pathname)) continue;
+          const dims = u.pathname.match(/\/(\d+)x(\d+)\//);
+          const size = dims ? Math.min(+dims[1],+dims[2]) : Math.min(+v.width,+v.height)||0;
+          choices.push({url:u.href,size,rate:Number(v.bitrate)||0});
+        } catch {}
+      }
+      choices.sort((a,b)=>b.size-a.size || b.rate-a.rate);
+      if(choices.length) return (quality==='best' ? choices[0] : choices.find(c=>c.size && c.size<=Number(quality)) || choices.at(-1)).url;
+    } catch {} finally { clearTimeout(timer); }
+  }
+  if(missing) throw Error('ما لقينا فيديو متاحًا لهذا المنشور. تأكد أنه يفتح في X وجرّب نسخ رابط المنشور من جديد.');
+  throw Error('تعذّر جلب فيديو MP4 من X. تأكد أن المنشور عام وفيه فيديو، ثم أعد المحاولة.');
+}
+async function submitLinks(urls, force=false) {
+  const quality=pref.get('quality','best'), xMedia={}, results=[], accepted=[];
+  if(urls.length>50) throw Error('أرسل حتى 50 رابطاً');
+  for(const url of urls) {
+    try {
+      const post=xPost(url);
+      if(post) {
+        $('#pasteMsg').textContent='جارٍ قراءة فيديو X…';
+        xMedia[url]=await xVideo(post,quality);
+      }
+      accepted.push(url);
+    } catch(err){results.push({url,error:err.message});}
+  }
+  if(accepted.length) results.push(...(await api('POST','jobs',{urls:accepted,quality,force,xMedia})).results);
+  return {results};
+}
+let pending=null, finished=false, finishTimer;
+const tracked=new Set();
+function syncDownload(){
+  const field=$('#url'), status=$('#activity'), active=jobs.filter(j=>ACTIVE.includes(j.state));
+  field.readOnly=!!pending;
+  $('#clip').disabled=!!pending;
+  $('#download').disabled=!!pending || !field.value.trim();
+  const running=active.filter(x=>x.state==='running'), j=running.at(-1) || active.at(-1), done=!pending && !j && finished;
+  const pct=done?100:!pending && j && j.total>0?Math.min(100,Math.floor((j.bytes||0)*100/j.total)):null;
+  const say=pending?'جارٍ تجهيز التحميل…':done?'اكتمل التحميل':!j?'':j.state==='queued'?'في قائمة الانتظار…':j.state==='waiting'?'بانتظار بدء التحميل…':
+    (j.phase==='retry'?PHASE.retry:pct===null?'جارٍ تجهيز التحميل…':'جارٍ التحميل…')+(active.length>1?' (من '+active.length+' تحميلات)':'');
+  status.hidden=!say; status.classList.toggle('done',done);
+  const label=status.querySelector('span'), meter=$('#meter');
+  if(label.textContent!==say)label.textContent=say;
+  status.querySelector('b').textContent=pct===null?'':pct+'%';
+  meter.hidden=pct===null; meter.setAttribute('aria-valuenow',pct||0); meter.firstElementChild.style.width=(pct||0)+'%';
+  if(tracked.size){
+    const current=jobs.filter(x=>tracked.has(x.id));
+    if(current.length===tracked.size && current.every(x=>!ACTIVE.includes(x.state))){
+      const ok=current.every(x=>x.state==='done');
+      tracked.clear();
+      if(ok){toast('اكتمل التحميل');finished=true;clearTimeout(finishTimer);finishTimer=setTimeout(()=>{finished=false;syncDownload();},5000);syncDownload();}
+    }
+  }
+}
+const add=guard(async (forceUrls=null)=>{
+  if(!V || pending)return;
+  const session=V, field=$('#url'), msg=$('#pasteMsg');
+  const urls=forceUrls || [...new Set(field.value.match(/https?:\/\/[^\s<>"']+/gi) || [])];
+  if(!urls.length){msg.textContent='أدخل رابطًا صحيحًا';return;}
+  pending=session; msg.textContent=''; syncDownload();
+  try{
+    const r=await submitLinks(urls,!!forceUrls);
+    if(V!==session)return;
+    const ok=r.results.filter(x=>x.id&&!x.duplicate), dup=r.results.filter(x=>x.duplicate), bad=r.results.filter(x=>x.error);
+    for(const x of ok)tracked.add(x.id);
+    const say=bad.map(x=>x.error);
+    if(dup.length)say.push(dup.some(x=>x.active)?'الطلب موجود في التحميلات':'الفيديو موجود في المكتبة أو المحذوفات');
+    msg.textContent=say.join('. ');
+    const retry=dup.filter(x=>!x.active).map(x=>x.url);
+    if(retry.length)msg.append(' ',btn('حمّله مجدداً',()=>add(retry)));
+    if(ok.length || dup.some(x=>x.active)){
+      if(!forceUrls)field.value=[...bad.map(x=>x.url),...retry].join(' ');
+      try{await refresh(); if(V===session)tab('jobs');}
+      catch{if(V===session)msg.textContent='تم إرسال الطلب. تعذّر تحديث حالة التحميل.';}
+    }
+  }catch(e){if(V===session)msg.textContent=e.message;}
+  finally{if(pending===session){pending=null;syncDownload();}}
 });
-$('#url').addEventListener('paste', () => setTimeout(() => add($('#url').value), 0));
-$('#url').addEventListener('input', e => { if (/^insertFromPaste|insertReplacementText/.test(e.inputType || '')) return; clearTimeout($('#url').t); $('#url').t = setTimeout(() => add($('#url').value), 1200); });
-$('#url').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); add($('#url').value); } });
-$('#paste').addEventListener('submit', e => { e.preventDefault(); add($('#url').value); });
-$('#clip').addEventListener('click', async () => { try { const t = await navigator.clipboard.readText(); if (!/https?:\/\//i.test(t)) return toast('لا يوجد رابط في الحافظة'); add(t); } catch { $('#url').focus(); toast('اضغط مطولاً في الخانة ثم اختر لصق'); } });
+let editVersion=0;
+function linkChanged(){
+  editVersion++;
+  $('#pasteMsg').textContent='';
+  syncDownload();
+}
+function pastedLinks(raw){
+  const clean=raw.replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g,'').trim();
+  const links=clean.match(/https?:\/\/[^\s<>"']+|(?:^|\s)(?:(?:www|mobile)\.)?(?:x\.com|twitter\.com|t\.co)\/[^\s<>"']+/gi)||[];
+  return links.map(x=>x.trim().replace(/^(?!https?:\/\/)/i,'https://')).join('\n');
+}
+function fillLinks(links){
+  const field=$('#url');
+  field.value=links;
+  field.setSelectionRange(0,0);
+  field.scrollTop=0;
+  linkChanged();
+}
+$('#url').addEventListener('input',linkChanged);
+$('#url').addEventListener('paste',e=>{
+  if(!V||pending||!e.clipboardData)return;
+  const data=e.clipboardData;
+  const links=pastedLinks(data.getData('text/uri-list')||'')||pastedLinks(data.getData('text/plain')||'');
+  if(!links)return;
+  e.preventDefault();
+  fillLinks(links);
+});
+$('#paste').addEventListener('submit',e=>e.preventDefault());
+$('#download').addEventListener('click',()=>add());
+$('#clip').addEventListener('click',async()=>{
+  if(!V||pending)return;
+  const session=V, version=++editVersion, field=$('#url'), msg=$('#pasteMsg');
+  field.focus();
+  field.select();
+  msg.textContent='إذا ظهر لك خيار «لصق» في سفاري، اضغط عليه.';
+  let links='';
+  try{
+    const cb=navigator.clipboard;
+    if(cb?.read){
+      const items=await cb.read();
+      for(const item of items){
+        for(const type of ['text/uri-list','text/plain']){
+          if(item.types.includes(type)){
+            links=pastedLinks(await (await item.getType(type)).text());
+            if(links)break;
+          }
+        }
+        if(links)break;
+      }
+    }else if(cb?.readText) links=pastedLinks(await cb.readText());
+  }catch{}
+  if(V!==session||pending||version!==editVersion)return;
+  if(links){fillLinks(links);field.blur();}
+  else msg.textContent='ما قدرنا نقرأ الرابط. اضغط مطوّلًا داخل الخانة واختر «لصق».';
+});
+
+const xAttempts=new Map();
+function legacyX(j){
+  return j.engine==='runner' && j.platform==='X' && j.state==='waiting' && !j.bytes && !!j.url;
+}
+async function recoverX(j, direct){
+  if(!V || !legacyX(j)) return;
+  const session=V;
+  if(xAttempts.get(j.id)==='busy') return;
+  xAttempts.set(j.id,'busy'); renderJobs();
+  try {
+    const post=xPost(j.url);
+    if(!post) throw Error('انسخ الرابط الكامل للمنشور من X');
+    const media=direct || await xVideo(post,j.quality || 'best');
+    if(!V || V!==session) return;
+    const result=await api('POST','jobs/'+j.id+'/resolve-x',{media,id:post.id});
+    if(V!==session) return;
+    if(result.started) toast('انتقل فيديو X إلى التحميل السحابي');
+    await refresh();
+  } catch(err) {
+    if(V===session) xAttempts.set(j.id,err.message || 'تعذرت قراءة الفيديو');
+  } finally {
+    if(xAttempts.get(j.id)==='busy') xAttempts.delete(j.id);
+    if(V===session) renderJobs();
+  }
+}
+async function recoverPendingX(){
+  const session=V, pending=jobs.filter(legacyX);
+  while(pending.length && V && V===session) {
+    await Promise.all(pending.splice(0,2).map(j=>recoverX(j)));
+  }
+}
 const STATE = { queued: 'في الانتظار', running: 'يُحمَّل', waiting: 'ينتظر المحرك', paused: 'متوقف مؤقتاً', failed: 'فشل', done: 'اكتمل', cancelled: 'أُلغي' };
 const PHASE = { resolve: 'يقرأ الرابط', download: 'يُحمَّل', merge: 'يدمج الصوت والصورة', upload: 'يُشفَّر ويُحفظ', retry: 'انقطع الاتصال، يعيد المحاولة' };
+let jobsSig = '';
 function renderJobs() {
+  syncDownload();
   const live = jobs.filter(j => ![...['done', 'cancelled']].includes(j.state)), past = jobs.filter(j => ['done', 'cancelled'].includes(j.state)), n = jobs.filter(j => ACTIVE.includes(j.state)).length;
   $('#jobCount').textContent = n; $('#jobCount').hidden = !n; if ($('#jobs').hidden) return;
-  const act = (j, a, t, cls) => btn(t, guard(async e => { e.target.disabled = true; await api('POST', `jobs/${j.id}/${a}`); await refresh(); }), cls);
+  const act = (j, a, t, cls) => btn(t, guard(async e => { const b = e.target; b.disabled = true; try { await api('POST', `jobs/${j.id}/${a}`); } catch (x) { b.disabled = false; throw x; } await refresh(); if(a==='resume'){const next=jobs.find(x=>x.id===j.id);if(next && legacyX(next))await recoverX(next);} }), cls);
   const one = j => {
     const f = files.find(x => x.id === j.id), pct = j.total ? Math.min(100, j.bytes / j.total * 100) : 0, run = j.state === 'running', i = el('i'); i.style.width = pct + '%';
     return el('article', { className: 'panel job' }, el('strong', { dir: 'auto' }, j.title || f?.meta.name || j.url || j.platform), 
       ['done', 'cancelled'].includes(j.state) ? null : el('div', { className: 'bar', role: 'progressbar', 'aria-valuenow': Math.round(pct) }, i),
-      el('div', { className: 'stats' }, el('span', { className: j.state === 'failed' ? 'bad' : j.state === 'done' ? 'ok' : '' }, run ? PHASE[j.phase] || STATE.running : STATE[j.state]), el('span', {}, j.platform),
+      el('div', { className: 'stats' }, el('span', { className: j.state === 'failed' ? 'bad' : j.state === 'done' ? 'ok' : '' }, legacyX(j) ? (xAttempts.has(j.id) && xAttempts.get(j.id)!=='busy' ? 'تعذّر جلب الفيديو' : 'يقرأ رابط X') : run ? PHASE[j.phase] || STATE.running : STATE[j.state]), el('span', {}, j.platform),
         run && j.total ? el('span', {}, nf.format(pct) + '%') : null, j.bytes ? el('span', {}, j.state === 'done' || !j.total ? size(j.bytes) : `${size(j.bytes)} من ${size(j.total)}`) : null,
         run && j.speed ? el('span', {}, size(j.speed) + '/ث') : null, run && j.speed && j.total ? el('span', {}, 'باقٍ ' + clock((j.total - j.bytes) / j.speed)) : null, j.state === 'done' ? el('span', {}, day(j.updated)) : null),
       j.error ? el('p', { className: 'bad' }, j.error) : null,
-      j.state === 'waiting' && !info.online ? el('p', { className: 'dim' }, `روابط ${j.platform} تحتاج محرك Cobalt وyt-dlp، ولا يوجد محرك متصل الآن. الرابط محفوظ ويبدأ فور الاتصال. الربط من الإعدادات.`) : null,
-      el('div', { className: 'acts' }, ACTIVE.includes(j.state) ? act(j, 'pause', 'إيقاف مؤقت') : null, ['paused', 'failed'].includes(j.state) ? act(j, 'resume', j.state === 'failed' ? 'إعادة المحاولة' : 'استكمال', 'main') : null,
+      legacyX(j) ? (xAttempts.has(j.id) && xAttempts.get(j.id)!=='busy' ? el('p',{className:'bad'},xAttempts.get(j.id)) : el('p',{className:'dim'},'جارٍ تحويل الطلب السابق إلى التحميل السحابي. أبقِ الصفحة مفتوحة حتى يبدأ.')) : j.state === 'waiting' && !info.online ? el('p', { className: 'dim' }, `روابط ${j.platform} تحتاج محرك Cobalt وyt-dlp، ولا يوجد محرك متصل الآن. الرابط محفوظ ويبدأ فور الاتصال. الربط من الإعدادات.`) : null,
+      el('div', { className: 'acts' }, legacyX(j) && xAttempts.get(j.id)!=='busy' ? btn('إعادة جلب فيديو X',guard(()=>recoverX(j)),'main') : null, ACTIVE.includes(j.state) ? act(j, 'pause', 'إيقاف مؤقت') : null, ['paused', 'failed'].includes(j.state) ? act(j, 'resume', j.state === 'failed' ? 'إعادة المحاولة' : 'استكمال', 'main') : null,
         ['done', 'cancelled'].includes(j.state) ? act(j, 'forget', 'إزالة من السجل') : act(j, 'cancel', 'إلغاء', 'bad'), f && !f.trashed ? btn('تشغيل', guard(() => view(f)), 'main') : null));
   };
-  $('#jobs').replaceChildren(...(live.length ? [el('h2', {}, 'الجارية'), ...live.map(one)] : []), ...(past.length ? [el('h2', {}, 'السجل'), ...past.map(one)] : []), ...(jobs.length ? [] : [el('p', { className: 'empty' }, 'لا تحميلات بعد.')]));
+  const fresh = [...(live.length ? [el('h2', {}, 'الجارية'), ...live.map(one)] : []), ...(past.length ? [el('h2', {}, 'السجل'), ...past.map(one)] : []), ...(jobs.length ? [] : [el('p', { className: 'empty' }, 'لا تحميلات بعد.')])], box = $('#jobs');
+  const sig = JSON.stringify([info.online, jobs.map(j => { const f = files.find(x => x.id === j.id); return [j.id, j.state, j.title, j.url, j.error, legacyX(j), xAttempts.get(j.id), f?.meta.name, f?.trashed]; })]);
+  if (sig === jobsSig && box.childElementCount === fresh.length) fresh.forEach((n, k) => { for (const q of ['.bar', '.stats']) box.children[k].querySelector(q)?.replaceWith(n.querySelector(q)); });
+  else box.replaceChildren(...fresh);
+  jobsSig = sig;
 }
 
 // ---- uploads, sealed on the phone before they leave it ----
@@ -284,7 +533,7 @@ function renderSettings() {
   $('#settings').replaceChildren(
     el('div', { className: 'panel' }, el('h2', {}, 'مساحة التخزين'), el('div', { className: 'bar' }, i), el('div', { className: 'stats' }, el('span', {}, 'المستخدم ' + size(s.used)), el('span', {}, 'المتبقي ' + size(Math.max(0, s.limit - s.used))), el('span', {}, 'الإجمالي ' + size(s.limit))), el('p', { className: 'dim' }, 'مجانية بالكامل. عند الامتلاء يتوقف التحميل برسالة واضحة، ولا يُحذف شيء ولا تُحتسب رسوم.')),
     el('div', { className: 'panel' }, el('h2', {}, 'التحميل'), el('label', { className: 'set' }, 'الجودة', select('quality', 'best', [['best', 'الأعلى المتاحة'], ['1080', '1080p'], ['720', '720p'], ['480', '480p لتوفير المساحة']]))),
-    el('div', { className: 'panel' }, el('h2', {}, 'محرك Cobalt وyt-dlp'), el('p', { className: 'dim' }, 'روابط TikTok والملفات المباشرة (MP4 ونحوها) تُحمَّل داخل السحابة دون أي جهاز. منصات X وInstagram وYouTube وغيرها يحمّلها محرك خاص بك يعمل على جهاز أو خادم لك: يجرّب Cobalt أولاً، ثم ينتقل تلقائياً إلى yt-dlp عند الفشل.'),
+    el('div', { className: 'panel' }, el('h2', {}, 'محرك Cobalt وyt-dlp'), el('p', { className: 'dim' }, 'روابط الملفات المباشرة (MP4 ونحوها) تُحمَّل داخل السحابة. فيديو X العام بصيغة MP4 يُحمّل تلقائياً. منصات TikTok وInstagram وYouTube وغيرها يحمّلها محرك خاص بك يعمل على جهاز أو خادم لك: يجرّب Cobalt أولاً، ثم ينتقل تلقائياً إلى yt-dlp عند الفشل.'),
       ...(info.runners || []).map(r => el('div', { className: 'set' }, el('span', {}, r.name, el('br'), el('small', { className: Date.now() - r.seen < 3e5 ? 'ok' : 'dim' }, Date.now() - r.seen < 3e5 ? 'متصل · ' + (r.info || '') : r.seen ? 'غير متصل' : 'لم يتصل بعد')), btn('إلغاء الربط', guard(async () => { if (await sure('إلغاء ربط المحرك؟', 'يتوقف المحرك عن استقبال الروابط. ملفاتك لا تتأثر.', 'إلغاء الربط')) { await api('DELETE', 'runners/' + r.id); await refresh(); } })))), btn('ربط محرك', guard(addRunner))),
     el('div', { className: 'panel' }, el('h2', {}, 'الأمان'), el('label', { className: 'set' }, 'القفل التلقائي عند الخمول', select('idle', '5', [['1', 'دقيقة'], ['5', '5 دقائق'], ['15', '15 دقيقة'], ['30', '30 دقيقة']])),
       el('div', { className: 'acts' }, btn('تفعيل Face ID', guard(addPasskey)), btn('تغيير كلمة المرور', guard(changePassword)), btn('رمز استعادة جديد', guard(newRecovery)), btn('قفل كل الأجهزة', guard(async () => { await api('POST', 'lock/all'); await lock(false); }), 'bad'))),

@@ -26,9 +26,10 @@
     <button id="lock">قفل</button>
   </header>
   <form id="paste" autocomplete="off">
-    <label for="url">الصق رابط المقطع ويبدأ التحميل فوراً</label>
-    <div class="row"><textarea id="url" rows="1" dir="ltr" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="https://"></textarea><button type="button" id="clip" class="main">لصق</button></div>
-    <p id="pasteMsg" role="status"></p>
+    <label for="url">الصق رابط X ثم اضغط «تحميل»</label>
+    <div class="row"><textarea id="url" rows="1" dir="ltr" inputmode="url" autocapitalize="off" spellcheck="false" placeholder="الصق الرابط هنا"></textarea><button type="button" id="clip" >لصق</button></div>
+    <button type="button" class="main" id="download" disabled>تحميل</button><div id="activity" hidden><span role="status"></span><b dir="ltr"></b></div><div id="meter" class="bar" role="progressbar" aria-label="نسبة التحميل" aria-valuemin="0" aria-valuemax="100" hidden><i></i></div>
+    <small class="dim">لفيديو X العام نرسل رقم المنشور إلى FxTwitter أو VXTwitter. انتظر تأكيد البدء قبل إغلاق الصفحة.</small><p id="pasteMsg" role="status"></p>
   </form>
   <nav role="tablist">
     <button role="tab" data-tab="library" aria-selected="true">المكتبة</button>

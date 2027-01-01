@@ -1,0 +1,438 @@
+{
+ "verdict": {
+  "day": "2026-12-31",
+  "commits": [
+   "73b502fc6c2d88dc51ac66c78c008671d52daff7"
+  ],
+  "runs": [
+   {
+    "workflow": "paper-trading.yml",
+    "id": 53033555082,
+    "title": "scheduled",
+    "conclusion": "success"
+   },
+   {
+    "workflow": "paper-closer.yml",
+    "id": 53033567380,
+    "title": "not shown",
+    "conclusion": "success"
+   },
+   {
+    "workflow": "paper-closer.yml",
+    "id": 53033405679,
+    "title": "not shown",
+    "conclusion": "success"
+   }
+  ],
+  "traded": [
+   "73b502fc6c2d88dc51ac66c78c008671d52daff7"
+  ],
+  "eligible": false,
+  "no_session": false,
+  "reasons": [
+   "runner silent for 23100 s from 2026-12-31T14:30:00+00:00",
+   "the runner never ended the session",
+   "live_bars_unknown at 2026-12-31T20:55:00+00:00",
+   "closer not watching for 21511 s from 2026-12-31T14:30:00+00:00",
+   "the number of trades is not known",
+   "emergency_stop at 2026-12-31T20:29:48Z"
+  ],
+  "open": "2026-12-31T14:30:00+00:00",
+  "close": "2026-12-31T21:00:00+00:00",
+  "counted": {
+   "trades": null,
+   "protected": 0,
+   "undecided": 0
+  },
+  "entries_blocked": []
+ },
+ "logs": {
+  "paper-trading.yml:53033555082": [
+   {
+    "kind": "account",
+    "t": "2026-12-31T20:29:47Z",
+    "status": "ACTIVE"
+   },
+   {
+    "kind": "emergency_stop",
+    "t": "2026-12-31T20:29:48Z",
+    "reason": "not shown"
+   }
+  ],
+  "paper-closer.yml:53033567380": [
+   {
+    "kind": "closer_watching",
+    "t": "2026-12-31T20:59:59Z"
+   },
+   {
+    "kind": "closer_done",
+    "t": "2026-12-31T20:59:59Z"
+   }
+  ],
+  "paper-closer.yml:53033405679": [
+   {
+    "kind": "closer_watching",
+    "t": "2026-12-31T20:28:31Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:28:52Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:29:13Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:29:35Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:29:56Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:30:16Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:30:37Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:30:59Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:31:20Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:31:42Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:32:03Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:32:24Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:32:45Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:33:06Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:33:28Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:33:48Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:34:10Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:34:30Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:34:51Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:35:13Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:35:34Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:35:56Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:36:17Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:36:39Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:37:00Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:37:21Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:37:41Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:38:03Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:38:24Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:38:46Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:39:07Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:39:28Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:39:50Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:40:11Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:40:33Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:40:54Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:41:16Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:41:37Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:41:59Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:42:20Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:42:42Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:43:03Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:43:23Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:43:45Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:44:06Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:44:28Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:44:49Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:45:10Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:45:32Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:45:53Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:46:15Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:46:35Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:46:57Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:47:19Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:47:40Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:48:00Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:48:22Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:48:43Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:49:05Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:49:26Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:49:47Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:50:08Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:50:30Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:50:51Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:51:13Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:51:34Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:51:56Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:52:17Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:52:39Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:53:00Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:53:21Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:53:43Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:54:04Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:54:26Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:54:47Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:55:09Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:55:30Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:55:52Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:56:12Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:56:33Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:56:55Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:57:16Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:57:38Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:57:59Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:58:21Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:58:41Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:59:02Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:59:22Z"
+   },
+   {
+    "kind": "closer_seen",
+    "t": "2026-12-31T20:59:44Z"
+   },
+   {
+    "kind": "closer_done",
+    "t": "2026-12-31T20:59:50Z"
+   }
+  ]
+ },
+ "logs_hmac": {
+  "logs": "d0770edaaec50b916f9c947837b23b85497b94f5e74ffc085d094aec7a79c1d8"
+ }
+}
